@@ -206,6 +206,17 @@ struct PendingDeath {
     at: Instant,
 }
 
+/// May `cleanup_defeated_boss_body` take this body once its encounter is over?
+///
+/// A table boss at HP 0 died through the game's own kill path and must keep its death
+/// animation. A learned stand-in (`双倍敌人` copy) does not get that animation when its
+/// shared HP mirror reaches 0: live 2026-12-14 23:09 left both copies at HP 0, still in
+/// the world, while the real boss was gone. It is an extra body, not the encounter, so
+/// the cleanup may move it out after the usual delay. This is pure, for the tests.
+fn defeated_body_cleanup_wanted(hp: i32, stand_in: bool, defeat_flag: bool, pending_death: bool) -> bool {
+    (defeat_flag || pending_death) && (hp > 0 || stand_in)
+}
+
 /// Shared boss wire rates.
 const BOSS_SEND_EVERY: Duration = Duration::from_millis(100);
 /// Client: an upward host HP write is held this long after our own hit (the host has not
@@ -215,9 +226,10 @@ const BOSS_HP_HOLD: Duration = Duration::from_millis(800);
 const BOSS_RESEND_EVERY: Duration = Duration::from_secs(2);
 /// Host: a friend deathblow report this soon after our own deathblow is the same life.
 const BOSS_OWN_DB_GRACE: Duration = Duration::from_millis(700);
-/// A defeated boss body that is still standing (lives 0, HP still > 0) is left this long,
-/// then frozen and moved out of the arena. Only ever fires on such a body: one that already
-/// died normally (HP 0) is never touched (see `cleanup_defeated_boss_body`).
+/// A defeated boss body that is still standing (lives 0, HP still > 0), or a learned
+/// stand-in still in the world at HP 0, is left this long and then frozen and moved out of
+/// the arena. A table body that died normally (HP 0) is never touched (see
+/// `cleanup_defeated_boss_body`).
 const BOSS_CLEANUP_DELAY: Duration = Duration::from_secs(3);
 /// Boss-share log budget window: `logs` / `cleanup_logs` restart every window.
 const BOSS_LOG_WINDOW: Duration = Duration::from_secs(10);
@@ -480,9 +492,11 @@ impl Enemies {
     /// `stand-in 1400132 hp 1` inside the `defeat flag 9302 on` line). Let the fight's own
     /// presentation run, then freeze that body and move it out of the arena.
     ///
-    /// This only ever fires on a body with **HP > 0**. A body that died normally (HP 0, the
-    /// game ran its death animation) is left exactly where it fell: moving it would turn the
-    /// natural death into an abrupt vanish, which is not what we want on a clean kill.
+    /// A table body at HP 0 died through the game's own kill path (its death animation ran)
+    /// and is left exactly where it fell. The exception is a learned stand-in (`双倍敌人`
+    /// copy) at HP 0: the shared-HP mirror can leave that extra body in the world without a
+    /// death, so `defeated_body_cleanup_wanted` lets the cleanup take it too (live
+    /// 2026-12-14 23:09: both copies at HP 0 while the real boss was gone).
     ///
     /// ForceDead is not used: on HP 0 it refuses, and on HP > 0 it only writes HP 0 without
     /// the game's HBD, leaving the body standing. Skipped while our own cutscene uses the
@@ -495,34 +509,23 @@ impl Enemies {
             self.boss_shared.cleanup_at.remove(&id);
             return;
         };
-        if enc.defeat_flag == 0 || crate::world::flag_value(enc.defeat_flag) != Some(true) {
-            // The defeat flag is the normal gate, but it is exactly what `flaghold` withholds
-            // while a body the friend killed is still standing (1.3.17, host 1797258122:
-            // `flaghold: peer's 9302 on (Lady Butterfly defeated) held: our entity 1400132 is
-            // still here at HP 1: a copy's kill (#1)`). With that gate alone the cleanup could
-            // never fire and the body stood for 95 s. A body whose last life the friend took
-            // must not keep standing either way.
-            if !self.boss_shared.pending_death.contains_key(&id) {
-                self.boss_shared.cleanup_at.remove(&id);
-                return;
-            }
-        }
-        if crate::posture::lives(chr).unwrap_or(0) > 0 {
-            self.boss_shared.cleanup_at.remove(&id);
-            return;
-        }
+        // The defeat flag is the normal gate, but it is exactly what `flaghold` withholds
+        // while a body the friend killed is still standing (1.3.17, host 1797258122:
+        // `flaghold: peer's 9302 on (Lady Butterfly defeated) held: our entity 1400132 is
+        // still here at HP 1: a copy's kill (#1)`). With that gate alone the cleanup could
+        // never fire and the body stood for 95 s. A body whose last life the friend took
+        // must not keep standing either way.
+        let defeat_on = enc.defeat_flag != 0 && crate::world::flag_value(enc.defeat_flag) == Some(true);
+        let pending = self.boss_shared.pending_death.contains_key(&id);
+        let lives = crate::posture::lives(chr).unwrap_or(0);
         let hp = chr.hp().unwrap_or(0);
-        // The gate: HP 0 means the game already killed this body and played its death
-        // animation, so there is nothing to clean up. Only a body still standing with HP
-        // left (the other player took the last life, the game did not see it die here) is
-        // a corpse that would stay upright forever.
-        if hp <= 0 {
+        if lives > 0 || !defeated_body_cleanup_wanted(hp, crate::bosses::is_stand_in(id), defeat_on, pending) {
             self.boss_shared.cleanup_at.remove(&id);
             return;
         }
         if self.boss_shared.cleanup_seen.insert(id) && self.boss_shared.cleanup_logs < 20 {
             self.boss_shared.cleanup_logs += 1;
-            let gate = if crate::world::flag_value(enc.defeat_flag) == Some(true) {
+            let gate = if defeat_on {
                 format!("defeat flag {} true", enc.defeat_flag)
             } else {
                 format!("defeat flag {} held, the friend took this body's last life", enc.defeat_flag)
@@ -540,11 +543,7 @@ impl Enemies {
         // With the defeat flag on, the game is already running its own end-of-fight removal:
         // give it the short delay. Without the flag the body is only ours to hide, and the
         // friend's flag may still be on its way, so wait a little longer for the game to do it.
-        let delay = if crate::world::flag_value(enc.defeat_flag) == Some(true) {
-            BOSS_CLEANUP_DELAY
-        } else {
-            BOSS_PENDING_GRACE
-        };
+        let delay = if defeat_on { BOSS_CLEANUP_DELAY } else { BOSS_PENDING_GRACE };
         if now.duration_since(at) < delay {
             return;
         }
@@ -563,7 +562,7 @@ impl Enemies {
                 self.boss_shared.cleanup_logs += 1;
                 let kept = self.boss_shared.pending_death.get(&id).map(|p| now.duration_since(p.at).as_secs());
                 log::line(&format!(
-                    "boss-share: defeated boss body {id} was still upright at HP {hp} / lives 0{}: frozen and moved 1000 m below the arena (no ForceDead, corpse cleanup)",
+                    "boss-share: defeated boss body {id} was still in the world at HP {hp} / lives 0{}: frozen and moved 1000 m below the arena (no ForceDead, corpse cleanup)",
                     kept.map_or(String::new(), |s| format!(", the friend's last life {s} s ago"))
                 ));
             }
@@ -2521,6 +2520,23 @@ impl Enemies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corpse_cleanup_takes_dead_stand_ins_but_not_dead_table_bosses() {
+        // Live 2026-12-14 23:09: defeat flag 9302 on, both stand-ins still in the world at
+        // HP 0. They are extra `双倍敌人` copies, so the cleanup has to take them.
+        assert!(defeated_body_cleanup_wanted(0, true, true, false));
+        assert!(defeated_body_cleanup_wanted(1, true, true, false));
+        // The table boss at HP 0 ran its own death animation: leave it where it fell.
+        assert!(!defeated_body_cleanup_wanted(0, false, true, false));
+        // A table boss still standing after the friend's last life (pending) is still taken.
+        assert!(defeated_body_cleanup_wanted(1, false, false, true));
+        // No end of fight yet: neither kind is a cleanup candidate.
+        assert!(!defeated_body_cleanup_wanted(1, false, false, false));
+        assert!(!defeated_body_cleanup_wanted(0, true, false, false));
+        // A friend-killed stand-in at HP 1 stays under the pending rule until the flag arrives.
+        assert!(defeated_body_cleanup_wanted(1, true, false, true));
+    }
 
     #[test]
     fn no_stealth_claim_on_an_enemy_another_player_fights() {

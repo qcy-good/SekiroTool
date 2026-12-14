@@ -4843,7 +4843,16 @@ const FIRST_23_WITHIN: Duration = Duration::from_secs(5);
 /// Client: nothing at all from the host's sync this long after engaging = leave (not a
 /// failure of the native session: no soft fail, no fallback).
 const HOST_SILENT_MAX: Duration = Duration::from_secs(30);
-const SOFT_FAILS_LATCH: u32 = 3;
+/// Client: one missing 23 already latches the fallback for this world; the next world
+/// tries the native session again. Retrying in the same world re-handshakes while the
+/// peer may be leaving or reloading: live 2026-12-14 23:09, after the No23 failure the
+/// host began generation 4 as the client started its own-world reload, and both games
+/// then died at `sekiro.exe+0x1fcb4f3`.
+const SOFT_FAILS_LATCH: u32 = 1;
+/// Does this No23 soft failure latch the fallback for the rest of this world? Pure.
+fn no23_latches(soft_fails: u32) -> bool {
+    soft_fails >= SOFT_FAILS_LATCH
+}
 const OWNED_EVERY: Duration = Duration::from_secs(2);
 /// A peer's Owned list counts this long.
 const OWNED_FRESH: Duration = Duration::from_secs(5);
@@ -5834,7 +5843,7 @@ impl Engine {
             match l.host_live_at {
                 Some(t) if t.elapsed() >= FIRST_23_WITHIN => {
                     l.soft_fails += 1;
-                    let latch = l.soft_fails >= SOFT_FAILS_LATCH;
+                    let latch = no23_latches(l.soft_fails);
                     let why = format!(
                         "no ownership list (23) within 5 s of the host's sync packets ({fed} of them, timers here {:?}), failure {}",
                         timers(),
@@ -6766,6 +6775,16 @@ pub fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_missing_ownership_list_latches_this_world() {
+        // One No23 failure is enough: no same-world retry that starts a new handshake
+        // while the peer is leaving / reloading (live 2026-12-14: both games crashed).
+        assert!(no23_latches(1));
+        assert!(no23_latches(2));
+        assert!(!no23_latches(0));
+        assert_eq!(SOFT_FAILS_LATCH, 1);
+    }
 
     #[test]
     fn a_timed_out_patch_try_waits_longer_each_time() {
