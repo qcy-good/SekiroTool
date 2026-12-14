@@ -335,6 +335,8 @@ struct State {
     seen: HashMap<i32, Seen>,
     boss_checked: HashSet<i32>,
     killed_here: HashSet<i32>,
+    /// Boss bodies we left to the boss-share mirror this load (each logged once).
+    boss_spared: HashSet<i32>,
     last_in_world: Duration,
     out_dead: Vec<i32>,
     out_bosses: bool,
@@ -885,6 +887,20 @@ fn scan(st: &mut State, enemies: &Enemies, in_world_for: Duration) {
             continue;
         }
         if settled && kills < KILLS_PER_SCAN && st.dead.contains(&id) && !st.killed_here.contains(&id) {
+            // A shared-boss body (a table entity or a learned stand-in) whose fight is still
+            // on dies through the boss-share HP mirror, so the game plays its death animation.
+            // ForceDead would delete it without one: v1.3.13, the friend took 1400131's last
+            // life and this side's copy was ForceDead'd 8 s later instead of dying.
+            let live_boss = crate::bosses::encounter_of(id)
+                .is_some_and(|e| e.defeat_flag != 0 && game::event_flag(e.defeat_flag) != Some(true));
+            if live_boss {
+                if st.boss_spared.insert(id) {
+                    st.log(format!(
+                        "dead-set: {id} is a boss body still in its fight: no ForceDead, the boss-share mirror kills it"
+                    ));
+                }
+                continue;
+            }
             st.killed_here.insert(id);
             let loot = !st.rewarded.contains(&id);
             if enemies.force_dead_one(id, loot) {

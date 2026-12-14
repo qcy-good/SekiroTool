@@ -1,4 +1,4 @@
-COOP SEKIRO 1.3.13-beta - quick guide
+COOP SEKIRO 1.3.14-beta - quick guide
 ===============================
 By xCløuD (forked from Sekiro Together by Tihvert)
 
