@@ -855,6 +855,10 @@ pub struct NetWant {
     pub want: bool,
     /// The peer's snapshot HP (the revive check).
     pub hp: Option<i32>,
+    /// The peer's latest snapshot says it is in a cutscene, or our own cutscene / its grace
+    /// window freezes every remote. `want` is false then, and the removal is logged as the
+    /// T-pose guard rather than as "not wanted".
+    pub cutscene: bool,
 }
 
 /// v7.5's friend rule, per peer: the option on, the link up, the peer not in another map
@@ -931,12 +935,18 @@ impl Native {
     pub fn wants_for(&self, peers: &PeerSet, here: Option<i32>, in_world_for: Duration, connected: bool) -> Vec<NetWant> {
         let on = crate::tuning::native_remote();
         let settled = in_world_for.as_secs_f32() > crate::tuning::native_spawn_delay_s() as f32;
+        // Our own cutscene freezes every remote's animation, not only the peer that
+        // reports `cutscene`; waiting for the peer's snapshot left the other Sekiro
+        // standing in a T-pose for ~1 s. Hide all peers as soon as *our* Remo starts,
+        // keep them hidden through `PEER_HIDE_GRACE` after it ends (a remote recreated on
+        // the end frame still stands in a default pose), then recreate them.
+        let own_cutscene = crate::cutscene::peer_hide();
         peers
             .iter()
             .map(|p| {
                 let snap = p.snapshot.map(|s| (s.hp, s.block));
                 let has = self.remote_of(p.id).is_some();
-                let hide = p.cutscene;
+                let hide = p.cutscene || own_cutscene;
                 // A peer in a cutscene sends a hidden snapshot and the game stops animating
                 // its native remote; what stays on screen is a T-pose (live 2026-12-12,
                 // Lady Butterfly's final deathblow). The ghost is already hidden in a
@@ -946,6 +956,7 @@ impl Native {
                     peer: p.id,
                     want: !hide && want_rule(on, connected, snap, here, has, settled),
                     hp: p.hp(),
+                    cutscene: hide,
                 }
             })
             .collect()
@@ -1261,7 +1272,7 @@ impl Native {
             let why = wants
                 .iter()
                 .find(|w| w.peer == p)
-                .map(|_| "not wanted any more")
+                .map(|w| if w.cutscene { "peer in a cutscene (T-pose guard)" } else { "not wanted any more" })
                 .unwrap_or("peer left");
             self.remove_peer(p, why);
         }
@@ -1856,7 +1867,7 @@ mod tests {
     }
 
     fn want(slot: u8, want: bool) -> NetWant {
-        NetWant { peer: PeerId(slot), want, hp: Some(100) }
+        NetWant { peer: PeerId(slot), want, hp: Some(100), cutscene: false }
     }
 
     #[test]

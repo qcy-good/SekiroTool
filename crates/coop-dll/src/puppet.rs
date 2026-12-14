@@ -907,7 +907,7 @@ impl Puppet {
         // The ghost is the fallback for at most one peer, the friend (`peers.first()`, whose
         // snapshots `Net::remote()` reads): only while no native remote stands for it and
         // the native path is off or failing for it.
-        let hide_peers = self.peers.iter().any(|p| p.cutscene);
+        let hide_peers = crate::cutscene::peer_hide() || self.peers.iter().any(|p| p.cutscene);
         let ghost_allowed = native_chr.is_none()
             && !hide_peers
             && (!crate::tuning::native_remote()

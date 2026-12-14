@@ -15,12 +15,32 @@
 //!   of the world in the same block (`Tracker`). A cutscene that ends in another block moved us
 //!   on purpose and is never undone (1.0.6: tutorial Genichiro -> the temple fell into the void).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::game::{self, Chr, module_base, read, read_ptr};
 use crate::log;
 use crate::peers::PeerSet;
+
+/// Last time our own Remo was active, epoch ms. Used to keep peers hidden for a short
+/// grace period after the cutscene stops: the game clears the active bit a few frames before
+/// the animation / animation graph is ready, and a remote recreated on that frame stands in a
+/// default T-pose.
+static LAST_ACTIVE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long after a cutscene ends before peers may be recreated. Long enough for the game to
+/// resume animation and for the next peer snapshot to carry an anim id, short enough not to
+/// leave the partner invisible after a normal cutscene.
+pub const PEER_HIDE_GRACE: Duration = Duration::from_millis(2000);
+
+/// True while our own cutscene is active, and for `PEER_HIDE_GRACE` after it stops.
+pub fn peer_hide() -> bool {
+    if active() {
+        return true;
+    }
+    let last = LAST_ACTIVE_MS.load(Ordering::Relaxed);
+    last != 0 && game::now_ms().saturating_sub(last) < PEER_HIDE_GRACE.as_millis() as u64
+}
 
 const REMO_IMP_RVA: usize = 0x3D8DC08;
 const REMO_MAN: usize = 0x8;
@@ -312,6 +332,9 @@ impl Cutscene {
             }
         }
         let active = active();
+        if active {
+            LAST_ACTIVE_MS.store(game::now_ms(), Ordering::Relaxed);
+        }
         let id = (active && !self.tracker.running()).then(remo_id).flatten();
         let peers: Vec<(i32, [f32; 3])> = f.peers.iter().filter_map(|p| p.snapshot.map(|s| (s.block, s.pos))).collect();
         let out = self.tracker.step(&Sample {

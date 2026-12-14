@@ -237,7 +237,7 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// `enemies.rs` / `nsession.rs` / `ownfill.rs` / `livesync.rs` / `posture.rs` /
 /// `puppetguard.rs`, so the 1.3.11 door sync, cutscene peer-hide and read-only diagnostics
 /// are deliberately absent here. Nothing in the boss path is changed by this build.
-pub const MOD_VERSION: &str = "1.3.12-beta";
+pub const MOD_VERSION: &str = "1.3.13-beta";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

@@ -175,6 +175,14 @@ struct BossShared {
     /// Client: last deathblow total sent, attempts, and when, so a lost report is repeated
     /// even when the body took no HP damage (`dealt_hp == 0`).
     deathblow_sent: HashMap<i32, (u16, u8, Instant)>,
+    /// Both: when a defeated encounter's body first read as lives 0 / HP > 0, for the
+    /// corpse cleanup (a phase body otherwise stands upright, arms out, after the kill).
+    cleanup_at: HashMap<i32, Instant>,
+    /// Bodies already logged as cleanup candidates (one line each, not every frame).
+    cleanup_seen: HashSet<i32>,
+    /// Bodies already frozen/moved out (or refused once): never move them again.
+    cleanup_done: HashSet<i32>,
+    cleanup_logs: u32,
     /// Throttles.
     last_send: Option<Instant>,
     /// The body list was logged once (its entity ids identify the shared set).
@@ -191,6 +199,10 @@ const BOSS_HP_HOLD: Duration = Duration::from_millis(800);
 const BOSS_RESEND_EVERY: Duration = Duration::from_secs(2);
 /// Host: a friend deathblow report this soon after our own deathblow is the same life.
 const BOSS_OWN_DB_GRACE: Duration = Duration::from_millis(700);
+/// A defeated boss body that is still standing (lives 0, HP still > 0) is left this long,
+/// then frozen and moved out of the arena. Only ever fires on such a body: one that already
+/// died normally (HP 0) is never touched (see `cleanup_defeated_boss_body`).
+const BOSS_CLEANUP_DELAY: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Enemies {
@@ -417,6 +429,90 @@ impl Enemies {
             .collect()
     }
 
+    /// A boss whose encounter is already defeated can still leave a phase body standing
+    /// upright, arms out, when the other player took the final deathblow and the game wrote
+    /// the defeat flag while that body still had HP (1.3.11, client 1797241635:
+    /// `stand-in 1400132 hp 1` inside the `defeat flag 9302 on` line). Let the fight's own
+    /// presentation run, then freeze that body and move it out of the arena.
+    ///
+    /// This only ever fires on a body with **HP > 0**. A body that died normally (HP 0, the
+    /// game ran its death animation) is left exactly where it fell: moving it would turn the
+    /// natural death into an abrupt vanish, which is not what we want on a clean kill.
+    ///
+    /// ForceDead is not used: on HP 0 it refuses, and on HP > 0 it only writes HP 0 without
+    /// the game's HBD, leaving the body standing. Skipped while our own cutscene uses the
+    /// body; a peer's cutscene does not block it.
+    fn cleanup_defeated_boss_body(&mut self, id: i32, chr: Chr, now: Instant) {
+        if self.boss_shared.cleanup_done.contains(&id) {
+            return;
+        }
+        let Some(enc) = crate::bosses::encounter_of(id) else {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        };
+        if enc.defeat_flag == 0 || crate::world::flag_value(enc.defeat_flag) != Some(true) {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        }
+        if crate::posture::lives(chr).unwrap_or(0) > 0 {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        }
+        let hp = chr.hp().unwrap_or(0);
+        // The gate: HP 0 means the game already killed this body and played its death
+        // animation, so there is nothing to clean up. Only a body still standing with HP
+        // left (the other player took the last life, the game did not see it die here) is
+        // a corpse that would stay upright forever.
+        if hp <= 0 {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        }
+        if self.boss_shared.cleanup_seen.insert(id) && self.boss_shared.cleanup_logs < 20 {
+            self.boss_shared.cleanup_logs += 1;
+            log::line(&format!(
+                "boss-share: cleanup candidate {id} ({}): defeat flag {} true, lives 0, HP {hp}, own cutscene {}",
+                enc.name,
+                enc.defeat_flag,
+                crate::cutscene::active()
+            ));
+        }
+        if crate::cutscene::active() {
+            return;
+        }
+        let at = *self.boss_shared.cleanup_at.entry(id).or_insert(now);
+        if now.duration_since(at) < BOSS_CLEANUP_DELAY {
+            return;
+        }
+        let Some(pos) = chr.position() else {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        };
+        let angle = chr.angle().unwrap_or(0.0);
+        chr.set_freeze_ai(true);
+        chr.make_puppet();
+        let hidden = [pos[0], pos[1] - 1000.0, pos[2]];
+        if chr.set_position(hidden, angle) {
+            self.boss_shared.cleanup_done.insert(id);
+            self.boss_shared.cleanup_at.remove(&id);
+            if self.boss_shared.cleanup_logs < 20 {
+                self.boss_shared.cleanup_logs += 1;
+                log::line(&format!(
+                    "boss-share: defeated boss body {id} was still upright at HP {hp} / lives 0: frozen and moved 1000 m below the arena (no ForceDead, corpse cleanup)"
+                ));
+            }
+        } else {
+            // Already gone or the game refused: do not retry every frame.
+            self.boss_shared.cleanup_done.insert(id);
+            self.boss_shared.cleanup_at.remove(&id);
+            if self.boss_shared.cleanup_logs < 20 {
+                self.boss_shared.cleanup_logs += 1;
+                log::line(&format!(
+                    "boss-share: cleanup move refused for {id} at HP {hp} / lives 0 (already gone or protected)"
+                ));
+            }
+        }
+    }
+
     fn shared_boss_host(&mut self, net: &mut Net) {
         let now = Instant::now();
         // Our own game may already have taken a life this frame. Detect it before the
@@ -514,6 +610,7 @@ impl Enemies {
             // A friend report above may have lowered the lives; record the final value
             // without treating it as our own deathblow.
             self.boss_shared.last_lives.insert(id, crate::posture::lives(chr).unwrap_or(0));
+            self.cleanup_defeated_boss_body(id, chr, now);
             if let Some(hp) = chr.hp() {
                 states.push(EnemyState {
                     id,
@@ -598,6 +695,7 @@ impl Enemies {
                 crate::bossrules::allow_boss_reward(id);
             }
             self.boss_shared.last_lives.insert(id, lives_after);
+            self.cleanup_defeated_boss_body(id, chr, now);
 
             let cur = chr.hp().unwrap_or(0);
             let prev_hp = *self.boss_shared.last_hp.entry(id).or_insert(cur);
