@@ -77,14 +77,10 @@ pub fn unix_path(windows_path: &str) -> Option<String> {
     Some(s)
 }
 
-/// The mod's data folder (log, backups) as the player finds it: `%LOCALAPPDATA%\sekiro-coop`
-/// on Windows, the Proton prefix path on Linux. For notices: short lines, no wrapping.
-pub fn data_folder_hint() -> &'static str {
-    if is_wine() {
-        "steamapps/compatdata/814380/pfx/drive_c/\nusers/steamuser/AppData/Local/sekiro-coop"
-    } else {
-        "%LOCALAPPDATA%\\sekiro-coop"
-    }
+/// The mod's data folder (log, backups) as the player finds it: the folder the DLL sits in
+/// (`...\natives\联机mod`), since v8.68. For notices: short lines, no wrapping.
+pub fn data_folder_hint() -> String {
+    crate::settings::data_dir().display().to_string()
 }
 
 /// One log line: Windows, or the Wine version, the host OS and where the data folder is on Linux.
@@ -93,7 +89,7 @@ pub fn log_line() -> String {
         return "platform: Windows".to_owned();
     };
     let os = host_os().unwrap_or_else(|| "?".to_owned());
-    let dir = std::env::var("LOCALAPPDATA").map(|d| format!("{d}\\sekiro-coop")).unwrap_or_default();
+    let dir = crate::settings::data_dir().display().to_string();
     let unix = unix_path(&dir).unwrap_or_else(|| "?".to_owned());
     format!("platform: Wine {v} on {os} (Proton / Linux / Steam Deck); data folder {dir} = {unix}")
 }

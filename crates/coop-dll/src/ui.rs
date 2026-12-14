@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use hudhook::hooks::dx11::ImguiDx11Hooks;
-use hudhook::imgui::{Condition, Context, FontConfig, FontSource, Io, Key, Ui};
+use hudhook::imgui::{Condition, Context, FontConfig, FontGlyphRanges, FontSource, Io, Key, Ui};
 use hudhook::windows::Win32::Foundation::HINSTANCE;
 use hudhook::{Hudhook, ImguiRenderLoop, MessageFilter, RenderContext};
 
@@ -194,8 +194,8 @@ pub fn presence(now: &[(PeerId, String)]) -> Option<String> {
     let mut lines = Vec::new();
     for c in &changes {
         let text = match c {
-            Presence::Joined(_, name) => format!("{name} joined"),
-            Presence::Left(_, name) => format!("{name} left"),
+            Presence::Joined(_, name) => format!("{name} 加入了"),
+            Presence::Left(_, name) => format!("{name} 离开了"),
         };
         log::line(&format!("session: {text}"));
         lines.push(text);
@@ -229,7 +229,9 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.6-beta: Verified boss/miniboss/Great Serpent/Raven deathblow & single-player lockout
 /// hardening (client stealth/event claims on untouched minibosses & c5010, Type-5 deathblow
 /// guard, long-throw lock extension up to 12 s) and player-to-player consumable/upgrade item drop & pickup.
-pub const MOD_VERSION: &str = "1.3.6-beta";
+/// 1.3.7-beta: cutscene / final-deathblow T-pose diagnostics, one-shot live re-apply of
+/// `11105999` after an own-world reload, and a version-bump rule for every update.
+pub const MOD_VERSION: &str = "1.3.9-beta";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.
@@ -424,9 +426,9 @@ impl DropPanel {
         {
             if dw >= 1.0 && dh >= 1.0 {
                 let prompt = if pad_mode {
-                    format!("[Y / Triangle] Drop {} (held: {})", hovered.name, hovered.qty)
+                    format!("[Y / 三角] 丢弃 {}（持有：{}）", hovered.name, hovered.qty)
                 } else {
-                    format!("[Y] Drop {} (held: {})", hovered.name, hovered.qty)
+                    format!("[Y] 丢弃 {}（持有：{}）", hovered.name, hovered.qty)
                 };
                 let dl = ui.get_foreground_draw_list();
                 let [tw, th] = ui.calc_text_size(&prompt);
@@ -507,24 +509,24 @@ impl DropPanel {
                             || ui.is_key_pressed_no_repeat(Key::Backspace)));
 
                 let confirm_lbl = if pad_mode {
-                    "Confirm Drop  [A / Y]"
+                    "确认丢弃 [A / Y]"
                 } else {
-                    "Confirm Drop  [Enter / Y]"
+                    "确认丢弃 [回车 / Y]"
                 };
-                let cancel_lbl = if pad_mode { "Cancel  [B]" } else { "Cancel  [Esc]" };
+                let cancel_lbl = if pad_mode { "取消 [B]" } else { "取消 [Esc]" };
                 let (legend_1, legend_2) = if pad_mode {
                     (
                         "D-Pad / Sticks: L/R +/-1, U/D +/-5 | LB/RB: Min/Max",
-                        "A / Y: Confirm  |  B: Cancel",
+                        "A / Y：确认 | B：取消",
                     )
                 } else {
                     (
                         "Arrows / WASD: L/R +/-1, U/D +/-5 | Home/End: Min/Max",
-                        "Enter / Y: Confirm  |  Esc: Cancel",
+                        "回车 / Y：确认 | Esc：取消",
                     )
                 };
 
-                ui.window("Drop Item##coop-drop-dialog")
+                ui.window("丢弃道具##coop-drop-dialog")
                     .position([dw * 0.5, dh * 0.5], Condition::Always)
                     .position_pivot([0.5, 0.5])
                     .always_auto_resize(true)
@@ -534,8 +536,8 @@ impl DropPanel {
                     .save_settings(false)
                     .bg_alpha(0.94)
                     .build(|| {
-                        ui.text_colored(YELLOW, format!("Drop {}", dlg.name));
-                        ui.text_disabled(format!("Held: {}", dlg.max_qty));
+                        ui.text_colored(YELLOW, format!("丢弃 {}", dlg.name));
+                        ui.text_disabled(format!("持有：{}", dlg.max_qty));
                         ui.separator();
                         if dlg.max_qty > 1 {
                             ui.set_next_item_width(280.0);
@@ -659,7 +661,7 @@ impl DropPanel {
         let width = (dw * 0.19).clamp(270.0, 440.0);
         let (pos, pivot) = if settings_up { ([12.0, dh * 0.5], [0.0, 0.5]) } else { ([dw - 12.0, dh * 0.5], [1.0, 0.5]) };
 
-        ui.window("Drop Item (Co-op)")
+        ui.window("丢弃道具（联机）")
             .position(pos, Condition::Always)
             .position_pivot(pivot)
             .always_auto_resize(true)
@@ -670,7 +672,7 @@ impl DropPanel {
             .save_settings(false)
             .bg_alpha(0.86)
             .build(|| {
-                ui.text("Drop Item  [F6]");
+                ui.text("丢弃道具 [F6]");
                 ui.same_line();
                 if ui.small_button(if self.collapsed { "Expand" } else { "Hide" }) {
                     self.collapsed = !self.collapsed;
@@ -680,7 +682,7 @@ impl DropPanel {
                 }
                 ui.separator();
                 if snap.items.is_empty() {
-                    ui.text_disabled("No droppable consumables or upgrade materials.");
+                    ui.text_disabled("没有可丢弃的消耗品或升级材料。");
                 } else {
                     ui.child_window("##coop-drop-list").size([width, 220.0]).border(true).build(|| {
                         for (i, it) in snap.items.iter().enumerate() {
@@ -694,7 +696,7 @@ impl DropPanel {
                         }
                     });
                     let cur = &snap.items[self.selected];
-                    ui.text_colored(YELLOW, format!("Selected: {} (owned: {})", cur.name, cur.qty));
+                    ui.text_colored(YELLOW, format!("已选择：{}（持有：{}）", cur.name, cur.qty));
                     if ui.small_button("-5") {
                         self.qty = self.qty.saturating_sub(5).max(1);
                     }
@@ -703,7 +705,7 @@ impl DropPanel {
                         self.qty = self.qty.saturating_sub(1).max(1);
                     }
                     ui.same_line();
-                    ui.text(format!("Qty: {}", self.qty));
+                    ui.text(format!("数量：{}", self.qty));
                     ui.same_line();
                     if ui.small_button("+1") {
                         self.qty = self.qty.saturating_add(1).min(cur.qty);
@@ -716,7 +718,7 @@ impl DropPanel {
                     if ui.small_button("All") {
                         self.qty = cur.qty;
                     }
-                    if ui.button("Drop Item") {
+                    if ui.button("丢弃道具") {
                         drop_now = true;
                     }
                 }
@@ -724,13 +726,13 @@ impl DropPanel {
                     ui.text_colored(YELLOW, fb);
                 }
                 if pad_mode {
-                    ui.text_disabled("Tip: Hover item in Inventory and press Y / Triangle.");
+                    ui.text_disabled("提示：在背包中悬停道具，按 Y / 三角。");
                     if pad_on {
-                        ui.text_disabled("Pad: R-Stick = select/qty, RT = Drop");
+                        ui.text_disabled("手柄：右摇杆=选择/数量，RT=丢弃");
                     }
                 } else {
-                    ui.text_disabled("Tip: Hover item in Inventory and press Y.");
-                    ui.text_disabled("Mouse: click item & quantity, or click Drop Item");
+                    ui.text_disabled("提示：在背包中悬停道具，按 Y。");
+                    ui.text_disabled("鼠标：点击道具与数量，或点击丢弃道具");
                 }
             });
 
@@ -849,7 +851,7 @@ impl Panel {
                 ui.same_line();
             }
         };
-        ui.window("CooP Sekiro settings")
+        ui.window("只狼联机设置")
             .position([dw - 12.0, dh * 0.5], Condition::Always)
             .position_pivot([1.0, 0.5])
             .always_auto_resize(true)
@@ -861,18 +863,18 @@ impl Panel {
             .bg_alpha(0.85)
             .build(|| {
                 if self.collapsed {
-                    ui.text(format!("[{}] expand", vk_name(vk)));
+                    ui.text(format!("[{}] 展开", vk_name(vk)));
                     return;
                 }
                 if editable {
-                    ui.text(format!("Host settings  [{}] collapse", vk_name(vk)));
+                    ui.text(format!("房主设置 [{}] 折叠", vk_name(vk)));
                     if pad_on {
-                        ui.text_wrapped("Pad: right stick up/down = row, left/right = value (LB/RB = x5), RT = Apply, R3 = toggle");
+                        ui.text_wrapped("手柄：右摇杆上下=选项，左右=数值（LB/RB=×5），RT=应用，R3=切换");
                     }
                 } else {
-                    ui.text_colored(YELLOW, "Set by the host");
+                    ui.text_colored(YELLOW, "由房主设置");
                     if host.is_none() {
-                        ui.text("Waiting for the host's values...");
+                        ui.text("等待房主的数值...");
                     }
                 }
                 ui.separator();
@@ -881,32 +883,32 @@ impl Panel {
                     mark(ui, 0);
                     ui.set_next_item_width(width * 0.55);
                     let mut v = d.enemy_hp as i32;
-                    ui.slider("Enemy HP %", 0, 1000, &mut v);
+                    ui.slider("敌人血量 %", 0, 1000, &mut v);
                     d.enemy_hp = menu::clamp_pct(v as i64);
                     mark(ui, 1);
                     ui.set_next_item_width(width * 0.55);
                     let mut v = d.enemy_posture as i32;
-                    ui.slider("Enemy posture %", 0, 1000, &mut v);
+                    ui.slider("敌人架势 %", 0, 1000, &mut v);
                     d.enemy_posture = menu::clamp_pct(v as i64);
                     mark(ui, 2);
                     ui.set_next_item_width(width * 0.55);
                     let mut v = d.boss_hp as i32;
-                    ui.slider("Boss HP %", 0, 1000, &mut v);
+                    ui.slider("Boss血量 %", 0, 1000, &mut v);
                     d.boss_hp = menu::clamp_pct(v as i64);
                     mark(ui, 3);
                     ui.set_next_item_width(width * 0.55);
                     let mut v = d.boss_posture as i32;
-                    ui.slider("Boss posture %", 0, 1000, &mut v);
+                    ui.slider("Boss架势 %", 0, 1000, &mut v);
                     d.boss_posture = menu::clamp_pct(v as i64);
                     mark(ui, 4);
-                    ui.checkbox("Death debuff (-10 % max HP/posture per death)", &mut d.death_debuffs);
+                    ui.checkbox("死亡减益（每次死亡 -10% 最大血量/架势）", &mut d.death_debuffs);
                     mark(ui, 5);
-                    if editable && ui.button("Apply") {
+                    if editable && ui.button("应用") {
                         apply = true;
                     }
                 });
                 if editable {
-                    ui.text_disabled("Percent added per extra player. Ctrl+click a slider to type.");
+                    ui.text_disabled("每增加一名玩家的百分比。Ctrl+点击滑块可输入数值。");
                     let r = menu::save_result();
                     if !r.is_empty() {
                         ui.text_wrapped(r);
@@ -1356,9 +1358,9 @@ impl Overlay {
         }
         if let Some((name, qty)) = &snap.nearby_drop {
             let prompt = if is_pad_mode() {
-                format!("[X / Square] Pick up {name} x{qty}")
+                format!("[X / 方块] 拾取 {name} x{qty}")
             } else {
-                format!("[E] Pick up {name} x{qty}")
+                format!("[E] 拾取 {name} x{qty}")
             };
             let [tw, th] = ui.calc_text_size(&prompt);
             let cx = w * 0.5;
@@ -1394,7 +1396,7 @@ impl Overlay {
             dl.add_text([x + (bw - tw[0]) * 0.5, y + (bh - tw[1]) * 0.5], [1.0, 1.0, 1.0, 1.0], name);
             x = x1 + 10.0 * k;
         }
-        let label = format!("Page {cur}/{total}");
+        let label = format!("第 {cur}/{total} 页");
         let tw = ui.calc_text_size(&label);
         dl.add_text([x + 6.0 * k, y + (bh - tw[1]) * 0.5], [1.0, 1.0, 1.0, 0.95], &label);
     }
@@ -1534,7 +1536,7 @@ impl Overlay {
         let alpha = if dist <= FADE_FROM_M { 1.0 } else { (1.0 - (dist - FADE_FROM_M) / 1000.0).clamp(MIN_FAR_ALPHA, 1.0) };
         let far_name;
         let name: &str = if dist >= SHOW_DIST_FROM_M {
-            far_name = format!("{}  {:.0} m", tag.name, dist);
+            far_name = format!("{}  {:.0} 米", tag.name, dist);
             &far_name
         } else {
             &tag.name
@@ -1544,8 +1546,8 @@ impl Overlay {
         let name_col = [1.0, 0.92, 0.45, alpha];
         let ping_col = [0.8, 0.8, 0.8, 0.8 * alpha];
         let ping = match tag.ping_ms {
-            Some(ms) => format!("ping {ms} ms"),
-            None => "ping -".to_string(),
+            Some(ms) => format!("延迟 {ms} 毫秒"),
+            None => "延迟 -".to_string(),
         };
         let line_h = ui.calc_text_size("Ag")[1];
         let name_w = ui.calc_text_size(name)[0];
@@ -1577,21 +1579,33 @@ impl ImguiRenderLoop for Overlay {
     // file is there.
     fn initialize<'a>(&'a mut self, ctx: &mut Context, _rc: &'a mut dyn RenderContext) {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-        let Some((file, bytes)) =
-            ["segoeui.ttf", "arial.ttf"].into_iter().find_map(|f| Some((f, std::fs::read(format!(r"{windir}\Fonts\{f}")).ok()?)))
+        // 含简体汉字的字体优先（黑体/微软雅黑），再退回原来的 Segoe UI / Arial。
+        let Some((file, bytes)) = ["simhei.ttf", "msyh.ttc", "segoeui.ttf", "arial.ttf"]
+            .into_iter()
+            .find_map(|f| Some((f, std::fs::read(format!(r"{windir}\Fonts\{f}")).ok()?)))
         else {
-            log::line("ui: segoeui.ttf / arial.ttf not found, using built-in font");
+            log::line("ui: 未找到任何字体，使用内置字体");
             return;
         };
         let data: &'static [u8] = Box::leak(bytes.into_boxed_slice());
         let height = ctx.io().display_size[1];
         let size = if height > 0.0 { (height / 1080.0 * 20.0).clamp(16.0, 40.0) } else { 20.0 };
+        let is_cjk = file.starts_with("simhei") || file.starts_with("msyh");
         ctx.fonts().add_font(&[FontSource::TtfData {
             data,
             size_pixels: size,
-            config: Some(FontConfig { oversample_h: 2, ..FontConfig::default() }),
+            config: Some(FontConfig {
+                oversample_h: 2,
+                // 全量 CJK 汉字（约 2 万字，含「葫/羁/绊/帧」等常用表外字），避免显示方框；非中文字体保持默认范围。
+                glyph_ranges: if is_cjk {
+                    FontGlyphRanges::chinese_full()
+                } else {
+                    FontGlyphRanges::default()
+                },
+                ..FontConfig::default()
+            }),
         }]);
-        log::line(&format!("ui: font {file} {size:.0} px"));
+        log::line(&format!("ui: font {file} {size:.0} px cjk={is_cjk}"));
     }
 
     /// The mouse cursor is drawn by ImGui only while the 'Mod settings' panel is up (it is
@@ -1670,7 +1684,7 @@ impl ImguiRenderLoop for Overlay {
             .bg_alpha(0.35)
             .no_inputs()
             .build(|| {
-                ui.text(format!("CooP Sekiro v{MOD_VERSION} by xCløuD: {}", status.net));
+                ui.text(format!("只狼联机 v{MOD_VERSION}（作者 xClouD）：{}", status.net));
                 if let Some(n) = &status.notice {
                     ui.text_colored(YELLOW, n);
                 }
@@ -1710,7 +1724,7 @@ fn draw_edge_marker(ui: &Ui, tag: &FriendTag, v: [f32; 2], dist: f32, w: f32, h:
     let ky = if dir[1].abs() > 1e-4 { (cy - margin) / dir[1].abs() } else { f32::MAX };
     let k = kx.min(ky);
     let (px, py) = (cx + dir[0] * k, cy + dir[1] * k);
-    let text = format!("{}  {:.0} m", tag.name, dist);
+    let text = format!("{}  {:.0} 米", tag.name, dist);
     let tw = ui.calc_text_size(&text)[0];
     let lh = ui.calc_text_size("Ag")[1];
     let dl = ui.get_foreground_draw_list();
@@ -1739,12 +1753,12 @@ fn member_of(party: &[PartyMember], id: PeerId) -> Option<&PartyMember> {
     party.iter().find(|m| m.id == id)
 }
 
-/// "(away)" / "(dead)" / "(in cutscene)" for a party member state, None when here.
+/// 队伍成员状态：异地 / 死亡 / 过场中，正常在场时为 None。
 fn state_tag(state: u8) -> Option<&'static str> {
     match state {
-        1 => Some("(away)"),
-        2 => Some("(dead)"),
-        3 => Some("(in cutscene)"),
+        1 => Some("（异地）"),
+        2 => Some("（死亡）"),
+        3 => Some("（过场中）"),
         _ => None,
     }
 }
@@ -1840,9 +1854,9 @@ mod party_bar_tests {
         assert_eq!(hp_frac(&member(50, 0, 0)), 0.0);
         assert_eq!(hp_frac(&member(50, 200, 2)), 0.0, "dead = empty bar");
         assert_eq!(hp_numbers(&member(-3, 200, 0)), "0 / 200");
-        assert_eq!(state_tag(1), Some("(away)"));
+        assert_eq!(state_tag(1), Some("（异地）"));
         assert_eq!(state_tag(0), None);
-        assert_eq!(state_tag(3), Some("(in cutscene)"));
+        assert_eq!(state_tag(3), Some("（过场中）"));
     }
 
     #[test]

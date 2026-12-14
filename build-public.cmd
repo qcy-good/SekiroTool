@@ -1,4 +1,7 @@
 @echo off
+rem 2026-12-12: RETIRED for our delivery flow. This upstream public build still makes a zip;
+rem our updates only deliver the deployed sekiro_coop.dll. Do not use this script just to
+rem ship a co-op DLL update. Kept only for upstream/public-release reference.
 rem Public release build (NexusMods, GitHub Releases): coop-sekiro-v<version>.zip
 rem Drag-and-drop layout: coop_sekiro_launcher.exe + CoopSekiro\ (no me3 needed).
 setlocal

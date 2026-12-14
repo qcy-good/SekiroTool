@@ -84,58 +84,58 @@ const fn rn(
     RowDef { id, key, label, help, kind, authority, ini_names }
 }
 
-const MERGE: &[&str] = &["Off", "Merge", "Coarse"];
-const OVERHEAD: &[&str] = &["Name and ping", "Name only", "Nothing"];
-const SPEC_CAM: &[&str] = &["Death screen only", "Follow, no death screen", "Follow behind death screen"];
-const SPEC_ORBIT: &[&str] = &["Fixed behind player", "Game camera input", "Right stick"];
-const HP_POS: &[&str] = &["Above head", "Left list", "Top list"];
-const HP_CONTENT: &[&str] = &["Name and bar", "Bar only", "Bar and numbers"];
-const PAD_BTN: &[&str] = &["Back", "Start", "L3", "R3", "None"];
-const TRANSPORT: &[&str] = &["Auto (Steam / UDP)", "Steam", "Direct UDP"];
+const MERGE: &[&str] = &["关闭", "合并", "粗略"];
+const OVERHEAD: &[&str] = &["名字和延迟", "仅名字", "不显示"];
+const SPEC_CAM: &[&str] = &["仅死亡画面", "跟随，无死亡画面", "在死亡画面后跟随"];
+const SPEC_ORBIT: &[&str] = &["固定在玩家身后", "游戏镜头输入", "右摇杆"];
+const HP_POS: &[&str] = &["头顶", "左侧列表", "顶部列表"];
+const HP_CONTENT: &[&str] = &["名字和血条", "仅血条", "血条和数字"];
+const PAD_BTN: &[&str] = &["返回", "开始", "L3", "R3", "无"];
+const TRANSPORT: &[&str] = &["自动（Steam / UDP）", "Steam", "Direct UDP"];
 
 static ROWS: [RowDef; 42] = [
-    rn(41, "transport", "Connection mode", "Auto tries Steam then UDP; Steam or Direct UDP forces one.", Choice(TRANSPORT), HostOffline, &["auto", "steam", "udp"]),
-    r(42, "steam_invites", "Steam invites", "On = private Steam invite lobbies. Off = password-matched lobbies.", OnOff, HostOffline),
-    r(1, "enemy_health_scaling", "Enemy health", "Extra enemy health per added player. Host sets it.", Pct, Host),
-    r(2, "enemy_posture_scaling", "Enemy posture", "Extra enemy posture per added player. Host sets it.", Pct, Host),
-    r(3, "boss_health_scaling", "Boss health", "Extra boss health per added player. Host sets it.", Pct, Host),
-    r(4, "boss_posture_scaling", "Boss posture", "Extra boss posture per added player. Host sets it.", Pct, Host),
-    r(5, "death_debuffs", "Death debuff", "Each co-op death lowers max HP and posture by 10 %.", OnOff, Host),
-    r(6, "share_loot", "Share loot", "Both players get drops from enemies the friend killed.", OnOff, HostOffline),
-    r(7, "share_exp", "Share sen and XP", "Both players get experience and sen from kills.", OnOff, HostOffline),
-    r(8, "share_key_items", "Share key items", "Story items given to one player are given to both.", OnOff, HostOffline),
-    r(9, "share_resurrect_unlock", "Share Resurrection", "A kill by any player unlocks the next Resurrection.", OnOff, HostOffline),
-    r(10, "boss_spectate", "Boss spectating", "After you die in a boss fight, wait and watch the friend.", OnOff, HostOffline),
-    r(11, "boss_reward", "Boss rewards for both", "The friend also receives the boss's item rewards.", OnOff, HostOffline),
-    r(12, "death_refill", "Refill after death", "After a death reload you wake with full HP, gourd and items.", OnOff, HostOffline),
-    r(13, "join_rest", "Rest when joining", "Joining rests you at the arrival idol (enemies respawn).", OnOff, HostOffline),
-    r(14, "boss_start_gate", "Boss start gate", "A boss fight far away waits until you come near.", OnOff, HostOffline),
-    r(15, "boss_persist_on_death", "Boss keeps damage", "A boss keeps lost health when one player dies and reloads.", OnOff, HostOffline),
-    r(16, "merge_quests", "Quest progress", "Joiner: keep NPC quest progress from the host's world.", Choice(MERGE), HostOffline),
-    r(17, "quest_choices_host_only", "Host decides quests", "Only the host can talk to quest NPCs in a joined world.", OnOff, HostOffline),
-    r(18, "shared_npc_intros", "Shared NPC intros", "NPC introductions are shared at once instead of per player.", OnOff, HostOffline),
-    r(19, "sync_posture", "Sync posture", "The friend's hits also fill the host's enemy posture bars.", OnOff, HostOffline),
-    r(20, "block_quit_in_coop", "Block quit in co-op", "Quit Game is cancelled while a companion is connected.", OnOff, HostOffline),
-    r(21, "block_ng_in_coop", "Block New Game+ in co-op", "New Game+ is refused while a companion is connected.", OnOff, HostOffline),
-    r(22, "no_pause_in_coop", "No pause in co-op", "Menus do not pause the game while connected.", OnOff, HostOffline),
-    r(23, "allow_cross_cycle", "Allow different cycles", "Allow co-op between players on different NG cycles.", OnOff, HostOffline),
-    r(24, "party_hp_bars", "Party health bars", "Show the other players' health bars.", OnOff, Local),
-    rn(25, "party_hp_position", "Health bar position", "Where the other players' health bars are drawn.", Choice(HP_POS), Local, &["head", "left", "top"]),
-    rn(26, "party_hp_content", "Health bar shows", "What the other players' health bars show.", Choice(HP_CONTENT), Local, &["name_hp", "hp", "hp_numbers"]),
-    r(27, "party_hp_scale", "Health bar size", "Size of the health bars in percent.", Scale, Local),
-    r(28, "show_status_overlay", "Status line", "Show the co-op status line in the top left corner.", OnOff, Local),
-    r(29, "overhead_player_display", "Name above player", "What is shown above the friend's head.", Choice(OVERHEAD), Local),
-    r(30, "spectate_camera", "Spectator camera", "What you see while waiting after a death in a boss fight.", Choice(SPEC_CAM), Local),
-    r(31, "spectate_orbit", "Spectator steering", "How you steer the spectator camera.", Choice(SPEC_ORBIT), Local),
-    r(32, "spectate_lock", "Spectator lock-on", "Lock-on while spectating.", OnOff, Local),
-    r(33, "auto_follow", "Follow idol warps", "Follow the friend's idol warps automatically.", OnOff, Local),
-    rn(34, "f11_pad_button", "Pad menu button", "Controller button that writes the debug MARK line.", Choice(PAD_BTN), Local, &["back", "start", "l3", "r3", "none"]),
-    r(35, "dialog_default_yes", "Yes preselected", "In co-op yes/no boxes, Yes is highlighted first.", OnOff, Local),
-    r(36, "confirm_items", "Confirm co-op items", "Co-op items ask first in a yes/no box.", OnOff, Local),
-    r(37, "custom_icons", "Custom icons", "Own pictures for co-op items. Needs a restart.", OnOff, Local),
-    r(38, "native_notices", "Game-style notices", "Show some co-op messages as the game's own message.", OnOff, Local),
-    r(39, "fps_unlock", "Unlock 120 fps", "Frame rate unlocked to 120 fps.", OnOff, Local),
-    r(40, "vsync", "VSync", "Off is needed for 120 fps on a 60 Hz screen.", OnOff, Local),
+    rn(41, "transport", "连接模式", "自动先尝试 Steam 再 UDP；选 Steam 或 Direct UDP 则强制其一。", Choice(TRANSPORT), HostOffline, &["auto", "steam", "udp"]),
+    r(42, "steam_invites", "Steam 邀请", "开=私密 Steam 邀请大厅；关=密码匹配大厅。", OnOff, HostOffline),
+    r(1, "enemy_health_scaling", "敌人血量", "每增加一名玩家额外增加的敌人血量。房主设置。", Pct, Host),
+    r(2, "enemy_posture_scaling", "敌人架势", "每增加一名玩家额外增加的敌人架势。房主设置。", Pct, Host),
+    r(3, "boss_health_scaling", "Boss血量", "每增加一名玩家额外增加的 Boss 血量。房主设置。", Pct, Host),
+    r(4, "boss_posture_scaling", "Boss架势", "每增加一名玩家额外增加的 Boss 架势。房主设置。", Pct, Host),
+    r(5, "death_debuffs", "死亡减益", "每次联机死亡使最大血量和架势降低 10%。", OnOff, Host),
+    r(6, "share_loot", "共享掉落", "双方都能获得好友击杀敌人的掉落。", OnOff, HostOffline),
+    r(7, "share_exp", "共享钱和经验", "双方都能获得击杀的经验和钱。", OnOff, HostOffline),
+    r(8, "share_key_items", "共享关键道具", "给一人的剧情道具双方都能获得。", OnOff, HostOffline),
+    r(9, "share_resurrect_unlock", "共享复活", "任一玩家击杀都能解锁下一次复活。", OnOff, HostOffline),
+    r(10, "boss_spectate", "Boss观战", "在 Boss 战死亡后，留下观看好友。", OnOff, HostOffline),
+    r(11, "boss_reward", "双方Boss奖励", "好友也能获得 Boss 的道具奖励。", OnOff, HostOffline),
+    r(12, "death_refill", "死亡后补满", "死亡重载后醒来满血、葫芦和道具全满。", OnOff, HostOffline),
+    r(13, "join_rest", "加入时休息", "加入时在到达鬼佛休息（敌人重生）。", OnOff, HostOffline),
+    r(14, "boss_start_gate", "Boss开始门", "远处的 Boss 战会等你靠近才开始。", OnOff, HostOffline),
+    r(15, "boss_persist_on_death", "Boss保留伤害", "一名玩家死亡重载后 Boss 保留已损失血量。", OnOff, HostOffline),
+    r(16, "merge_quests", "任务进度", "加入者：保留房主世界的 NPC 任务进度。", Choice(MERGE), HostOffline),
+    r(17, "quest_choices_host_only", "房主决定任务", "加入世界中只有房主能与剧情 NPC 对话。", OnOff, HostOffline),
+    r(18, "shared_npc_intros", "共享NPC介绍", "NPC 介绍立即共享，而非按玩家分别。", OnOff, HostOffline),
+    r(19, "sync_posture", "同步架势", "好友的攻击也会累积房主的敌人架势条。", OnOff, HostOffline),
+    r(20, "block_quit_in_coop", "联机中阻止退出", "有同伴连接时取消退出游戏。", OnOff, HostOffline),
+    r(21, "block_ng_in_coop", "联机中阻止二周目", "有同伴连接时拒绝进入新游戏+。", OnOff, HostOffline),
+    r(22, "no_pause_in_coop", "联机中不暂停", "连接时菜单不会暂停游戏。", OnOff, HostOffline),
+    r(23, "allow_cross_cycle", "允许不同周目", "允许不同周目玩家之间联机。", OnOff, HostOffline),
+    r(24, "party_hp_bars", "队伍血条", "显示其他玩家的血条。", OnOff, Local),
+    rn(25, "party_hp_position", "血条位置", "其他玩家血条绘制的位置。", Choice(HP_POS), Local, &["head", "left", "top"]),
+    rn(26, "party_hp_content", "血条显示", "其他玩家血条显示的内容。", Choice(HP_CONTENT), Local, &["name_hp", "hp", "hp_numbers"]),
+    r(27, "party_hp_scale", "血条大小", "血条大小百分比。", Scale, Local),
+    r(28, "show_status_overlay", "状态行", "在左上角显示联机状态行。", OnOff, Local),
+    r(29, "overhead_player_display", "玩家头顶名字", "好友头顶显示的内容。", Choice(OVERHEAD), Local),
+    r(30, "spectate_camera", "观战镜头", "Boss 战死亡等待时看到的内容。", Choice(SPEC_CAM), Local),
+    r(31, "spectate_orbit", "观战操作", "如何操控观战镜头。", Choice(SPEC_ORBIT), Local),
+    r(32, "spectate_lock", "观战锁定", "观战时锁定目标。", OnOff, Local),
+    r(33, "auto_follow", "跟随鬼佛传送", "自动跟随好友的鬼佛传送。", OnOff, Local),
+    rn(34, "f11_pad_button", "手柄菜单键", "写入调试标记行的手柄按键。", Choice(PAD_BTN), Local, &["back", "start", "l3", "r3", "none"]),
+    r(35, "dialog_default_yes", "默认选是", "联机是/否框中先高亮“是”。", OnOff, Local),
+    r(36, "confirm_items", "确认联机道具", "联机道具先在是/否框中询问。", OnOff, Local),
+    r(37, "custom_icons", "自定义图标", "联机道具使用专属图片。需重启。", OnOff, Local),
+    r(38, "native_notices", "游戏式通知", "部分联机消息以游戏自带消息显示。", OnOff, Local),
+    r(39, "fps_unlock", "解锁120帧", "帧率解锁到 120 fps。", OnOff, Local),
+    r(40, "vsync", "垂直同步", "60Hz 屏幕上跑 120 帧需关闭。", OnOff, Local),
 ];
 
 /// The game's option list does not scroll past 11 rows (live test 2026-10-26: the selection leaves the view at row 11), so the page shows the first 11.
@@ -200,7 +200,7 @@ pub fn label_of(row: &RowDef, v: i64) -> String {
     match row.kind {
         Pct => format!("{v} %"),
         Scale => format!("{v} %"),
-        OnOff => (if v != 0 { "On" } else { "Off" }).to_owned(),
+        OnOff => (if v != 0 { "开" } else { "关" }).to_owned(),
         Choice(l) => l[clamp_for(row, v) as usize].to_owned(),
     }
 }

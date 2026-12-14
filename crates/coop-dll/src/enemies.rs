@@ -133,6 +133,8 @@ struct NetAiStats {
     behs_written: u32,
     acts_written: u32,
     behs_bad: u32,
+    /// v8.30: host behavior records dropped because a throw owned the chr this frame.
+    behs_throw_skipped: u32,
     fallbacks: u32,
     flipped_ai: u32,
     flipped_other: u32,
@@ -150,6 +152,57 @@ impl Drop for ForgetOnDrop {
         netai::forget_all();
     }
 }
+
+/// 第 89 条: shared boss bookkeeping. Entity ids are the key: the two machines' copies
+/// of the same boss can carry different netIds (live 2026-12-10, 1000800 = host 0x135 /
+/// client 0x133), so the native netId paths cannot carry HP / posture / lives here.
+#[derive(Default)]
+struct BossShared {
+    /// Client: last authoritative HP seen (or written) per boss body.
+    last_hp: HashMap<i32, i32>,
+    /// Client: our HP damage total per boss body, reported to the host.
+    dealt_hp: HashMap<i32, i32>,
+    /// Client: when our last hit landed (host HP written back is held briefly).
+    last_hit: HashMap<i32, Instant>,
+    /// Host: last HP sent per boss body (send at once on a change).
+    sent_hp: HashMap<i32, i32>,
+    /// Both: last lives seen, for own-deathblow / last-hitter detection.
+    last_lives: HashMap<i32, i32>,
+    /// Host: when our own deathblow took a life (a same-frame friend report is then a copy).
+    own_deathblow: HashMap<i32, Instant>,
+    /// Client: last report sent per boss body (re-send while damage is pending).
+    last_report: HashMap<i32, Instant>,
+    /// Client: last deathblow total sent, attempts, and when, so a lost report is repeated
+    /// even when the body took no HP damage (`dealt_hp == 0`).
+    deathblow_sent: HashMap<i32, (u16, u8, Instant)>,
+    /// Both: when a defeated encounter's body first read as lives 0 / HP > 0, for the
+    /// corpse cleanup (a phase body otherwise stands upright, arms out, after the kill).
+    cleanup_at: HashMap<i32, Instant>,
+    /// Bodies already logged as cleanup candidates (one line each, not every frame).
+    cleanup_seen: HashSet<i32>,
+    /// Bodies already frozen/moved out (or refused once): never move them again.
+    cleanup_done: HashSet<i32>,
+    cleanup_logs: u32,
+    /// Throttles.
+    last_send: Option<Instant>,
+    /// The body list was logged once (its entity ids identify the shared set).
+    list_logged: bool,
+    logs: u32,
+}
+
+/// Shared boss wire rates.
+const BOSS_SEND_EVERY: Duration = Duration::from_millis(100);
+/// Client: an upward host HP write is held this long after our own hit (the host has not
+/// applied our report yet).
+const BOSS_HP_HOLD: Duration = Duration::from_millis(800);
+/// Client: resend our HP total this often while it is non-zero.
+const BOSS_RESEND_EVERY: Duration = Duration::from_secs(2);
+/// Host: a friend deathblow report this soon after our own deathblow is the same life.
+const BOSS_OWN_DB_GRACE: Duration = Duration::from_millis(700);
+/// A defeated boss body (lives 0, HP still > 0) is left this long for its death
+/// animation, then ForceDead(no loot). Without it a phase body stays upright after the
+/// other player's final deathblow (log (14) / screenshot 2026-12-12: arms-out T-pose).
+const BOSS_CLEANUP_DELAY: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub struct Enemies {
@@ -221,6 +274,8 @@ pub struct Enemies {
     clamp_logs: u32,
     /// Posture / deathblow totals and the host posture mirror (posture.rs).
     posture: crate::posture::Posture,
+    /// 第 89 条: shared boss (entity-id HP / posture / lives channel).
+    boss_shared: BossShared,
     /// Client, rest window (restsync.rs): enemies alive here and dead on the host that
     /// were left alive, and how many such lines were logged.
     rest_held: HashSet<i32>,
@@ -330,6 +385,409 @@ impl Enemies {
     /// `peers`: this frame's other players. `ghost`: puppet's chr for "the friend" (the
     /// validated ReplayGhostIns, else the lowest-id native remote), a possible AI target
     /// on the host; every peer's own native remote is one too (`PeerFrame::native`).
+    /// 第 89 条: the shared boss channel (entity ids, `boss_local = 0`).
+    ///
+    /// Host: applies the friend's DamageReport (posture + deathblows through `posture`,
+    /// HP through the game setter), sends HP in `EnemyState` and posture/lives in
+    /// `PostureState`; its own boss body is the authority. Client: mirrors those states
+    /// onto its copy and reports local HP/posture/lives changes. Both bodies (the original
+    /// and the doubled-enemy copy) go through this, so the two machines fight one set.
+    fn shared_boss_frame(&mut self, net: &mut Net) {
+        if crate::nsession::dblock::boss_local() {
+            // Local mode (第 88 条): nobody sends boss damage/states here; drain so a
+            // stale packet cannot leak into the next mode.
+            let _ = net.take_damage_from();
+            let _ = net.take_enemy_states_from();
+            let _ = net.take_posture_from();
+            return;
+        }
+        if !self.boss_shared.list_logged {
+            let ids: Vec<i32> = self.boss_chrs().into_iter().map(|(id, _)| id).collect();
+            if !ids.is_empty() {
+                self.boss_shared.list_logged = true;
+                log::line(&format!(
+                    "boss-share: shared boss bodies here: {ids:?} (host authority; client mirrors HP/posture/lives)"
+                ));
+            }
+        }
+        if net.is_host() {
+            self.shared_boss_host(net);
+        } else {
+            self.shared_boss_client(net);
+        }
+    }
+
+    /// The loaded boss bodies (encounter members and doubled-enemy copies), by entity id.
+    fn boss_chrs(&self) -> Vec<(i32, Chr)> {
+        let mut seen = HashSet::new();
+        crate::nsession::enemy_chrs()
+            .into_iter()
+            .filter_map(|c| {
+                let id = c.entity_id()?;
+                (crate::livesync::is_local_boss_body(id) && seen.insert(id)).then_some((id, c))
+            })
+            .collect()
+    }
+
+    /// A boss whose encounter is already defeated can still leave a phase body standing
+    /// (lives 0, HP >= 0) when the other player took the final deathblow. Let its death
+    /// animation run, then freeze it and move it out of the arena: otherwise it stays
+    /// upright, arms out, forever (log (14), 2026-12-12 screenshot). ForceDead is not
+    /// used: on HP 0 it refuses, and on HP > 0 it leaves a standing HP-0 body. Skipped
+    /// while our own cutscene uses the body; a peer's cutscene does not block it.
+    fn cleanup_defeated_boss_body(&mut self, id: i32, chr: Chr, now: Instant) {
+        if self.boss_shared.cleanup_done.contains(&id) {
+            return;
+        }
+        let Some(enc) = crate::bosses::encounter_of(id) else {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        };
+        if enc.defeat_flag == 0 || crate::world::flag_value(enc.defeat_flag) != Some(true) {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        }
+        if crate::posture::lives(chr).unwrap_or(0) > 0 {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        }
+        let hp = chr.hp().unwrap_or(0);
+        if self.boss_shared.cleanup_seen.insert(id) && self.boss_shared.cleanup_logs < 20 {
+            self.boss_shared.cleanup_logs += 1;
+            log::line(&format!(
+                "boss-share: cleanup candidate {id} ({}): defeat flag {} true, lives 0, HP {hp}, own cutscene {}",
+                enc.name,
+                enc.defeat_flag,
+                crate::cutscene::active()
+            ));
+        }
+        if crate::cutscene::active() {
+            return;
+        }
+        let at = *self.boss_shared.cleanup_at.entry(id).or_insert(now);
+        if now.duration_since(at) < BOSS_CLEANUP_DELAY {
+            return;
+        }
+        // ForceDead is wrong here: on HP 0 it refuses, and on HP > 0 it writes HP 0
+        // without the game's HBD, leaving the body standing (livesync.rs v8.67 note,
+        // live 2026-12-10 02:27). Freeze it and move it 1000 m below the arena: the
+        // player sees the corpse gone, no reward event and no cutscene is touched.
+        let Some(pos) = chr.position() else {
+            self.boss_shared.cleanup_at.remove(&id);
+            return;
+        };
+        let angle = chr.angle().unwrap_or(0.0);
+        chr.set_freeze_ai(true);
+        chr.make_puppet();
+        let hidden = [pos[0], pos[1] - 1000.0, pos[2]];
+        if chr.set_position(hidden, angle) {
+            self.boss_shared.cleanup_done.insert(id);
+            self.boss_shared.cleanup_at.remove(&id);
+            if self.boss_shared.cleanup_logs < 20 {
+                self.boss_shared.cleanup_logs += 1;
+                log::line(&format!(
+                    "boss-share: defeated boss body {id} was still upright at HP {hp} / lives 0: frozen and moved 1000 m below the arena (no ForceDead, corpse cleanup)"
+                ));
+            }
+        } else {
+            // Already gone or the game refused: do not retry every frame.
+            self.boss_shared.cleanup_done.insert(id);
+            self.boss_shared.cleanup_at.remove(&id);
+            if self.boss_shared.cleanup_logs < 20 {
+                self.boss_shared.cleanup_logs += 1;
+                log::line(&format!(
+                    "boss-share: cleanup move refused for {id} at HP {hp} / lives 0 (already gone or protected)"
+                ));
+            }
+        }
+    }
+
+    fn shared_boss_host(&mut self, net: &mut Net) {
+        let now = Instant::now();
+        // Our own game may already have taken a life this frame. Detect it before the
+        // friend's report is applied, so that report's same-life deathblow is skipped.
+        for (id, chr) in self.boss_chrs() {
+            let lives = crate::posture::lives(chr).unwrap_or(0);
+            if let Some(prev) = self.boss_shared.last_lives.insert(id, lives)
+                && prev > lives
+            {
+                self.boss_shared.own_deathblow.insert(id, now);
+                if lives == 0 {
+                    crate::bossrules::allow_boss_reward(id);
+                    if self.boss_shared.logs < 20 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!("boss-share: our own deathblow took the last life of {id}: reward stays here"));
+                    }
+                } else {
+                    // This life was ours; the next one is open again (double bosses: the
+                    // friend may take the other body's last life).
+                    crate::bossrules::allow_boss_reward(id);
+                }
+            }
+        }
+        for (from, r) in net.take_damage_from_where(|r| crate::livesync::is_local_boss_body(r.id)) {
+            let id = r.id;
+            let Some(chr) = game::chr_by_entity_id(id) else { continue };
+            let lives_before = crate::posture::lives(chr).unwrap_or(0);
+            // Consume the HP total before host_apply: a deathblow refill makes it moot.
+            let delta = self.applied_damage.take(from, r.id, r.hp);
+            // Our own deathblow just took this life: the friend's copy fell too, so its
+            // same-life deathblow must not take a second one. Do this before asking how
+            // many deathblows the report adds, or that copy would look like the last hit.
+            if self.boss_shared.own_deathblow.get(&r.id).is_some_and(|t| now.duration_since(*t) < BOSS_OWN_DB_GRACE) {
+                self.posture.skip_deathblows(from, r.id, r.deathblows);
+            }
+            let db_new = self.posture.new_deathblows(from, &r);
+            if db_new > 0 && self.boss_shared.logs < 20 {
+                self.boss_shared.logs += 1;
+                log::line(&format!(
+                    "boss-share: friend {} report {id}: deathblows +{db_new} (total {})",
+                    from.slot(), r.deathblows
+                ));
+            }
+            // The game may pay the boss lot inside the write that takes the last life, so
+            // deny on the client side of this decision before host_apply, not after.
+            let friend_takes_last = lives_before > 0 && db_new >= lives_before;
+            if friend_takes_last {
+                crate::bossrules::deny_boss_reward(id);
+                if self.boss_shared.logs < 20 {
+                    self.boss_shared.logs += 1;
+                    log::line(&format!(
+                        "boss-share: friend {} took the last life of {id} (lives {lives_before} -> 0): reward stays there",
+                        from.slot()
+                    ));
+                }
+            } else if db_new > 0 && db_new < lives_before {
+                // The friend took one of several lives; the next life is a new contest,
+                // so an old denial for this body must not block our own final hit.
+                crate::bossrules::allow_boss_reward(id);
+            }
+            let apply_hp = self.posture.host_apply(from, Some(chr), &r);
+            let lives_after = crate::posture::lives(chr).unwrap_or(lives_before);
+            if !friend_takes_last && lives_before > 0 && lives_after == 0 {
+                // A path that consumed the last life without a reported deathblow (late
+                // report / scripted death): keep the reward off this machine too.
+                crate::bossrules::deny_boss_reward(id);
+                if self.boss_shared.logs < 20 {
+                    self.boss_shared.logs += 1;
+                    log::line(&format!(
+                        "boss-share: {id} lost its last life to friend {} (lives {lives_before} -> 0): reward stays there",
+                        from.slot()
+                    ));
+                }
+            }
+            if apply_hp && delta > 0 {
+                let cur = chr.hp().unwrap_or(0);
+                let target = (cur - delta).max(0);
+                if target < cur {
+                    if !crate::posture::set_hp(chr, target) {
+                        chr.set_hp(target);
+                    }
+                    if self.boss_shared.logs < 20 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!(
+                            "boss-share: friend {} hit {id}: hp {cur} -> {target} (posture/deathblows applied by posture)"
+                        , from.slot()));
+                    }
+                }
+            }
+        }
+
+        let list = self.boss_chrs();
+        let mut states = Vec::with_capacity(list.len());
+        for &(id, chr) in &list {
+            // A friend report above may have lowered the lives; record the final value
+            // without treating it as our own deathblow.
+            self.boss_shared.last_lives.insert(id, crate::posture::lives(chr).unwrap_or(0));
+            self.cleanup_defeated_boss_body(id, chr, now);
+            if let Some(hp) = chr.hp() {
+                states.push(EnemyState {
+                    id,
+                    pos: chr.position().unwrap_or([0.0; 3]),
+                    angle: 0.0,
+                    hp,
+                    anim: 0,
+                });
+            }
+        }
+        let changed = states.iter().any(|s| self.boss_shared.sent_hp.get(&s.id) != Some(&s.hp));
+        if self.boss_shared.last_send.is_none_or(|t| now.duration_since(t) >= BOSS_SEND_EVERY) || changed {
+            self.boss_shared.last_send = Some(now);
+            net.send_enemies_to(Dest::All, &states);
+            for s in &states {
+                self.boss_shared.sent_hp.insert(s.id, s.hp);
+            }
+        }
+        // Posture / max / lives at 10 Hz through the existing posture states.
+        self.posture.host_send(net, &list, now);
+    }
+
+    fn shared_boss_client(&mut self, net: &mut Net) {
+        let now = Instant::now();
+        let states = self.from_host(net.take_enemy_states_from());
+        let mut host_hp: HashMap<i32, i32> = HashMap::new();
+        for s in states {
+            if crate::livesync::is_local_boss_body(s.id) {
+                host_hp.insert(s.id, s.hp);
+            }
+        }
+        let posture_states = self.from_host(net.take_posture_from());
+        // Keep the host's lives before `receive` consumes the list: a local lives drop is
+        // our deathblow only when the host did not also report that body dead this frame.
+        let host_lives: HashMap<i32, i32> = posture_states.iter().map(|s| (s.id, s.lives as i32)).collect();
+        self.posture.receive(posture_states, now);
+
+        for (id, chr) in self.boss_chrs() {
+            let lives_before = crate::posture::lives(chr).unwrap_or(0);
+            let prev = self.boss_shared.last_lives.get(&id).copied().unwrap_or(lives_before);
+            let host_lives_here = host_lives.get(&id).copied();
+            let host_dead = host_lives_here.is_some_and(|l| l <= 0);
+            if host_lives_here.is_some_and(|h| h < prev) && lives_before > 0 {
+                // The host lost a life. If it still has one, this life is decided and the
+                // next one is open again (so our later last hit is not blocked by an old
+                // deny). If it is 0, deny before the mirror write may make the game pay.
+                if host_dead {
+                    crate::bossrules::deny_boss_reward(id);
+                } else {
+                    crate::bossrules::allow_boss_reward(id);
+                }
+            }
+            if prev > 0 && lives_before == 0 {
+                // The life was already gone when the frame began. Ours: the reward is
+                // ours; the host's: only its machine pays.
+                if host_dead {
+                    crate::bossrules::deny_boss_reward(id);
+                } else {
+                    crate::bossrules::allow_boss_reward(id);
+                }
+            }
+            let posture_changed = self.posture.client_step(id, chr, true, true, now);
+            let lives_after = crate::posture::lives(chr).unwrap_or(lives_before);
+            if lives_before > 0 && lives_after == 0 && prev > 0 {
+                // Final life this frame: the host state saying 0 means the host's deathblow
+                // was mirrored onto us; otherwise our own deathblow took it.
+                if host_dead {
+                    crate::bossrules::deny_boss_reward(id);
+                    if self.boss_shared.logs < 20 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!("boss-share: host took the last life of {id}: reward stays there"));
+                    }
+                } else {
+                    crate::bossrules::allow_boss_reward(id);
+                    if self.boss_shared.logs < 20 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!("boss-share: our deathblow took the last life of {id}: reward stays here"));
+                    }
+                }
+            } else if lives_before > lives_after && lives_after > 0 {
+                // Our own non-final life took the phase: open the next life's reward.
+                crate::bossrules::allow_boss_reward(id);
+            }
+            self.boss_shared.last_lives.insert(id, lives_after);
+            self.cleanup_defeated_boss_body(id, chr, now);
+
+            let cur = chr.hp().unwrap_or(0);
+            let prev_hp = *self.boss_shared.last_hp.entry(id).or_insert(cur);
+            let mut hp_changed = false;
+            if let Some(&target) = host_hp.get(&id) {
+                if target <= cur && target != prev_hp {
+                    // Authoritative HP at or below ours: write it (a death state is 0).
+                    if target == 0 {
+                        // HP 0 alone is floored to 1 while lives remain: clear the mirror's
+                        // lives first so the host's death really kills this copy.
+                        crate::posture::set_lives(chr, 0);
+                    }
+                    if target != cur && !crate::posture::set_hp(chr, target) {
+                        chr.set_hp(target);
+                    }
+                    // The host's absolute HP may exceed this body's clamp (the client's
+                    // doubled copy can have half the host's max). Store what actually
+                    // landed, never the requested target: otherwise the clamp itself is
+                    // reported back as our damage and halves the host's boss too.
+                    self.boss_shared.last_hp.insert(id, chr.hp().unwrap_or(target));
+                    hp_changed |= target != cur;
+                } else if target > cur {
+                    // The host refilled / has not applied our report yet. Hold its upward
+                    // write briefly so our hit is not erased before the report lands.
+                    let held = self.boss_shared.last_hit.get(&id).is_some_and(|t| now.duration_since(*t) < BOSS_HP_HOLD);
+                    if !held {
+                        if !crate::posture::set_hp(chr, target) {
+                            chr.set_hp(target);
+                        }
+                        let landed = chr.hp().unwrap_or(target);
+                        self.boss_shared.last_hp.insert(id, landed);
+                        if landed < target && self.boss_shared.logs < 20 {
+                            self.boss_shared.logs += 1;
+                            log::line(&format!(
+                                "boss-share: host hp {target} clamped to {landed} on {id} (local body max); not counted as our damage"
+                            ));
+                        }
+                        hp_changed = true;
+                    }
+                }
+            }
+            let after = chr.hp().unwrap_or(0);
+            // A stale read can still show the clamp one frame later; if the host asked to
+            // raise us above what the body can hold, that shortfall is still not our hit.
+            if let Some(&target) = host_hp.get(&id)
+                && target > cur
+                && after < target
+            {
+                self.boss_shared.last_hp.insert(id, after);
+            }
+            let baseline = *self.boss_shared.last_hp.get(&id).unwrap_or(&after);
+            if after < baseline {
+                let d = baseline - after;
+                *self.boss_shared.dealt_hp.entry(id).or_default() += d;
+                self.boss_shared.last_hit.insert(id, now);
+                hp_changed = true;
+                if self.boss_shared.logs < 20 {
+                    self.boss_shared.logs += 1;
+                    log::line(&format!("boss-share: our hit on {id}: hp {baseline} -> {after} (+{d})"));
+                }
+            }
+            self.boss_shared.last_hp.insert(id, after);
+
+            let total = self.boss_shared.dealt_hp.get(&id).copied().unwrap_or(0);
+            let report = self.posture.report_hp(id, total);
+            // The HP report already repeats while `total > 0`; a deathblow can land with
+            // no HP total (the body was at 0/1 or the hit did not lower HP), so repeat the
+            // deathblow total a few times on its own. A lost single packet otherwise leaves
+            // the host at lives 1 and lets it score the same life again.
+            let entry = self.boss_shared.deathblow_sent.get(&id).copied().unwrap_or((0, 0, now));
+            let mut attempts = entry.1;
+            let mut sent_at = entry.2;
+            let new_deathblow = report.deathblows > entry.0;
+            let retry = !new_deathblow
+                && report.deathblows > 0
+                && attempts < 4
+                && now.duration_since(sent_at) >= Duration::from_millis(600);
+            if new_deathblow {
+                attempts = 1;
+                sent_at = now;
+            } else if retry {
+                attempts += 1;
+                sent_at = now;
+            }
+            if new_deathblow || retry {
+                if self.boss_shared.logs < 20 {
+                    self.boss_shared.logs += 1;
+                    log::line(&format!(
+                        "boss-share: deathblow report {id} total {} (attempt {attempts})",
+                        report.deathblows
+                    ));
+                }
+                self.boss_shared.deathblow_sent.insert(id, (report.deathblows, attempts, sent_at));
+            }
+            let resend = total > 0
+                && self.boss_shared.last_report.get(&id).is_none_or(|t| now.duration_since(*t) >= BOSS_RESEND_EVERY);
+            if posture_changed || hp_changed || resend || new_deathblow || retry {
+                net.send_damage_to(Dest::Host, report);
+                self.boss_shared.last_report.insert(id, now);
+            }
+        }
+    }
+
     pub fn on_frame(&mut self, net: &mut Net, peers: &PeerSet, player: Chr, ghost: Option<Chr>, probe: &Probe) {
         // The first peer's raw snapshot position (the 2-player friend: the trace line).
         let friend_pos: Option<[f32; 3]> = peers.first().and_then(|p| p.snapshot).map(|s| s.pos);
@@ -354,6 +812,7 @@ impl Enemies {
             self.applied_damage.clear();
             self.dealt_total.clear();
             self.posture.new_session();
+            self.boss_shared = BossShared::default();
         } else {
             for &id in &joins.joined {
                 self.applied_damage.forget_peer(id);
@@ -366,10 +825,12 @@ impl Enemies {
         // rule) and the loot step (items stay ours) keep running.
         if native_owns_enemies() {
             self.release_all();
-            let _ = net.take_damage_from();
             let _ = net.take_netai_from();
             self.scan_step(player);
             self.seed_loaded_from_world(player);
+            // 第 89 条: in shared mode the boss channel replaces the game's netId HP /
+            // posture / lives paths; in local mode it only drains them.
+            self.shared_boss_frame(net);
             // Stealth / plunging deathblows: ask for ownership of the enemy we sneak up on.
             let others: Vec<[f32; 3]> = peers.iter().filter_map(|p| p.snapshot).filter(|s| s.hp > 0).map(|s| s.pos).collect();
             self.stealth_claims(player, &others);
@@ -380,6 +841,13 @@ impl Enemies {
         if !self.claims.is_empty() {
             self.claims.clear();
             crate::nsession::set_stealth_claims(Vec::new());
+        }
+        if !crate::nsession::dblock::boss_local() {
+            // Shared boss: the entity-id channel is the only writer for boss bodies.
+            // Run it before the generic `host_damage` / `client_frame` so a boss report
+            // cannot be drained by the normal enemy path first (the 20:40 client
+            // deathblows never reached `host_apply`).
+            self.shared_boss_frame(net);
         }
         if net.is_host() {
             self.scan_step(player);
@@ -457,6 +925,17 @@ impl Enemies {
         let posture_on = crate::posture::enabled();
         for (from, r) in net.take_damage_from() {
             let (id, total) = (r.id, r.hp);
+            // Boss bodies never go through the generic HP / posture path: in local mode
+            // each machine owns its pair, in shared mode `shared_boss_host` is the only
+            // consumer (`boss_shared`). Letting this loop drain a report first consumed
+            // a client's deathblow total before the shared path could apply it (live
+            // 2026-12-10 20:40: the client reported 1400131 / 1000800 but the host
+            // never wrote `posture: friend ... deathblow`).
+            if crate::livesync::is_local_boss_body(id) {
+                let _ = self.applied_damage.take(from, id, total);
+                self.posture.drop_report(from, &r);
+                continue;
+            }
             // Posture and deathblows first (posture.rs): a deathblow takes the
             // life before the HP loss can reach 0, and one that leaves a life
             // refills the enemy (its HP loss is then not applied).
@@ -837,6 +1316,13 @@ impl Enemies {
 
             // HP: our local loss since the last copy is our damage.
             let local = chr.hp().unwrap_or(0);
+            // 第 87 条: with `boss_local` our own boss body keeps its own HP: the host's
+            // HP (its copy's fight) is never written here and our damage is not reported
+            // as if it were the host's body.
+            // Boss bodies never go through the normal client HP / posture path. In
+            // shared mode `shared_boss_client` owns them; in local mode each machine's
+            // body is its own fight. This mirrors the host-side `host_damage` skip.
+            let local_boss = crate::livesync::is_local_boss_body(id);
             // Only an enemy we saw alive here for a while can take our damage.
             // Test 2026-10-22: enemies the client had killed before joining
             // dropped back to 0 right after we copied the host's HP, which was
@@ -851,7 +1337,7 @@ impl Enemies {
             // below: a deathblow and the HP it took leave in the same report,
             // so the host takes the life first (else its HP floor of 1 keeps a
             // last-life enemy alive).
-            let mut posture_report = crate::posture::enabled() && {
+            let mut posture_report = crate::posture::enabled() && !local_boss && {
                 let fighting = self.last_hit.get(&id).is_some_and(|t| now.duration_since(*t) < OWN_COMBAT_FOR);
                 self.posture.client_step(id, chr, alive_before, fighting, now)
             };
@@ -870,6 +1356,7 @@ impl Enemies {
             } else if let Some(&written) = self.last_written_hp.get(&id)
                 && local < written
                 && alive_before
+                && !local_boss
             {
                 let total = self.dealt_total.entry(id).or_insert(0);
                 *total += written - local;
@@ -923,7 +1410,10 @@ impl Enemies {
             // is a corpse. Held like a rest-held enemy: no host HP (0 killed it), its own AI,
             // no position from the host (puppetguard.rs covers the native session's type 5).
             let rest_hold = rest_hold || wipe_hold || crate::puppetguard::mode4_hold(chr.0, id, local, s.hp);
-            if corpse || rest_hold {
+            if local_boss {
+                // 第 87 条: the host's HP is its own body's; ours is what the local game says.
+                self.last_written_hp.insert(id, local);
+            } else if corpse || rest_hold {
                 self.last_written_hp.insert(id, local);
             } else if !holding {
                 if local != s.hp {
@@ -1062,13 +1552,14 @@ impl Enemies {
                 let s = std::mem::take(&mut self.netai_stats);
                 let engaged = self.client_ai.values().filter(|a| a.engaged.is_some()).count();
                 log::line(&format!(
-                    "netai client: {engaged} host-driven; NetAI active (+0x58 == +0x2008) on {}/{} checked frames; written move {} behavior {} action {} (bad behavior {}); hook-fallback enemy frames {}; game flipped to AI {} other {}, enforced {}, slot-37 calls {}",
+                    "netai client: {engaged} host-driven; NetAI active (+0x58 == +0x2008) on {}/{} checked frames; written move {} behavior {} action {} (bad behavior {}, dropped during a throw {}); hook-fallback enemy frames {}; game flipped to AI {} other {}, enforced {}, slot-37 calls {}",
                     s.active_frames,
                     s.checked_frames,
                     s.moves_written,
                     s.behs_written,
                     s.acts_written,
                     s.behs_bad,
+                    s.behs_throw_skipped,
                     s.fallbacks,
                     s.flipped_ai,
                     s.flipped_other,
@@ -1153,13 +1644,21 @@ impl Enemies {
             st.moves_written += 1;
         }
         if let Some(mut b) = ai.behavior.take() {
-            let follow = target_from_wire(&mut b, player, peers);
-            if netai::behavior_sane(&b) && netai::write_record(t.behavior, &b) {
-                ai.follow = follow;
-                bits |= netai::F_BEHAVIOR_PENDING;
-                st.behs_written += 1;
+            // v8.30: a throw / deathblow playing on this chr owns the behavior record (the
+            // throw's own nodes drive it). Writing the host's copy over it is what pulled a
+            // boss copy out of its deathblow (live 2026-12-09, double-enemy mod). Dropped,
+            // not kept: the next frame carries a fresh one.
+            if throw_active(chr) {
+                st.behs_throw_skipped += 1;
             } else {
-                st.behs_bad += 1;
+                let follow = target_from_wire(&mut b, player, peers);
+                if netai::behavior_sane(&b) && netai::write_record(t.behavior, &b) {
+                    ai.follow = follow;
+                    bits |= netai::F_BEHAVIOR_PENDING;
+                    st.behs_written += 1;
+                } else {
+                    st.behs_bad += 1;
+                }
             }
         }
         if let Some(a) = ai.action.take()
@@ -1515,7 +2014,7 @@ const FIGHT_NEAR_M: f32 = 20.0;
 
 /// The enemy's posture bar is empty here (counts down; `data+0x148`, posture.rs): the
 /// local stagger / deathblow window runs.
-fn posture_broken(chr: Chr) -> bool {
+pub(crate) fn posture_broken(chr: Chr) -> bool {
     let Some(d) = game::read_ptr(chr.0 + 0x1FF8).and_then(|m| game::read_ptr(m + 0x18)) else { return false };
     let (Some(cur), Some(max)) = (game::read::<i32>(d + 0x148), game::read::<i32>(d + 0x14C)) else { return false };
     max > 0 && cur <= 0
@@ -1645,23 +2144,34 @@ impl Enemies {
             }
             let Some(ep) = chr.position() else { continue };
             let is_serpent = chr.character_id() == Some(SERPENT_CHAR_ID);
+            // 第 90 条: a boss body whose posture is broken here is a deathblow window
+            // even though the host owns the body. Claim it through type 22 so the local
+            // game gets its own candidate; the host yields its forced boss member while
+            // its posture is broken. Without this the client keeps a NetAI boss with no
+            // local deathblow prompt (live 2026-12-10 20:40: HP 1 / posture 0 on
+            // 1000810, the client could not deathblow it, the host took it 24 s later).
+            let posture_ready = game::distance(pp, ep) < 8.0 && posture_broken(chr);
             if !is_serpent {
-                // Main table bosses and already-engaged / damaged minibosses stay off stealth
-                // claims; untouched open-world minibosses (e.g. 2nd General 1100301) are allowed
-                // so joiners can perform the opening stealth/plunge deathblow.
+                // Main table bosses and already-engaged / damaged minibosses stay off
+                // stealth claims; untouched open-world minibosses (e.g. 2nd General
+                // 1100301) are allowed so joiners can perform the opening stealth/plunge
+                // deathblow. A posture-broken boss is the exception: it is a local
+                // deathblow window, not a stealth handoff.
                 let boss_blocked = gauge == Some(id)
                     || crate::bosses::encounter_of(id).is_some()
                     || (boss_like_lives(chr) && !is_unengaged_miniboss_chr(chr, gauge));
-                if boss_blocked {
+                if boss_blocked && !posture_ready {
                     continue;
                 }
             }
-            if fought_by_another(ep, others) {
+            if fought_by_another(ep, others) && !posture_ready {
                 continue;
             }
             let holding = self.claims.contains_key(&id);
             let approach = if is_serpent {
                 serpent_approach(pp, ep).then_some(("serpent", pp[1] - ep[1]))
+            } else if posture_ready {
+                Some(("posture", pp[1] - ep[1]))
             } else {
                 self.stealth_approach(chr, player, holding)
             };
@@ -1980,3 +2490,4 @@ mod tests {
         assert!(!serpent_approach([25.0, 34.0, 0.0], ep));
     }
 }
+

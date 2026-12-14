@@ -1560,6 +1560,21 @@ fn push_in(origin: u8, t: u8, data: Vec<u8>) {
     q.push_back((origin, data));
 }
 
+/// 第 87 条: the chr netId a hit packet (21 / 28) is applied to; None for other types.
+/// 21 = `{u32 victim chr+0x78, i16 HP, i16 posture, i16, u8 flag, u8, u32 attacker}`;
+/// 28 = `{u32 kind, u32 chr applied to, u32 other, ...}`.
+fn hit_victim(t: u8, p: &[u8]) -> Option<u16> {
+    match t {
+        T_DAMAGE => get_u16(p, 0x00),
+        T_HIT2 => get_u16(p, 0x04),
+        _ => None,
+    }
+    .filter(|&n| n != 0 && n != u16::MAX)
+}
+
+static BOSS_HIT_DROPS: AtomicU32 = AtomicU32::new(0);
+static BOSS_HIT_DROP_LOGS: AtomicU32 = AtomicU32::new(0);
+
 /// One queued packet of type `t` into the game's buffer: its length, 0 if none
 /// (the callers loop `while (recv())`). Player netIds are rewritten here, with the
 /// mapping of this moment (the wire form names slots, so the origin does not matter).
@@ -1586,6 +1601,23 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
                 continue;
             }
             pnet_from_wire(&mut p, t as u8, &map);
+        }
+        // 第 87/89 条: a hit packet 21 / 28 on a boss body is the other machine's copy
+        // taking its own hits. Handing it to the game drove ours to HP 1 through the native
+        // setter, which never marks that body deathblow-able (live 2026-12-10 14:40: the
+        // host's 1000810 stood at HP 1, `gate vetoes 0`, no candidate, and the fight could
+        // never end). In shared mode (`boss_local = 0`) the co-op boss channel carries the
+        // damage instead; in local mode each machine's body takes only its own hits.
+        if let Some(net) = hit_victim(t as u8, &p)
+            && dblock::boss_body_net(net)
+        {
+            let n = BOSS_HIT_DROPS.fetch_add(1, Ordering::Relaxed) + 1;
+            if BOSS_HIT_DROP_LOGS.fetch_add(1, Ordering::Relaxed) < 20 {
+                log::line(&format!(
+                    "nsession: type {t} hit on boss body netId {net:#x} not applied here (boss HP is mod-synced; {n} dropped)"
+                ));
+            }
+            continue;
         }
         evidence("rx", t as u8, &p);
         if t == T_THROW as u32 {
@@ -2248,7 +2280,7 @@ fn unavailable(reason: &str) {
     static SHOWN: AtomicBool = AtomicBool::new(false);
     log::line(&format!("nsession: native session unavailable: {reason}"));
     if !SHOWN.swap(true, Ordering::Relaxed) {
-        crate::bossrules::notice(format!("Native session unavailable: {reason}"), 10);
+        crate::bossrules::notice(format!("原生会话不可用：{reason}"), 10);
     }
 }
 
@@ -3159,8 +3191,13 @@ pub(crate) mod ownfill {
     /// player, live 2026-10-25): the host owns it while it is within `BOSS_HOST_M`; a client
     /// only when the host is clearly farther than that.
     pub const BOSS_HOST_M: f32 = 150.0;
-    /// The client lets a boss go back once the host is within this (hysteresis below `BOSS_HOST_M`).
-    const BOSS_HOST_BACK_M: f32 = 130.0;
+    /// v8.67: the host takes a boss only when it is in the fight (this close) or the game
+    /// already owns it. v8.12's `BOSS_HOST_M` take forced a boss from 125 m while the friend
+    /// was fighting it (live 2026-12-10 02:27: `take ... game_owned=0 forced=true d_me=125`);
+    /// that forced ownership is what let our ForceDead land on the friend's phase kill.
+    pub const BOSS_IN_PLAY_M: f32 = 90.0;
+    /// The client lets a boss go back once the host is this near (hysteresis below `BOSS_IN_PLAY_M`).
+    const BOSS_BACK_M: f32 = 70.0;
 
     fn host_far(others: &[(u8, Option<f32>)], beyond: f32) -> bool {
         others.iter().all(|&(s, d)| s != 0 || d.is_some_and(|d| d > beyond))
@@ -3172,15 +3209,24 @@ pub(crate) mod ownfill {
         others.iter().any(|&(s, _)| s == 0)
     }
 
-    pub fn wanted_boss(me: u8, d_me: f32, others: &[(u8, Option<f32>)]) -> bool {
-        if me == 0 || !host_listed(others) { d_me <= BOSS_HOST_M } else { d_me <= NEAR_M && host_far(others, BOSS_HOST_M) }
+    pub fn wanted_boss(me: u8, d_me: f32, others: &[(u8, Option<f32>)], game_owned: bool) -> bool {
+        if me == 0 {
+            // v8.67: the host's own take is in-play only (or the game already owns it).
+            game_owned || d_me <= BOSS_IN_PLAY_M
+        } else if !host_listed(others) {
+            d_me <= BOSS_HOST_M
+        } else {
+            d_me <= NEAR_M && host_far(others, BOSS_IN_PLAY_M)
+        }
     }
 
-    pub fn keep_boss(me: u8, d_me: f32, others: &[(u8, Option<f32>)]) -> bool {
-        if me == 0 || !host_listed(others) {
+    pub fn keep_boss(me: u8, d_me: f32, others: &[(u8, Option<f32>)], game_owned: bool) -> bool {
+        if me == 0 {
+            game_owned || d_me <= BOSS_IN_PLAY_M + 20.0
+        } else if !host_listed(others) {
             d_me <= BOSS_HOST_M + 20.0
         } else {
-            d_me <= FAR_M && host_far(others, BOSS_HOST_BACK_M)
+            d_me <= FAR_M && host_far(others, BOSS_BACK_M)
         }
     }
 
@@ -3231,6 +3277,19 @@ pub(crate) mod ownfill {
     /// Minimum gap between two native-change log lines per boss.
     const BOSS_DIAG_GAP: Duration = Duration::from_secs(5);
 
+    /// v8.62: a forced boss the game does not own, its last life stuck at HP <= 1 for this
+    /// long, is handed back. The forced bit answers "owned here" to every ownership query, and
+    /// a boss the game does not own never runs its own death chain: live 2026-12-09 (Gyoubu,
+    /// double-enemy mod) the last life stayed at HP 1 after the second deathblow, the scripted
+    /// fall never played on either machine, and both players had a deathblow lock on a
+    /// different Gyoubu.
+    const BOSS_STUCK_GIVE_BACK: Duration = Duration::from_secs(8);
+
+    /// Pure: hand this boss back now? `go` = the game's own ownership answer, `hp` = it.
+    pub fn boss_stuck_due(hp: Option<i32>, go: u8, forced: bool, beyond: Option<Duration>) -> bool {
+        forced && go == 0 && hp.is_some_and(|h| h <= 1) && beyond.is_some_and(|d| d >= BOSS_STUCK_GIVE_BACK)
+    }
+
     #[derive(Default)]
     pub struct Fill {
         /// netId -> (entity, since, conflict since, beyond the keep rule since)
@@ -3239,6 +3298,8 @@ pub(crate) mod ownfill {
         pub native: HashMap<u16, u8>,
         /// netId -> last time a rate-limited boss diagnostic line was logged.
         pub diag_at: HashMap<u16, Instant>,
+        /// netId -> since when a forced boss has been unowned by the game with HP <= 1.
+        pub stuck_at: HashMap<u16, Instant>,
         /// netId -> time of a conflict drop ("another player owns it"); no retake for `RETAKE_COOLDOWN`.
         pub cooldown: HashMap<u16, Instant>,
         /// netId -> last time a conflict "given back" line was logged.
@@ -3258,6 +3319,7 @@ pub(crate) mod ownfill {
             self.ours.clear();
             self.native.clear();
             self.diag_at.clear();
+            self.stuck_at.clear();
             self.cooldown.clear();
             self.give_log_at.clear();
             self.logs = 0;
@@ -3341,13 +3403,30 @@ pub(crate) mod ownfill {
                     continue;
                 }
                 let boss = is_boss(c);
+                // 第 89 条: shared boss. The client never owns a boss body; the host's body is
+                // the authority and the client's copy is its NetAI mirror. Without this the
+                // client's different netId slipped past the host's `BOSS_FORCED` strip and both
+                // machines ran their own boss.
+                if me != 0
+                    && !dblock::boss_local()
+                    && (dblock::boss_body_net(n) || c.entity_id().is_some_and(crate::livesync::is_local_boss_body))
+                {
+                    drop.push((n, "shared boss: the host owns the body"));
+                    continue;
+                }
+                // 第 84 条: a boss body (encounter member or the doubled-enemy copy) is ours
+                // on this machine alone. The friend's claim on the same netId is about ITS
+                // body: we keep ours (the copy the user deathblows on his own screen).
+                // 第 86 条: only with `boss_local`; with 0 the host's bodies are shared.
+                let boss_body = dblock::boss_local() && dblock::boss_body_net(n);
                 if me == 0
                     && boss
+                    && !boss_body
                     && yielded.binary_search(&n).is_ok()
                     && !dblock::our_lock_active(n)
-                    && chr_is_client_yieldable_boss(c, gauge)
+                    && (chr_is_client_yieldable_boss(c, gauge) || client_boss_yield(c, n))
                 {
-                    drop.push((n, "client stealth approach on unengaged miniboss"));
+                    drop.push((n, "client stealth / posture claim on a boss body"));
                     continue;
                 }
                 let go = game_owned(w, n);
@@ -3363,12 +3442,27 @@ pub(crate) mod ownfill {
                         ));
                     }
                 }
-                if go != 0 && drop_on_native(me, boss) {
+                if go != 0 && !boss_body && drop_on_native(me, boss) {
                     drop.push((n, "the game gives it to us now"));
                     continue;
                 }
+                // v8.62: a boss we hold forced while the game does not own it, its last life
+                // stuck at HP <= 1, is handed back instead of kept forever: the forced answer
+                // stops the game's own death chain from running (see `BOSS_STUCK_GIVE_BACK`).
+                // 第 84 条: not for a boss body: it must stay ours for our own deathblow.
+                let hp = c.hp();
+                let stuck = boss && !boss_body && forced(n) && go == 0 && hp.is_some_and(|h| h <= 1);
+                if stuck {
+                    let since = *self.stuck_at.entry(n).or_insert(now);
+                    if boss_stuck_due(hp, go, true, Some(now.duration_since(since))) {
+                        drop.push((n, "the game does not own it and its last life is stuck at HP 1"));
+                        continue;
+                    }
+                } else {
+                    self.stuck_at.remove(&n);
+                }
                 let owners = owners_of(n);
-                if !owners.is_empty() {
+                if !owners.is_empty() && !boss_body {
                     let since = *conflict.get_or_insert(now);
                     // The host keeps a boss in a conflict: the client (higher slot) gives it up at once.
                     if !(boss && me == 0) && conflict_drop(me, &owners, now.duration_since(since), boss) {
@@ -3378,7 +3472,15 @@ pub(crate) mod ownfill {
                 }
                 *conflict = None;
                 let rivals = boss_rivals(&ds, down);
-                let kept = if boss { keep_boss(me, d_me, &rivals) } else { keep(me, d_me, &rivals) };
+                // 第 84 条: a boss body never goes back by distance: each machine keeps its
+                // own two bodies (the friend fights his on his screen).
+                let kept = if boss_body {
+                    true
+                } else if boss {
+                    keep_boss(me, d_me, &rivals, game_owned(w, n) != 0)
+                } else {
+                    keep(me, d_me, &rivals)
+                };
                 if kept {
                     *beyond = None;
                 } else if give_back_due(Some(now.duration_since(*beyond.get_or_insert(now)))) {
@@ -3392,6 +3494,7 @@ pub(crate) mod ownfill {
                 set(n, false);
                 self.native.remove(&n);
                 self.diag_at.remove(&n);
+                self.stuck_at.remove(&n);
                 if let Some((e, since, ..)) = self.ours.remove(&n) {
                     self.given += 1;
                     let tag = if crate::bosses::encounter_of(e).is_some() { " (boss)" } else { "" };
@@ -3434,23 +3537,39 @@ pub(crate) mod ownfill {
                         continue;
                     }
                     let boss = is_boss(c);
+                    // 第 89 条: shared boss. The client leaves every boss body to the host;
+                    // its own copy runs as the NetAI mirror.
+                    if me != 0
+                        && !dblock::boss_local()
+                        && (dblock::boss_body_net(n) || c.entity_id().is_some_and(crate::livesync::is_local_boss_body))
+                    {
+                        continue;
+                    }
                     if me == 0
                         && boss
                         && yielded.binary_search(&n).is_ok()
                         && !dblock::our_lock_active(n)
-                        && chr_is_client_yieldable_boss(c, gauge)
+                        && (chr_is_client_yieldable_boss(c, gauge)
+                            || client_boss_yield(c, n))
                     {
                         continue;
                     }
                     let host_boss = me == 0 && boss;
-                    if self.ours.contains_key(&n) || (!puppet && ((game_owned(w, n) != 0 && !host_boss) || !owners_of(n).is_empty())) {
+                    // 第 84 条: a boss body is taken here even when the game or the friend
+                    // already lists it: our copy of it must run on this machine.
+                    // 第 86 条: with `boss_local` = 0 the host's copies are the shared ones
+                    // again, so the normal claim rules apply.
+                    let boss_body = dblock::boss_local() && dblock::boss_body_net(n);
+                    if self.ours.contains_key(&n)
+                        || (!puppet && !boss_body && ((game_owned(w, n) != 0 && !host_boss) || !owners_of(n).is_empty()))
+                    {
                         continue;
                     }
                     let rivals = boss_rivals(&ds, down);
-                    let take = if puppet {
+                    let take = if puppet || boss_body {
                         true
                     } else if boss {
-                        wanted_boss(me, d_me, &rivals)
+                        wanted_boss(me, d_me, &rivals, game_owned(w, n) != 0)
                     } else {
                         wanted(me, d_me, &rivals)
                     };
@@ -3489,6 +3608,12 @@ pub(crate) mod ownfill {
                     self.ours
                         .iter()
                         .filter(|&(n, v)| {
+                            // 第 84 条: boss bodies are not published: each machine keeps
+                            // its own two, so the friend must not be told they are ours.
+                            // 第 86 条: with `boss_local` = 0 they are published as before.
+                            if dblock::boss_local() && dblock::boss_body_net(*n) {
+                                return false;
+                            }
                             let boss = crate::bosses::encounter_of(v.0).is_some()
                                 || alive_ids.get(n).is_some_and(|&(c, _)| is_boss(c));
                             let yielded_now = yielded.binary_search(n).is_ok()
@@ -3584,6 +3709,17 @@ fn chr_is_client_yieldable_boss(chr: Chr, gauge: Option<i32>) -> bool {
     };
     let posture = crate::livesync::read_posture(data).unwrap_or(max_posture);
     is_client_yieldable_boss(table_boss, char_id, is_gauge, lives0, lives, hp, max_hp, posture, max_posture)
+}
+
+/// A boss body the client has claimed for a deathblow: let the client run it. The
+/// client only sends this claim for a boss whose local posture bar is broken (its
+/// stealth path is blocked for bosses), so the host must trust the claim even when
+/// its own posture field still reads full. Live 2026-12-10 21:05: client claimed
+/// 1000810 at posture 0 / HP 2591, the host still read posture 750 and kept it; the
+/// host then took the last life. HP 1 is not required (a first-phase posture break
+/// happens at full HP).
+fn client_boss_yield(_chr: Chr, net_id: u16) -> bool {
+    dblock::boss_body_net(net_id)
 }
 
 /// The netIds a client may not keep: the contested / claimed ones (`base`) plus the
@@ -4058,6 +4194,98 @@ pub(crate) mod dblock {
     const MAX_LOGS: u32 = 80;
     const STATS_MS: u64 = 10_000;
 
+    /// Boss bodies (第 82 条): every `bosses.rs` encounter member and learned stand-in has
+    /// its own copy on each machine under the same netId. The friend's deathblow on its
+    /// copy must not take our copy's marker (`gate`) and its type 18 must not be applied to
+    /// our copy: the native apply leaves a body at HP 1 in the deathblow pose, a standing
+    /// post (live 2026-12-10 11:19, the host's 1000800 froze when the friend's 16720 came).
+    /// Filled by `refresh_boss_bodies` from the frame task; read lock-free by the gate.
+    static BOSS_ANY: AtomicBool = AtomicBool::new(false);
+    static BOSS_BITS: [AtomicU64; 1024] = [const { AtomicU64::new(0) }; 1024];
+    /// 第 86 条 `[DEBUG] boss_local` (default 1): this machine's boss bodies are its own
+    /// (第 85 条: each side deathblows and finishes its own two). 0 = the host's bodies are
+    /// the only ones: the friend's copies are NetAI mirrors, its throws apply on the owner
+    /// again (pre-83) and `livesync` merges the lives, so both players see the same two.
+    static BOSS_LOCAL: AtomicBool = AtomicBool::new(true);
+    static BOSS_NETS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    static BOSS_SCAN_AT: AtomicU64 = AtomicU64::new(0);
+    static BOSS_PASSES: AtomicU32 = AtomicU32::new(0);
+    static BOSS_DROPS: AtomicU32 = AtomicU32::new(0);
+    static BOSS_LOGS: AtomicU32 = AtomicU32::new(0);
+    const BOSS_SCAN_MS: u64 = 500;
+
+    /// The netId belongs to a boss body (an encounter member or a learned stand-in). Both
+    /// machines have their own body under it, so the cross-player deathblow rules do not
+    /// apply: each side deathblows its own copy (`livesync.rs` P0 holds the body for it).
+    pub fn boss_body_net(n: u16) -> bool {
+        n != NO_NET_ID
+            && BOSS_ANY.load(Ordering::Acquire)
+            && {
+                let (i, m) = bit(n);
+                BOSS_BITS[i].load(Ordering::Relaxed) & m != 0
+            }
+    }
+
+    /// 第 86 条: 1 = each side's bodies are local; 0 = the host's bodies are the shared ones.
+    pub fn boss_local() -> bool {
+        BOSS_LOCAL.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_boss_local(v: bool) {
+        BOSS_LOCAL.store(v, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_boss_nets(nets: Vec<u16>) {
+        let Ok(mut old) = BOSS_NETS.lock() else { return };
+        if *old == nets {
+            return;
+        }
+        for n in old.iter() {
+            let (i, m) = bit(*n);
+            BOSS_BITS[i].fetch_and(!m, Ordering::Relaxed);
+        }
+        for n in &nets {
+            let (i, m) = bit(*n);
+            BOSS_BITS[i].fetch_or(m, Ordering::Relaxed);
+        }
+        BOSS_ANY.store(!nets.is_empty(), Ordering::Release);
+        *old = nets;
+    }
+
+    /// Frame task, every `BOSS_SCAN_MS`: the netIds of every loaded boss body.
+    pub fn refresh_boss_bodies(now: u64) {
+        if now.saturating_sub(BOSS_SCAN_AT.load(Ordering::Relaxed)) < BOSS_SCAN_MS {
+            return;
+        }
+        BOSS_SCAN_AT.store(now, Ordering::Relaxed);
+        let mut nets: Vec<u16> = Vec::new();
+        for chr in enemy_chrs() {
+            let Some(e) = chr.entity_id() else { continue };
+            // 第 84 条: the doubled-enemy copy is a boss body too (learned as a stand-in by
+            // `bossrules::learn_copies`); it must be local like the encounter members.
+            if crate::bosses::encounter_of(e).is_none() && !crate::bosses::is_stand_in(e) {
+                continue;
+            }
+            if let Some(n) = crate::netai::net_id(chr) {
+                nets.push(n);
+            }
+        }
+        nets.sort_unstable();
+        nets.dedup();
+        set_boss_nets(nets);
+    }
+
+    /// A peer's type 18 on a boss body was not applied here (dropped before the game).
+    pub fn boss_throw_dropped(defender: u16, origin: u8, d: &[u8]) {
+        BOSS_DROPS.fetch_add(1, Ordering::Relaxed);
+        if BOSS_LOGS.fetch_add(1, Ordering::Relaxed) < 20 {
+            log::line(&format!(
+                "throw: peer {origin}'s throw {} on boss body {defender:#x} not applied here (each side deathblows its own copy)",
+                get_u16(d, THROW_ID).unwrap_or(0)
+            ));
+        }
+    }
+
     /// `0xBE3810(attacker chr, defender chr, ThrowKindParam row)`: the defender-side gate of
     /// every player / AI throw candidate (only caller `0xBE2A30`, the candidate collection
     /// of `0xBDE5C0` (input path) and `0xBDE1C0`). False = no candidate: no deathblow
@@ -4119,6 +4347,7 @@ pub(crate) mod dblock {
         }
         ANY.store(false, Ordering::Release);
         OUR_ANY.store(false, Ordering::Release);
+        set_boss_nets(Vec::new());
     }
 
     fn log_limited(s: String) {
@@ -4147,6 +4376,18 @@ pub(crate) mod dblock {
         // netId (netai::net_id).
         let n = unsafe { ((def + CHR_NET_ID) as *const u16).read_volatile() };
         if !peer_locked(n) {
+            return r;
+        }
+        if boss_body_net(n) {
+            // The friend deathblows its own copy of a duplicated boss; vetoing ours here
+            // was the live 2026-12-10 11:19 hang (our attempt suppressed for 15 s, the
+            // body left standing at HP 1 and the fight never advanced).
+            BOSS_PASSES.fetch_add(1, Ordering::Relaxed);
+            if BOSS_LOGS.fetch_add(1, Ordering::Relaxed) < 20 {
+                log::line(&format!(
+                    "deathblow: enemy {n:#x} is a boss body: the friend's lock does not veto ours (each side deathblows its own copy)"
+                ));
+            }
             return r;
         }
         VETOES.fetch_add(1, Ordering::Relaxed);
@@ -4385,6 +4626,17 @@ fn on_game(from: u8, t: u8, body: &[u8]) {
         Some((generation, origin, mode, d))
             if accepts(from, generation) && origin_ok(host, from, origin, ME.load(Ordering::Relaxed)) =>
         {
+            // Boss bodies (第 82/89 条): both machines hold their own copy, and the native
+            // apply of the friend's 18 on the owner left our copy frozen in the deathblow
+            // pose (a post). Drop it in both boss modes: local mode runs each side's own
+            // deathblow; shared mode carries lives through the co-op boss channel.
+            if t == T_THROW && whitelisted(t as u32) {
+                let defender = get_u16(d, THROW_DEFENDER).unwrap_or(NO_NET_ID);
+                if dblock::boss_body_net(defender) {
+                    dblock::boss_throw_dropped(defender, origin, d);
+                    return;
+                }
+            }
             // The deathblow lock decides before the host relays: a dropped 18 (another
             // player keeps the enemy) reaches neither our game nor the other clients (§39, §5.20).
             if t == T_THROW && whitelisted(t as u32) && !dblock::on_received(origin, d) {
@@ -5279,6 +5531,14 @@ impl Engine {
                 self.disengage(l, "netId check failed", Reason::NetIdMismatch, true, true);
                 return;
             }
+            // After a load / cutscene warp one side can still be listing the
+            // previous world. 0 common netIds with enemies on both sides is not
+            // a valid shared world; engaging there applies the native patches
+            // against stale characters (client crash 2026-12-12, boss -> temple).
+            if common == 0 && l.ours.len() >= 8 && theirs.len() >= 8 {
+                l.wait_log("no common netIds yet (the two worlds are not the same place)");
+                return;
+            }
             l.ready_sent = true;
             queue_ctrl(l.slot(), &Msg::Ready { generation: l.generation, peer_generation: pgen });
         }
@@ -5408,8 +5668,19 @@ impl Engine {
                     .and_then(|p| p.max_hp.as_ref())
                     .filter(|(g, _)| *g == pgen)
                     .map(|(_, m)| m.iter().copied().collect());
-                let raw = hp_adoptions_raw(&ours, theirs).len();
-                let adopt = hp_adoptions(&ours, &our_max, theirs, their_max.as_ref());
+                // 第 87/89 条: a boss body's HP is not adopted from the friend on engage.
+                // Local mode: each machine fights its own copy. Shared mode: the host is the
+                // HP authority, so it never adopts the client's lower value; the client may
+                // adopt the host's lower value (its mirror then follows the host's fight).
+                let boss_body = |e: i32| {
+                    crate::livesync::is_local_boss_body(e)
+                        && (dblock::boss_local() || ROLE_HOST.load(Ordering::Relaxed))
+                };
+                let raw = hp_adoptions_raw(&ours, theirs).into_iter().filter(|&(e, _)| !boss_body(e)).count();
+                let adopt: Vec<(i32, i32)> = hp_adoptions(&ours, &our_max, theirs, their_max.as_ref())
+                    .into_iter()
+                    .filter(|&(e, _)| !boss_body(e))
+                    .collect();
                 if raw > adopt.len() {
                     log::line(&format!(
                         "nsession: HP check on engage with peer {}: {} of {raw} lower HPs not taken (max HP differs or HP above max: scaling not settled on one side{})",
@@ -5851,6 +6122,11 @@ impl Engine {
         // Who claims what: us (slot 0) and each engaged client from its last list.
         let mut claimants: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
         for &n in &ours {
+            // 第 84 条: boss bodies are per machine; never a shared claim to contest.
+            // 第 86 条: with `boss_local` = 0 the host's bodies are the shared ones.
+            if dblock::boss_local() && dblock::boss_body_net(n) {
+                continue;
+            }
             claimants.entry(n).or_default().push(PeerId::HOST.slot());
         }
         let mut friend_new = false;
@@ -5858,6 +6134,9 @@ impl Engine {
             let c = l.last22.as_deref().map(claimed_in_22).unwrap_or_default();
             friend_new |= c.iter().any(|n| !l.claimed.contains(n));
             for &n in &c {
+                if dblock::boss_local() && dblock::boss_body_net(n) {
+                    continue;
+                }
                 claimants.entry(n).or_default().push(l.slot());
             }
             l.claimed = c;
@@ -5896,9 +6175,14 @@ impl Engine {
             client_claimed
                 .into_iter()
                 .filter(|n| {
-                    !dblock::our_lock_active(*n)
-                        && (!ours.contains(n) || self.winners.get(n).is_some_and(|&w| w != PeerId::HOST.slot()))
-                        && chrs.get(n).is_some_and(|&c| chr_is_client_yieldable_boss(c, gauge))
+                    !(dblock::boss_local() && dblock::boss_body_net(*n))
+                        && !dblock::our_lock_active(*n)
+                        && (!ours.contains(n)
+                            || self.winners.get(n).is_some_and(|&w| w != PeerId::HOST.slot())
+                            || chrs.get(n).is_some_and(|&c| client_boss_yield(c, *n)))
+                        && chrs.get(n).is_some_and(|&c| {
+                            chr_is_client_yieldable_boss(c, gauge) || client_boss_yield(c, *n)
+                        })
                 })
                 .collect()
         };
@@ -5911,7 +6195,17 @@ impl Engine {
             let slot = id.slot();
             // What this client may not keep: our claims it did not win, and contested
             // netIds another machine won.
-            let mut blocked: Vec<u16> = ours.iter().copied().filter(|n| self.winners.get(n).is_none_or(|&w| w != slot)).collect();
+            let mut blocked: Vec<u16> = ours
+                .iter()
+                .copied()
+                .filter(|n| {
+                    // 第 89 条: in shared mode the host's boss netIds must be blocked on the
+                    // client like any other claim, or its type-22 list keeps them. In local
+                    // mode boss bodies are each machine's own and never blocked here.
+                    !(dblock::boss_local() && dblock::boss_body_net(*n))
+                        && self.winners.get(n).is_none_or(|&w| w != slot)
+                })
+                .collect();
             blocked.extend(self.winners.iter().filter(|&(n, &w)| w != slot && !ours.contains(n)).map(|(&n, _)| n));
             // The host's forced boss members (minus yielded unengaged minibosses): the client's list must not keep them.
             let blocked = blocked_with_bosses(blocked, &effective_boss_forced);
@@ -6347,7 +6641,7 @@ fn peer_unavailable(slot: u8, epoch: u64) -> bool {
     });
     if out && SHOWN[slot as usize % SLOTS].swap(epoch, Ordering::Relaxed) != epoch {
         log::line(&format!("nsession: peer {slot}'s native session is unavailable: our own enemy sync with it"));
-        crate::bossrules::notice("Native session unavailable on a companion's side".into(), 10);
+        crate::bossrules::notice("同伴一侧的原生会话不可用".into(), 10);
     }
     out
 }
@@ -6372,6 +6666,7 @@ pub fn tick(f: &Frame) {
     throw_probe::tick();
     ME.store(f.peers.me().slot(), Ordering::Relaxed);
     dblock::frame(f.player.0, f.peers);
+    dblock::refresh_boss_bodies(crate::game::now_ms());
     let on = tuning::native_session();
     let mut g = engine();
     if !on {
@@ -6663,6 +6958,19 @@ mod tests {
         assert!(pnet_unmapped(&p, T_OBJ_EVENT, &map));
         // Too short to hold the field: nothing to say.
         assert!(!pnet_unmapped(&[0, 0], T_THROW, &map));
+    }
+
+    #[test]
+    fn hit_packets_name_their_victim_chr() {
+        let mut p = vec![0u8; 0x30];
+        put_u16(&mut p, 0x00, 0x0800);
+        put_u16(&mut p, 0x04, 0x0810);
+        assert_eq!(hit_victim(T_DAMAGE, &p), Some(0x0800), "21: victim at 0x00");
+        assert_eq!(hit_victim(T_HIT2, &p), Some(0x0810), "28: victim at 0x04");
+        put_u16(&mut p, 0x04, 0);
+        assert_eq!(hit_victim(T_HIT2, &p), None, "zero names no chr");
+        assert_eq!(hit_victim(T_HP, &p), None, "type 5 carries a table, not one victim");
+        assert_eq!(hit_victim(T_DAMAGE, &[0]), None, "too short to name a chr");
     }
 
     #[test]
@@ -7385,23 +7693,36 @@ mod tests {
     }
 
     #[test]
+    fn a_forced_boss_stuck_at_one_hp_is_handed_back() {
+        use super::ownfill::boss_stuck_due;
+        // Live 2026-12-09 Gyoubu: forced here, the game never owned it, last life at HP 1.
+        assert!(boss_stuck_due(Some(1), 0, true, Some(Duration::from_secs(8))));
+        assert!(boss_stuck_due(Some(0), 0, true, Some(Duration::from_secs(9))));
+        assert!(!boss_stuck_due(Some(1), 0, true, Some(Duration::from_millis(7_999))), "not yet");
+        assert!(!boss_stuck_due(Some(1), 1, true, Some(Duration::from_secs(30))), "the game owns it");
+        assert!(!boss_stuck_due(Some(1), 0, false, Some(Duration::from_secs(30))), "not forced by us");
+        assert!(!boss_stuck_due(Some(900), 0, true, Some(Duration::from_secs(30))), "a live boss");
+        assert!(!boss_stuck_due(None, 0, true, Some(Duration::from_secs(30))));
+    }
+
+    #[test]
     fn a_dead_spectating_host_leaves_the_boss_to_the_living_friend() {
         use super::ownfill::{boss_rivals, keep_boss, wanted_boss};
         // Live 2026-10-27 Divine Dragon: host dead 50 m from the dragon, the friend 40 m.
         let host_near = [(0u8, Some(50.0f32))];
-        assert!(!wanted_boss(1, 40.0, &host_near));
+        assert!(!wanted_boss(1, 40.0, &host_near, false));
         // Host down (EV_DOWN, bit 0): it no longer counts, the friend takes and keeps the boss.
         let rivals = boss_rivals(&host_near, 1);
         assert!(rivals.is_empty());
-        assert!(wanted_boss(1, 40.0, &rivals) && keep_boss(1, 40.0, &rivals));
+        assert!(wanted_boss(1, 40.0, &rivals, false) && keep_boss(1, 40.0, &rivals, false));
         // v8.57: at the dragon's fighting range (the friend was 84 m away) too, not beyond 150 m.
-        assert!(wanted_boss(1, 84.0, &rivals) && keep_boss(1, 160.0, &rivals));
-        assert!(!wanted_boss(1, 151.0, &rivals) && !keep_boss(1, 171.0, &rivals));
+        assert!(wanted_boss(1, 84.0, &rivals, false) && keep_boss(1, 160.0, &rivals, false));
+        assert!(!wanted_boss(1, 151.0, &rivals, false) && !keep_boss(1, 171.0, &rivals, false));
         // The host still listed (alive, 50 m): the client keeps the old 40 m rule.
-        assert!(!wanted_boss(1, 84.0, &[(0, Some(400.0))]));
+        assert!(!wanted_boss(1, 84.0, &[(0, Some(400.0))], false));
         // Back on its feet (bit cleared): the host's rule again, the friend lets it go.
         assert_eq!(boss_rivals(&host_near, 0), host_near.to_vec());
-        assert!(!keep_boss(1, 40.0, &boss_rivals(&host_near, 0)));
+        assert!(!keep_boss(1, 40.0, &boss_rivals(&host_near, 0), false));
         // 3 players: only the down one drops out.
         let three = [(0u8, Some(50.0f32)), (2, Some(10.0))];
         assert_eq!(boss_rivals(&three, 0b100), vec![(0, Some(50.0))]);
@@ -7409,21 +7730,28 @@ mod tests {
     }
 
     #[test]
-    fn a_boss_is_the_hosts_not_the_nearest_players() {
+    fn a_boss_is_the_hosts_while_it_is_in_the_fight() {
         use super::ownfill::{keep_boss, wanted_boss};
         // The client stands 2 m from the boss and the host 16 m: the nearest-player rule would
-        // give it to the client; a boss stays with the host.
-        assert!(wanted_boss(0, 16.0, &[(1, Some(2.0))]));
-        assert!(!wanted_boss(1, 2.0, &[(0, Some(16.0))]));
-        assert!(keep_boss(0, 100.0, &[(1, Some(2.0))]));
-        assert!(!keep_boss(1, 2.0, &[(0, Some(16.0))]));
+        // give it to the client; a boss stays with the host while the host is in the fight.
+        assert!(wanted_boss(0, 16.0, &[(1, Some(2.0))], false));
+        assert!(!wanted_boss(1, 2.0, &[(0, Some(16.0))], false));
+        assert!(!keep_boss(1, 2.0, &[(0, Some(16.0))], false));
+        // v8.67: the host 120 m away is not in the fight — it lets go, the client (2 m) takes.
+        assert!(!keep_boss(0, 120.0, &[(1, Some(2.0))], false));
+        assert!(wanted_boss(1, 2.0, &[(0, Some(120.0))], false));
+        // …but the game's own ownership keeps the host's take at any distance.
+        assert!(wanted_boss(0, 120.0, &[(1, Some(2.0))], true));
+        assert!(keep_boss(0, 120.0, &[(1, Some(2.0))], true));
         // The host far away (another area) or unknown: the client only with a known far host.
-        assert!(wanted_boss(1, 20.0, &[(0, Some(400.0))]));
-        assert!(!wanted_boss(1, 20.0, &[(0, None)]));
-        assert!(keep_boss(1, 30.0, &[(0, Some(400.0))]));
-        assert!(!keep_boss(1, 30.0, &[(0, Some(125.0))]));
+        assert!(wanted_boss(1, 20.0, &[(0, Some(400.0))], false));
+        assert!(!wanted_boss(1, 20.0, &[(0, None)], false));
+        assert!(keep_boss(1, 30.0, &[(0, Some(400.0))], false));
+        // v8.67: the host at 125 m is out of the fight, so the client keeps it (was: let go).
+        assert!(keep_boss(1, 30.0, &[(0, Some(125.0))], false));
+        assert!(!keep_boss(1, 30.0, &[(0, Some(40.0))], false));
         // Too far from the boss for anybody to take it.
-        assert!(!wanted_boss(0, 200.0, &[]));
+        assert!(!wanted_boss(0, 200.0, &[], false));
     }
 
     #[test]
@@ -7886,6 +8214,28 @@ mod dblock_tests {
         // Damaged / engaged miniboss or active boss gauge: never yielded.
         assert!(!super::is_client_yieldable_boss(false, Some(1300), false, 2, 2, 950, 1000, 500, 500));
         assert!(!super::is_client_yieldable_boss(false, Some(1300), true, 2, 2, 1000, 1000, 500, 500));
+    }
+
+    #[test]
+    fn boss_body_nets_are_read_lock_free() {
+        assert!(!boss_body_net(0x139));
+        set_boss_nets(vec![0x139, 0x13b]);
+        // Both P1 copies: 1000800 (0x139) and 1400131 (0x13b).
+        assert!(boss_body_net(0x139) && boss_body_net(0x13b));
+        // 0x13a is not a boss body; NO_NET_ID never is.
+        assert!(!boss_body_net(0x13a) && !boss_body_net(NO_NET_ID));
+        set_boss_nets(Vec::new());
+        assert!(!boss_body_net(0x139));
+    }
+
+    #[test]
+    fn boss_local_switch_defaults_on() {
+        // 第 86 条: on by default (第 85 条 behaviour), 0 flips the whole boss handling.
+        assert!(boss_local());
+        set_boss_local(false);
+        assert!(!boss_local());
+        set_boss_local(true);
+        assert!(boss_local());
     }
 }
 

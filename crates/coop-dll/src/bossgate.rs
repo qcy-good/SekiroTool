@@ -21,7 +21,7 @@
 //!   way (gauge gone, the friend died / rested / loaded, link down) drops them: the friend's
 //!   own world resets them on its reload, and those resets are never sent (world.rs ignores
 //!   writes in the first 5 s after a load).
-//! - Learned flags (`%LOCALAPPDATA%\sekiro-coop\boss_start_flags.txt`, "entity flag flag
+//! - Learned flags (`boss_start_flags.txt` in the DLL's folder, v8.68, "entity flag flag
 //!   ..."): the gated flags that were held / switched back at a friend's fight start, and
 //!   our own flags switched on from 10 s before to 3 s after our own boss gauge appeared
 //!   (bossrules.rs flag recorder).
@@ -98,8 +98,7 @@ pub fn format_learned(learned: &HashMap<i32, Vec<u32>>) -> String {
 }
 
 fn learned_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop").join("boss_start_flags.txt")
+    crate::settings::data_dir().join("boss_start_flags.txt")
 }
 
 #[derive(Clone, Copy)]
@@ -454,7 +453,7 @@ fn tick_peer(
             ));
             if !pg.entered_logged {
                 pg.entered_logged = true;
-                *notice = Some("Joining your friend's boss fight".to_owned());
+                *notice = Some("正在加入好友的 Boss 战".to_owned());
             }
         }
     }

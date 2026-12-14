@@ -1039,7 +1039,7 @@ impl SpectateCam {
         self.target = next;
         let p = next.and_then(|id| peers.by_id(id));
         let view = p.and_then(peer_view_or_snapshot);
-        let name = p.map_or("Friend", |p| p.name.as_str()).to_string();
+        let name = p.map_or("好友", |p| p.name.as_str()).to_string();
         self.update(want, view, &name, boss_hint);
     }
 

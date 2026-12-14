@@ -44,8 +44,7 @@ pub struct Debuff {
 }
 
 fn state_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop").join("coop_state.json")
+    crate::settings::data_dir().join("coop_state.json")
 }
 
 impl Debuff {

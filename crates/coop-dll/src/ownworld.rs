@@ -10,7 +10,7 @@
 //! - Backup: right before the first join snapshot of a session, every non-zero shared
 //!   record of ours (exact bytes, keyed by its base id, which `resolve` maps to the same
 //!   (group, area, block, k) record again) goes to memory and to
-//!   `%LOCALAPPDATA%\sekiro-coop\own_world_slot<N>.bin` (temp file + rename).
+//!   `own_world_slot<N>.bin` in the DLL's folder (v8.68) (temp file + rename).
 //! - Baseline: right after each join snapshot, the host's world as it is now (same
 //!   format). Session progress = a flag of a merged category that is on now and was off
 //!   in both the baseline and the backup. Folded into `progress` every 5 s and before a
@@ -60,7 +60,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -218,6 +218,36 @@ const QUEST_BASE_NO_LOAD: Duration = Duration::from_secs(60);
 
 /// When the last boss defeat was seen (`game::now_ms`), set by `note_defeat`.
 static DEFEAT_MS: AtomicU64 = AtomicU64::new(0);
+/// When the last own-world restore finished (`game::now_ms`), for the cutscene diagnostics.
+static RESTORE_MS: AtomicU64 = AtomicU64::new(0);
+/// One live re-apply of `11105999` after the restore's reload; the byte copy / progress
+/// merge can leave it off in the freshly loaded world (live 2026-12-12).
+static REAPPLY_VICTORY: AtomicBool = AtomicBool::new(false);
+/// Keep `11105999` on for this long after a boss victory / restore. The flag is set at
+/// the *end* of the victory cutscene, then the game clears it on the next area load
+/// (`log (14)`: true at restore, false 22 s later at the 3-year cutscene start), so a
+/// one-shot re-apply is not enough. The write is additionally gated on the encounter's
+/// defeat flag 9302, so loading an older pre-boss save cannot light the victory flag.
+const VICTORY_HOLD: Duration = Duration::from_secs(600);
+static VICTORY_HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
+static VICTORY_LAST_WRITE: AtomicU64 = AtomicU64::new(0);
+
+/// Keep the victory flag alive through the next area load. Called when a cutscene ends
+/// on either machine and when a restore finishes; harmless while the flag is already on.
+pub(crate) fn hold_victory_flag() {
+    let until = game::now_ms().saturating_add(VICTORY_HOLD.as_millis() as u64);
+    VICTORY_HOLD_UNTIL.store(until, Ordering::Release);
+    log::line(&format!(
+        "diag: victory flag hold armed for {} s (11105999 must survive the next load)",
+        VICTORY_HOLD.as_secs()
+    ));
+}
+
+/// How long ago the last own-world restore finished (`None` before the first one).
+pub(crate) fn last_restore_age() -> Option<Duration> {
+    let at = RESTORE_MS.load(Ordering::Acquire);
+    (at != 0).then(|| Duration::from_millis(game::now_ms().saturating_sub(at)))
+}
 
 /// A boss fell (ours: bossrules.rs HandleBossDefeat; the friend's: world.rs `EV_BOSS(2)`).
 /// The flags switched on around it are session progress (`Category::BossDefeat`).
@@ -528,6 +558,37 @@ fn index(recs: &[(u32, Vec<u8>)]) -> HashMap<u32, &[u8]> {
 
 fn flag_in(recs: &HashMap<u32, &[u8]>, id: u32) -> bool {
     recs.get(&record_base(id)).is_some_and(|b| get_bit(b, id % 1000))
+}
+
+/// A boss's defeat flag belongs in our own world when the session's world has it on and
+/// neither our backup nor the host's baseline did (we fought it this session).
+fn boss_flag_wanted(on_now: bool, in_own: bool, in_baseline: bool) -> bool {
+    on_now && !in_own && !in_baseline
+}
+
+/// Boss defeat flags for the restore, written with SetEventFlag after the records. `bosses.rs`
+/// `defeat_flag` (Genichiro 9303, Gyoubu 9301, ...) is what keeps a boss dead, but its record
+/// is not always paged in on the restore frame, so the byte copy skips it (live 2026-12-09:
+/// 42 map flags written, 9303 not, the joiner's Genichiro back and to be fought again).
+/// A flag the session put in `progress` / classified as a boss defeat is always written; so is
+/// one that is on in the session's world but off in our own world and in the host's baseline.
+fn boss_flags_to_restore(fm: usize, a: &Saved) -> Vec<u32> {
+    let own = index(&a.backup);
+    let base = index(&a.baseline);
+    let mut out: Vec<u32> = Vec::new();
+    for e in crate::bosses::ENCOUNTERS {
+        let f = e.defeat_flag;
+        if f == 0 || !world::should_sync(f) || flag_in(&own, f) {
+            continue; // nothing to restore, or already in our own world
+        }
+        let in_progress = a.progress.contains(&f) || a.classified.get(&f) == Some(&(Category::BossDefeat as u8));
+        if in_progress || boss_flag_wanted(world::get_flag(fm, f), false, flag_in(&base, f)) {
+            out.push(f);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Candidates that are on now but were off in both the host's baseline and our backup.
@@ -908,8 +969,7 @@ pub(crate) fn fingerprint() -> (Option<i32>, Option<u64>) {
 }
 
 fn dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop")
+    crate::settings::data_dir()
 }
 
 fn path_for(slot: i32) -> PathBuf {
@@ -1513,7 +1573,7 @@ impl State {
                 }
             }
             self.finish_restore(a.slot);
-            crate::dialog::game_notice("Back in your own world. It now matches the shared world.".into(), crate::dialog::Importance::Membership, 8);
+            crate::dialog::game_notice("已回到你自己的世界。现在与共享世界一致。".into(), crate::dialog::Importance::Membership, 8);
             return Some(false);
         }
         fold(fm, &mut a);
@@ -1566,6 +1626,29 @@ impl State {
             ));
         }
         keep.extend(&idol_act);
+        // Boss defeat flags are read from the session's world BEFORE the records are zeroed.
+        let boss_flags = boss_flags_to_restore(fm, &a);
+        // A defeat flag alone can leave the boss's victory presentation "not watched":
+        // entering the area then replays the cutscene and its warp (Lady Butterfly ->
+        // Dilapidated Temple, live 2026-12-12). The live `write_flag` below is too late to
+        // survive the reload: add the victory flag to the progress set so `merge` writes it
+        // into the save record itself.
+        let mut victory_flags = Vec::new();
+        for &f in &boss_flags {
+            if let Some(enc) = crate::bosses::encounter_by_defeat_flag(f)
+                && enc.victory_flag != 0
+                && a.progress.insert(enc.victory_flag)
+            {
+                victory_flags.push(enc.victory_flag);
+            }
+        }
+        if !victory_flags.is_empty() {
+            log::line(&format!(
+                "own world: {} boss victory flags written into the save records with the defeat flags: {:?}",
+                victory_flags.len(),
+                victory_flags
+            ));
+        }
         let (recs, set, quest_set, skipped) = merge(&a.backup, &a.progress, quest, &keep, |b| world::record_size(fm, b));
         // Restore safety: a record whose base id resolves elsewhere now than when it was
         // backed up is not ours to write. It keeps its live (shared-world) bytes instead
@@ -1596,6 +1679,8 @@ impl State {
             a.tuples.len(),
             kept_live.len()
         ));
+        // Boss defeat flags were read before the records were zeroed; the victory flags are
+        // already in `a.progress` and therefore in the records written above.
         let (written, missing) = world::write_records_raw(fm, &recs);
         // The story phase (outside the shared records): the session's if it moved it, else ours.
         match (a.own_phase, a.base_phase) {
@@ -1614,6 +1699,29 @@ impl State {
             }
             _ => log::line("own world: no story phase in the session file (older build): the phase is left as it is"),
         }
+        // A boss defeat flag is not carried by the byte copy when its record is not paged in
+        // now: set it with the game's own setter, like the phase above.
+        for &f in &boss_flags {
+            world::write_flag(fm, f, true);
+            // A defeat flag alone can leave the boss's victory presentation
+            // "not watched": entering the area then replays the cutscene and
+            // its warp (Lady Butterfly -> Dilapidated Temple, live 2026-12-12).
+            if let Some(enc) = crate::bosses::encounter_by_defeat_flag(f)
+                && enc.victory_flag != 0
+            {
+                world::write_flag(fm, enc.victory_flag, true);
+                log::line(&format!(
+                    "own world: set victory flag {} for {} with the defeat flag (the cutscene must not replay)",
+                    enc.victory_flag, enc.name
+                ));
+            }
+        }
+        if !boss_flags.is_empty() {
+            log::line(&format!(
+                "own world: {} boss defeat flags set after the records (a byte copy of their record was skipped or not ours to write): {boss_flags:?}",
+                boss_flags.len()
+            ));
+        }
         let mut by_cat: BTreeMap<&str, u32> = BTreeMap::new();
         let l = lists();
         for id in &a.progress {
@@ -1627,6 +1735,15 @@ impl State {
             *by_cat.entry(name).or_insert(0) += 1;
         }
         log::line(&format!(
+            "diag: own-world restore live after write: 11105999={:?} 9302={:?} 11005800={:?} 11000805={:?} 11000899={:?} 11005899={:?}",
+            world::flag_value(11105999),
+            world::flag_value(9302),
+            world::flag_value(11005800),
+            world::flag_value(11000805),
+            world::flag_value(11000899),
+            world::flag_value(11005899)
+        ));
+        log::line(&format!(
             "own world: RESTORED save slot {}: {written} records written ({missing} not resolvable), {set} progress flags merged {by_cat:?} {:?}, {} quest units ({quest_set} flags on), {} per-player flags kept, {skipped} skipped, {} join snapshots, {:.1} ms",
             a.slot,
             a.progress.iter().take(40).collect::<Vec<_>>(),
@@ -1637,7 +1754,7 @@ impl State {
         ));
         if finish {
             self.finish_restore(a.slot);
-            crate::dialog::game_notice("Back in your own world. Progress from the shared world was kept.".into(), crate::dialog::Importance::Membership, 8);
+            crate::dialog::game_notice("已回到你自己的世界。保留了共享世界的进度。".into(), crate::dialog::Importance::Membership, 8);
         } else {
             // Written before the warp (fallback): the session stays until its load is seen.
             self.active = Some(a);
@@ -1649,7 +1766,7 @@ impl State {
     fn confirm_restore(&mut self) {
         if let Some(a) = self.active.take() {
             self.finish_restore(a.slot);
-            crate::dialog::game_notice("Back in your own world. Progress from the shared world was kept.".into(), crate::dialog::Importance::Membership, 8);
+            crate::dialog::game_notice("已回到你自己的世界。保留了共享世界的进度。".into(), crate::dialog::Importance::Membership, 8);
         }
     }
 
@@ -1727,6 +1844,9 @@ impl State {
 
     /// The session's file is used up: delete it and forget the session.
     fn finish_restore(&mut self, slot: i32) {
+        RESTORE_MS.store(game::now_ms(), Ordering::Release);
+        REAPPLY_VICTORY.store(true, Ordering::Release);
+        hold_victory_flag();
         let path = path_for(slot);
         match std::fs::remove_file(&path) {
             Ok(()) => log::line(&format!("own world: {} deleted", path.display())),
@@ -1838,6 +1958,38 @@ pub fn on_frame(player: Chr, anim: Option<i32>, peers: &PeerSet, in_world_for: D
         }
         // Loading or in a Remnant memory (bank 1): nothing to read or write.
         let Some(fm) = world::real_world_flag_man() else { return false };
+        // The restored world was just loaded: if the record write did not survive as a
+        // live flag, set it once through the game's own setter before anything reads it.
+        if REAPPLY_VICTORY.swap(false, Ordering::AcqRel) {
+            let before = world::get_flag(fm, 11105999);
+            if before {
+                log::line("diag: own-world reload: 11105999 was already live, no re-apply");
+            } else {
+                world::write_flag(fm, 11105999, true);
+                log::line(&format!(
+                    "diag: own-world reload: re-applied 11105999 live (was {before}, now {})",
+                    world::get_flag(fm, 11105999)
+                ));
+            }
+        }
+        // The victory flag is transient across area loads: keep re-applying it for a
+        // couple of minutes after a victory / restore, not just on the first frame.
+        let hold_until = VICTORY_HOLD_UNTIL.load(Ordering::Acquire);
+        if hold_until != 0 {
+            let now_ms = game::now_ms();
+            if now_ms <= hold_until {
+                if !world::get_flag(fm, 11105999) && world::get_flag(fm, 9302) {
+                    world::write_flag(fm, 11105999, true);
+                    if now_ms.saturating_sub(VICTORY_LAST_WRITE.load(Ordering::Acquire)) >= 5_000 {
+                        VICTORY_LAST_WRITE.store(now_ms, Ordering::Release);
+                        log::line("diag: victory flag keep: 11105999 was cleared, written true again");
+                    }
+                }
+            } else {
+                VICTORY_HOLD_UNTIL.store(0, Ordering::Release);
+                log::line("diag: victory flag hold ended");
+            }
+        }
         let Some(slot) = save_slot() else { return false };
         if st.active.as_ref().is_some_and(|a| a.slot != slot) {
             st.drop_active("another save is loaded");
@@ -1974,6 +2126,14 @@ mod tests {
         assert_eq!(decode(&encode(&s)), Some(s));
         let empty = Saved::default();
         assert_eq!(decode(&encode(&empty)), Some(empty));
+    }
+
+    #[test]
+    fn boss_defeat_flag_is_written_only_when_the_session_made_it() {
+        assert!(boss_flag_wanted(true, false, false), "fought it together: write it");
+        assert!(!boss_flag_wanted(false, false, false), "not defeated at all");
+        assert!(!boss_flag_wanted(true, true, false), "our own world already had it");
+        assert!(!boss_flag_wanted(true, false, true), "the host had it before we joined");
     }
 
     #[test]

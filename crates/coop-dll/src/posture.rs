@@ -239,6 +239,20 @@ pub fn set_hp(chr: Chr, hp: i32) -> bool {
     true
 }
 
+/// Current lives (`data+0x25C`), for the shared-boss host/client bookkeeping.
+pub fn lives(chr: Chr) -> Option<i32> {
+    let data = data_of(chr)?;
+    game::read::<i32>(data + DATA_LIVES)
+}
+
+/// Write lives directly (`data+0x25C`). The shared-boss client uses it when the host's
+/// authoritative HP reached 0: HP 0 with lives left is floored back to 1 by the game's
+/// setter, so the death must clear the lives first.
+pub fn set_lives(chr: Chr, lives: i32) -> bool {
+    let Some(data) = data_of(chr) else { return false };
+    game::write(data + DATA_LIVES, lives)
+}
+
 // --- State -------------------------------------------------------------------
 
 #[derive(Default)]
@@ -352,6 +366,13 @@ impl Posture {
             .collect()
     }
 
+    /// Host: record a report's totals without applying them. 第 87 条: a client's totals
+    /// for its own boss body (`boss_local`) must not reach ours; the totals are still
+    /// consumed so a later report is not applied in one burst.
+    pub fn drop_report(&mut self, from: PeerId, r: &DamageReport) {
+        self.applied.entry((from, r.id)).or_default().take(r);
+    }
+
     /// Client: host posture states of this frame.
     pub fn receive(&mut self, list: Vec<coop_net::PostureState>, now: Instant) {
         self.stats.states_rx += list.len() as u32;
@@ -369,6 +390,11 @@ impl Posture {
     /// `own_combat`: our HP hit landed recently. True = our totals changed,
     /// send the report now.
     pub fn client_step(&mut self, id: i32, chr: Chr, counting: bool, own_combat: bool, now: Instant) -> bool {
+        // 第 87 条: our own boss body is not mirrored from the friend (life / posture):
+        // each machine fights and deathblows its own.
+        if crate::nsession::dblock::boss_local() && crate::livesync::is_local_boss_body(id) {
+            return false;
+        }
         let Some(data) = data_of(chr) else { return false };
         let Some(cur) = read_seen(chr, data) else { return false };
         let host = self.host_states.get(&id).filter(|(t, _)| now.duration_since(*t) < HOST_FRESH).map(|(_, s)| *s);
@@ -461,10 +487,32 @@ impl Posture {
 
     // --- Host ---
 
+    /// Host: mark a friend's deathblow total as seen without consuming a life. Used
+    /// in the shared-boss path right after our own deathblow took that life locally:
+    /// the friend's copy also fell, and its same-life report must not take a second one.
+    pub fn skip_deathblows(&mut self, from: PeerId, id: i32, total: u16) {
+        let e = self.applied.entry((from, id)).or_default();
+        e.deathblows = e.deathblows.max(total as i32);
+    }
+
+    /// Host: how many deathblows this report adds beyond what was already applied.
+    /// Read-only, so the shared-boss path can deny the reward before `host_apply`
+    /// writes the last life (the game may pay inside that write).
+    pub fn new_deathblows(&self, from: PeerId, r: &DamageReport) -> i32 {
+        let a = self.applied.get(&(from, r.id)).copied().unwrap_or_default();
+        (r.deathblows as i32 - a.deathblows).max(0)
+    }
+
     /// Host: one client report's posture and deathblows, before its HP. False
     /// = drop this report's HP loss (a deathblow refilled the enemy). `from`: the
     /// reporting peer (its totals are its own).
     pub fn host_apply(&mut self, from: PeerId, chr: Option<Chr>, r: &DamageReport) -> bool {
+        // 第 87 条: with `boss_local` the friend's deathblows / posture damage are for
+        // its own copy of the body, never ours.
+        if crate::nsession::dblock::boss_local() && crate::livesync::is_local_boss_body(r.id) {
+            self.drop_report(from, r);
+            return true;
+        }
         let (dp, db) = self.applied.entry((from, r.id)).or_default().take(r);
         if dp == 0 && db == 0 {
             return true;
@@ -473,6 +521,12 @@ impl Posture {
         let Some(data) = data_of(chr) else { return true };
         let Some(s) = read_seen(chr, data) else { return true };
         if game::read::<i32>(data + DATA_HP).is_none_or(|hp| hp <= 0) {
+            if db > 0 {
+                log::line(&format!(
+                    "posture: friend {} deathblow {} arrived with the body already down: report consumed, no life taken",
+                    from.slot(), r.id
+                ));
+            }
             return true;
         }
         let id = r.id;
@@ -518,9 +572,25 @@ impl Posture {
         self.last_send = Some(now);
         let mut list = Vec::new();
         for &(id, chr) in enemies {
+            // 第 87 条: our own boss bodies are local under `boss_local`; sending their
+            // lives / posture would make the client mirror them onto its own fight.
+            if crate::nsession::dblock::boss_local() && crate::livesync::is_local_boss_body(id) {
+                continue;
+            }
             let Some(data) = data_of(chr) else { continue };
             let Some(s) = read_seen(chr, data) else { continue };
-            if s.max <= 0 || game::read::<i32>(data + DATA_HP).is_none_or(|hp| hp <= 0) {
+            if s.max <= 0 {
+                continue;
+            }
+            let hp = game::read::<i32>(data + DATA_HP);
+            let shared_boss = !crate::nsession::dblock::boss_local() && crate::livesync::is_local_boss_body(id);
+            if hp.is_none_or(|hp| hp <= 0) && !shared_boss {
+                continue;
+            }
+            if shared_boss && hp.is_none_or(|hp| hp <= 0) {
+                // The client must see the death: lives 0 / posture, even when the body is
+                // already down on the host (its own copy may still be standing).
+                list.push(PostureState { id, posture: s.posture, max: s.max, lives: s.lives.clamp(-128, 127) as i8 });
                 continue;
             }
             let e = self.host_seen.entry(id).or_insert(HostSeen { lives0: s.lives, last: (s.posture, s.lives), changed_at: now });
@@ -614,6 +684,20 @@ mod tests {
         assert_eq!(a.take(&r(300, 1)), (180, 1));
         assert_eq!(a.take(&r(300, 1)), (0, 0));
         assert_eq!(a, Applied { posture: 300, deathblows: 1 });
+    }
+
+    #[test]
+    fn new_deathblows_is_the_unapplied_delta_and_skip_consumes_it() {
+        let mut p = Posture::default();
+        let peer = PeerId::new(1).unwrap();
+        let r = |n| DamageReport { id: 7, hp: 0, posture: 0, deathblows: n };
+        assert_eq!(p.new_deathblows(peer, &r(1)), 1);
+        p.host_apply(peer, None, &r(1));
+        assert_eq!(p.new_deathblows(peer, &r(1)), 0);
+        assert_eq!(p.new_deathblows(peer, &r(2)), 1);
+        // A copy of our own deathblow is marked seen without taking another life.
+        p.skip_deathblows(peer, 7, 2);
+        assert_eq!(p.new_deathblows(peer, &r(2)), 0);
     }
 
     #[test]

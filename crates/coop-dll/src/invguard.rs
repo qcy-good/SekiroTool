@@ -264,7 +264,7 @@ pub fn checkpoint(why: &str) {
     {
         let text = format!("Spirit Emblems total {} -> {} ({why})", prev.total(), now.total());
         log::line(&format!("audit: SUSPECT inventory: {text}"));
-        crate::bossrules::notice(format!("Spirit Emblems dropped {} -> {}: logged", prev.total(), now.total()), 10);
+        crate::bossrules::notice(format!("纸人数量 {} -> {}：已记录", prev.total(), now.total()), 10);
     }
     st.last = Some(now);
     st.rested = false;

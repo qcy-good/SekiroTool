@@ -13,8 +13,7 @@ use crate::log;
 const PAGE: usize = 0x1000;
 
 fn out_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop").join("sekiro_dump.exe")
+    crate::settings::data_dir().join("sekiro_dump.exe")
 }
 
 pub fn dump_image() {

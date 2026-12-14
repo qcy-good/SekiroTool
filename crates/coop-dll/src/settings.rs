@@ -52,19 +52,21 @@ fn legacy_dir() -> PathBuf {
     base.join("sekiro-coop")
 }
 
-/// The folder of the DLL (so a friend's `dist` folder holds its own settings); the
-/// old `%LOCALAPPDATA%\sekiro-coop` only if the DLL path cannot be found.
-fn dir() -> PathBuf {
+/// The folder of the DLL (v8.68): every runtime file the mod writes — `log.txt`, `audit.txt`,
+/// `save-backups\`, the own-world slot, the learned flags — lives next to the DLL, so deleting
+/// that one folder cleans everything up and the logs sit where the mod was installed. The old
+/// `%LOCALAPPDATA%\sekiro-coop` is used only if the DLL path cannot be found.
+pub fn data_dir() -> PathBuf {
     own_dll_path().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_else(legacy_dir)
 }
 
 pub fn path() -> PathBuf {
-    dir().join(FILE_NAME)
+    data_dir().join(FILE_NAME)
 }
 
 /// Where a UDP host writes the join code once the router port is open.
 pub fn join_code_path() -> PathBuf {
-    dir().join(JOIN_CODE_FILE)
+    data_dir().join(JOIN_CODE_FILE)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -475,7 +477,16 @@ fn apply(ini: &Ini, warn: &mut Vec<String>) {
     crate::nsession::THROW_CLAIMS_ON.store(ini.flag("ns_throw_claims", false, warn), Relaxed);
     crate::nsession::THROW_COLLIDE_DROP.store(ini.flag("ns_throw_collide_drop", false, warn), Relaxed);
     crate::puppet::SCALE_ALL_LOADED.store(ini.flag("scale_all_loaded", true, warn), Relaxed);
+    // 第 89 条: shared boss is the default (one fight). `boss_shared = 1` (or absent)
+    // overrides an old `boss_local = 1` left in a friend's settings file, so both machines
+    // agree after only the DLL is updated. For the 第 88 条 local mode set
+    // `boss_shared = 0` and `boss_local = 1` on both machines.
+    let boss_shared = ini.flag("boss_shared", true, warn);
+    let boss_local = ini.flag("boss_local", true, warn);
+    crate::nsession::dblock::set_boss_local(!boss_shared && boss_local);
     crate::posture::REST_GUARD.store(ini.flag("posture_rest_guard", true, warn), Relaxed);
+    // v8.65: 0 = off, 1 = copy the boss on the gauge, 2 = the c1010 control (dup.rs).
+    crate::dup::MODE.store(ini.num("dup_probe", 0, 0, 2, warn), Relaxed);
     crate::keyitems::RECONCILE.store(ini.flag("reward_reconcile", true, warn), Relaxed);
     crate::statelog::ENABLED.store(ini.flag("state_log", true, warn), Relaxed);
     crate::hook::freeze::SKIP_DRIVER_THREADS.store(ini.flag("freeze_skip_driver_threads", true, warn), Relaxed);
@@ -579,11 +590,12 @@ ingame_menu_key = 45
 ;     R3 = flip the death debuff. The D-pad, A and B are never used. If the game's System menu
 ;     also reacts to these inputs, set 0 and use the mouse. 0 = no controller control.
 ingame_menu_pad = 1
-; 1 = replace the game's 'Network Settings' page in the Options menu with a native 'CooP Sekiro Settings'
-;     page (EXPERIMENTAL; needs the matching page code, off by default). 0 = the page stays as it is.
-native_mod_menu = 1
-; 1 = the native page is also used when Options is opened inside a world (v8.43: the crash was the 32-bit
-;     truncated parent pointer, fixed). 0 = inside a world the game shows its original page.
+; TITLE screen: 1 = replace the 'Network Settings' page with the 'CooP Sekiro Settings' page,
+;     0 = keep the native Network Settings page (lets you choose online/offline; offline hides the
+;     remnant/ghost marks). The in-world page is controlled separately and is independent of this.
+native_mod_menu = 0
+; Options opened INSIDE A WORLD: 1 = show the 'CooP Sekiro Settings' page,
+;     0 = keep the game's original page. Independent of the title flag above.
 native_mod_menu_inworld = 1
 ; 1 = the death debuff is a status effect with an icon that also lowers attack power by 5 %
 ;     per stack. 0 = max HP / posture only, no icon. A larger number = use that icon id.
@@ -854,6 +866,23 @@ scale_all_loaded = 1
 posture_rest_guard = 1
 ; Item lot ledger and queued item grants on connect / after a rest.
 reward_reconcile = 1
+; Test build (2026-12-10): code-only double enemy. 1 = when a boss gauge has been
+; up for 2 s, create one more character with that boss's own chr id 3 m to its
+; side and log for 15 s whether it walks, throws, loses HP and keeps an entity id.
+; 2 = the control: an Ashina soldier (c1010) next to the player. One spawn per run.
+; 0 = off.
+dup_probe = 0
+; Boss bodies under the double-enemy mod (2026-12-10):
+; 1 (default) = one shared fight: the host's bodies are authoritative, the friend's
+; copies are NetAI mirrors of the same bodies (same position, HP, posture and lives);
+; either player's damage/deathblow is applied on the owner, and both bodies (original +
+; doubled-enemy copy) are shared. Only the player who takes the last life gets the boss lot.
+; This overrides an old boss_local = 1 left in a settings file, so updating only the DLL
+; is enough for both machines to use the shared fight.
+boss_shared = 1
+; Only when boss_shared = 0: 1 = each machine's two bodies are its own; both sides see
+; their own pair (two separate fights, 第 88 条). 0 = shared (same as boss_shared = 1).
+boss_local = 0
 ";
 
 /// Values carried over from the old coop.ini.

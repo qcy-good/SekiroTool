@@ -79,9 +79,9 @@ static LAST_INTENT: Mutex<Option<Option<Intent>>> = Mutex::new(None);
 /// one (two players, as v7.5), its name once others are here too (PLAN-MULTIPLAYER P4).
 fn entered_text(name: &str, peers_now: usize) -> String {
     if peers_now <= 1 || name.is_empty() {
-        "A companion has entered your world.".into()
+        "一名同伴进入了你的世界。".into()
     } else {
-        format!("{name} has entered your world.")
+        format!("{name} 进入了你的世界。")
     }
 }
 

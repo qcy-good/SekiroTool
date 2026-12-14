@@ -69,7 +69,7 @@ fn page_slots() -> Vec<(u64, &'static str, &'static str)> {
         return model::page_rows().iter().enumerate().map(|(i, r)| (i as u64, r.label, r.help)).collect();
     }
     let page = (PAGE.load(Ordering::Relaxed) as usize).min(page_count() - 1);
-    let mut v = vec![(SELECTOR_ID, "Page", "Left and right switch the page of settings.")];
+    let mut v = vec![(SELECTOR_ID, "页面", "左右切换设置页面。")];
     let rows = model::rows();
     for i in page * PER_PAGE..((page + 1) * PER_PAGE).min(rows.len()) {
         v.push((i as u64, rows[i].label, rows[i].help));
@@ -331,8 +331,18 @@ fn tramp() -> usize {
     }
 }
 
+/// Whether the replacement page is enabled for the current scene. The two settings are independent:
+/// `native_mod_menu` controls the title screen, `native_mod_menu_inworld` controls the in-world page.
+fn scene_enabled() -> bool {
+    if IN_WORLD.load(Ordering::Relaxed) {
+        tuning::NATIVE_MOD_MENU_INWORLD.load(Ordering::Relaxed)
+    } else {
+        tuning::NATIVE_MOD_MENU.load(Ordering::Relaxed)
+    }
+}
+
 fn active() -> bool {
-    tuning::NATIVE_MOD_MENU.load(Ordering::Relaxed) && !msfunc::failed() && crate::mod_alive() && NATIVES.get().is_some()
+    scene_enabled() && !msfunc::failed() && crate::mod_alive() && NATIVES.get().is_some()
 }
 
 /// Latches the page off for later builds and logs why.
@@ -350,11 +360,7 @@ extern "C" fn builder_detour(a1: usize, a2: usize) -> usize {
     }
     let Some(n) = NATIVES.get() else { return orig(a1, a2) };
     let inworld = IN_WORLD.load(Ordering::Relaxed);
-    log::line(&format!("optmenu: page builder called (a1 {a1:#x} (was truncated to 32 bit until v8.42), a2 {a2:#x}, in a world {inworld})"));
-    if inworld && !tuning::NATIVE_MOD_MENU_INWORLD.load(Ordering::Relaxed) {
-        log::line("optmenu: in a world, the game's own page is used (native_mod_menu_inworld = 0)");
-        return orig(a1, a2);
-    }
+    log::line(&format!("optmenu: page builder replaced (a1 {a1:#x}, a2 {a2:#x}, in a world {inworld})"));
     let heap = game::read::<usize>(game::module_base() + HEAP_GLOBAL_RVA).unwrap_or(0);
     match catch_unwind(AssertUnwindSafe(|| unsafe { build_page(n, heap, a1, a2) })) {
         Ok(Ok(page)) => {
@@ -1340,6 +1346,9 @@ pub fn on_title() {
     UNIT.store(0, Ordering::Relaxed);
     LAST_PAGE.store(0, Ordering::Relaxed);
     REBUILD_AT.store(0, Ordering::Relaxed);
+    // Bug fix: back at the title, the in-world flag must reset, otherwise it stays true forever
+    // (it was only ever set to true while a player existed) and the title page was misread as in-world.
+    IN_WORLD.store(false, Ordering::Relaxed);
 }
 
 static IN_WORLD: AtomicBool = AtomicBool::new(false);

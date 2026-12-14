@@ -108,7 +108,7 @@ pub fn offline_status() -> String {
         return crate::items::solo_hint();
     }
     let s = OFFLINE.lock().map(|s| s.clone()).unwrap_or_default();
-    if s.is_empty() { "off".into() } else { s }
+    if s.is_empty() { "离线".into() } else { s }
 }
 
 /// What the player asked for with a co-op item.
@@ -340,13 +340,13 @@ fn uid_of(who: &str) -> u64 {
 }
 
 /// A random id made on the first UDP session under Wine and kept in
-/// `%LOCALAPPDATA%\sekiro-coop\udp_uid.txt` (inside the game's Proton prefix). If the file
+/// `udp_uid.txt` in the DLL's folder (v8.68; inside the game's Proton prefix when it lived
+/// under `%LOCALAPPDATA%`). If the file
 /// cannot be written the id still holds for this run.
 fn wine_install_id() -> String {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
-        let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let path = base.join("sekiro-coop").join("udp_uid.txt");
+        let path = crate::settings::data_dir().join("udp_uid.txt");
         if let Ok(s) = fs::read_to_string(&path)
             && !s.trim().is_empty()
         {
@@ -893,7 +893,7 @@ impl Net {
         let direct_udp = want.is_some_and(|w| should_open_udp_directly(&cfg, w, invite_lobby));
         let invite_only = !direct_udp && cfg.uses_steam_invites(invite_lobby.is_some());
         if cfg.password.is_empty() && ((!invite_only && want.is_some()) || cfg.loopback) {
-            set_offline("password not set - edit sekiro_coop_settings.ini");
+            set_offline("未设置密码——请编辑 sekiro_coop_settings.ini");
             return None;
         }
         if cfg.loopback {
@@ -901,7 +901,7 @@ impl Net {
         }
         let want = want.filter(|_| !TITLE_HOLD.load(Ordering::Acquire));
         let Some(want) = want else {
-            set_offline("solo, waiting for a co-op item");
+            set_offline("单人模式，等待使用联机道具");
             SOLO.store(true, Ordering::Relaxed);
             return None;
         };
@@ -1016,7 +1016,7 @@ impl Net {
             }
             Err(e) => {
                 log::line(&format!("net: could not open socket: {e}"));
-                set_offline(&format!("could not open the loopback socket: {e}"));
+                set_offline(&format!("无法打开回环套接字：{e}"));
                 None
             }
         }
@@ -1123,7 +1123,7 @@ impl Net {
             } else if hard_failed || (link.lobby.is_none() && timed_out) {
                 if self.error.is_none() {
                     self.error = Some(
-                        "Steam unavailable - switch Connection mode to Direct UDP and set a password in sekiro_coop_settings.ini"
+                        "Steam 不可用——请把连接模式改为 Direct UDP，并在 sekiro_coop_settings.ini 中设置密码"
                             .into(),
                     );
                 }
@@ -1148,7 +1148,7 @@ impl Net {
             Err(e) => {
                 if self.want != Want::Join {
                     log::line(&format!("net: UDP fallback failed: {e}"));
-                    self.error = Some(format!("Steam not usable and UDP failed: {e}"));
+                    self.error = Some(format!("Steam 无法使用且 UDP 失败：{e}"));
                 } else if !self.join_needs_address {
                     log::line(&format!("net: no host found over Steam within {} s ({why}) and no UDP address set ({e}): still searching Steam", STEAM_FALLBACK_AFTER.as_secs()));
                     self.join_needs_address = true;
@@ -1169,9 +1169,9 @@ impl Net {
             return;
         }
         INVITE_LOBBY.store(0, Ordering::Release);
-        let host = self.peer_name().map(str::to_owned).unwrap_or_else(|| "The host".into());
+        let host = self.peer_name().map(str::to_owned).unwrap_or_else(|| "房主".into());
         log::line(&format!("net: {host} closed their world, ending co-op"));
-        crate::dialog::game_notice(format!("{host} closed their world. Co-op has ended."), crate::dialog::Importance::Membership, 8);
+        crate::dialog::game_notice(format!("{host} 关闭了世界，联机已结束。"), crate::dialog::Importance::Membership, 8);
         set_intent(Intent::Solo);
     }
 
@@ -1298,10 +1298,10 @@ impl Net {
             let who = if name.is_empty() { "a player".to_owned() } else { format!("{name:?}") };
             log::line(&format!("net: refused a join from {who}: {reason:?}"));
             let n = crate::tuning::max_players();
-            let shown = if name.is_empty() { "A player" } else { name.as_str() };
+            let shown = if name.is_empty() { "一名玩家" } else { name.as_str() };
             let text = match reason {
-                RejectReason::Full => Some(format!("{shown} tried to join, but your world is full ({n}/{n}).")),
-                RejectReason::Version => Some("A player with another co-op version tried to join your world.".to_owned()),
+                RejectReason::Full => Some(format!("{shown} 试图加入，但你的世界已满（{n}/{n}）。")),
+                RejectReason::Version => Some("一名使用其他联机版本的玩家试图加入你的世界。".to_owned()),
                 // Wrong passwords stay in the log (anyone can send one).
                 RejectReason::Password => None,
             };
@@ -1334,12 +1334,12 @@ impl Net {
         let (log_text, notice) = match reason {
             RejectReason::Password => (
                 "net: host rejected the password",
-                "The host refused the password. Both players need the same password in sekiro_coop_settings.ini.",
+                "房主拒绝了密码。两名玩家需要在 sekiro_coop_settings.ini 中设置相同的密码。",
             ),
-            RejectReason::Full => ("net: the host's world is full", "The host's world is full. Trying again..."),
+            RejectReason::Full => ("net: the host's world is full", "房主的世界已满，正在重试..."),
             RejectReason::Version => (
                 "net: the host runs another co-op version",
-                "The host runs another version of the co-op mod. Both players need the same version.",
+                "房主运行的是另一个版本的联机 mod。两名玩家需要相同版本。",
             ),
         };
         log::line(log_text);
@@ -1598,21 +1598,21 @@ impl Net {
                     .peers()
                     .map(|p| {
                         let name = if p.name().is_empty() { "?" } else { p.name() };
-                        p.rtt_ms().map_or_else(|| name.to_owned(), |r| format!("{name} {r} ms"))
+                        p.rtt_ms().map_or_else(|| name.to_owned(), |r| format!("{name} {r} 毫秒"))
                     })
                     .collect();
-                format!("{} players: you, {} ({label})", 1 + list.len(), list.join(", "))
+                format!("{} 名玩家：你、{}（{label}）", 1 + list.len(), list.join("，"))
             }
             // No per-packet numbers here: they changed every frame and made the
             // auto-sized status window jitter (screenshot 2026-10-22).
             State::Connected => format!(
-                "connected to {} ({label}{}){}",
+                "已连接到 {}（{label}{}）{}",
                 self.peer_name().unwrap_or("?"),
-                self.session.rtt_ms().map_or(String::new(), |r| format!(", {r} ms")),
-                if age.is_some_and(|a| a > 1000) { " (no data)" } else { "" }
+                self.session.rtt_ms().map_or(String::new(), |r| format!("，{r} 毫秒")),
+                if age.is_some_and(|a| a > 1000) { "（无数据）" } else { "" }
             ),
             State::Waiting => self.waiting_text(),
-            State::Lost => "connection lost, reconnecting...".into(),
+            State::Lost => "连接断开，正在重连...".into(),
         }
     }
 
@@ -1623,8 +1623,8 @@ impl Net {
         if let Some(link) = &self.steam {
             let in_lobby = link.lobby.as_ref().is_some_and(|l| l.ready());
             if self.join_needs_address && !in_lobby {
-                return "host not found over Steam - to join over UDP, put the host's join code \
-                        (udp_join_code.txt) in udp_host_address in sekiro_coop_settings.ini"
+                return "Steam 上未找到房主——若要用 UDP 加入，请把房主的加入码 \
+                        （udp_join_code.txt）填到 sekiro_coop_settings.ini 的 udp_host_address 中"
                     .into();
             }
             return match (&link.lobby, &link.error) {
@@ -1633,24 +1633,24 @@ impl Net {
                         && self.role == RoleState::Host
                         && self.cfg.uses_steam_invites(pending_invite_lobby().is_some()) =>
                 {
-                    "hosting (Steam) - use Kindred Bell again to invite friends".into()
+                    "房主中（Steam）——再次使用结缘铃邀请好友".into()
                 }
                 (Some(lobby), _) if lobby.ready() && self.role == RoleState::Host => {
-                    "hosting - waiting for a companion (Steam)".into()
+                    "房主中，等待同伴（Steam）".into()
                 }
-                (Some(lobby), _) if self.want == Want::Join && !lobby.ready() && lobby.status().starts_with("searching") => {
-                    "searching for host... (Steam)".into()
+                (Some(lobby), _) if self.want == Want::Join && !lobby.ready() && lobby.is_searching() => {
+                    "正在搜索房主...（Steam）".into()
                 }
                 (Some(lobby), _) => lobby.status(),
-                (None, Some(e)) => format!("waiting for Steam ({e})"),
-                (None, None) => "connecting to Steam...".into(),
+                (None, Some(e)) => format!("等待 Steam（{e}）"),
+                (None, None) => "正在连接 Steam...".into(),
             };
         }
         match self.role {
-            RoleState::Host => self.join_info().unwrap_or_else(|| "hosting - waiting for a companion".into()),
-            RoleState::Client => format!("searching for host at {} (UDP)...", self.udp_peer.map_or_else(String::new, |a| a.to_string())),
-            RoleState::Loopback => "loopback test, waiting for the echo peer".into(),
-            RoleState::Pending => "starting...".into(),
+            RoleState::Host => self.join_info().unwrap_or_else(|| "房主中，等待同伴".into()),
+            RoleState::Client => format!("正在 {} 搜索房主（UDP）...", self.udp_peer.map_or_else(String::new, |a| a.to_string())),
+            RoleState::Loopback => "回环测试，等待回应对等端".into(),
+            RoleState::Pending => "正在启动...".into(),
         }
     }
 
@@ -1720,14 +1720,14 @@ impl Net {
     fn join_info(&self) -> Option<String> {
         let state = self.upnp.as_ref()?.lock().ok()?;
         Some(match &*state {
-            UpnpState::Working => "UDP host, opening the router port (UPnP)...".into(),
+            UpnpState::Working => "UDP 房主，正在打开路由器端口（UPnP）...".into(),
             UpnpState::Mapped(m) if upnp::is_non_public(m.external_ip) => format!(
-                "UDP host, join code {} (WARNING: no public IP, the friend probably cannot reach it)",
+                "UDP 房主，加入码 {}（警告：没有公网 IP，好友可能无法连接）",
                 m.join_code()
             ),
-            UpnpState::Mapped(m) => format!("UDP host, join code {} (saved to udp_join_code.txt)", m.join_code()),
-            UpnpState::Failed(e, Some(ip)) => format!("UDP host on port {} (LAN {ip}:{}), UPnP failed: {e}", self.cfg.udp_port, self.cfg.udp_port),
-            UpnpState::Failed(e, None) => format!("UDP host on port {}, UPnP failed: {e}", self.cfg.udp_port),
+            UpnpState::Mapped(m) => format!("UDP 房主，加入码 {}（已保存到 udp_join_code.txt）", m.join_code()),
+            UpnpState::Failed(e, Some(ip)) => format!("UDP 房主，端口 {}（局域网 {ip}:{}），UPnP 失败：{e}", self.cfg.udp_port, self.cfg.udp_port),
+            UpnpState::Failed(e, None) => format!("UDP 房主，端口 {}，UPnP 失败：{e}", self.cfg.udp_port),
         })
     }
 }
@@ -1788,6 +1788,19 @@ impl Net {
 
     pub fn take_damage_from(&mut self) -> Vec<(PeerId, coop_net::DamageReport)> {
         std::mem::take(&mut self.damage_inbox)
+    }
+
+    /// Take only the reports `want` selects, leaving the others queued for the normal
+    /// enemy path. Shared boss uses this so its exclusive consumer cannot drain a
+    /// non-boss report (and `host_damage` cannot drain a boss report first).
+    pub fn take_damage_from_where(
+        &mut self,
+        want: impl Fn(&coop_net::DamageReport) -> bool,
+    ) -> Vec<(PeerId, coop_net::DamageReport)> {
+        let all = std::mem::take(&mut self.damage_inbox);
+        let (picked, rest) = all.into_iter().partition(|(_, r)| want(r));
+        self.damage_inbox = rest;
+        picked
     }
 
     pub fn send_enemies(&mut self, states: &[coop_net::EnemyState]) {

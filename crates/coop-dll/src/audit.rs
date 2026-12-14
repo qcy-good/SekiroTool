@@ -37,9 +37,10 @@
 //! - **Flag ping-pong** (world.rs): the same shared flag written alternately by us and by the
 //!   friend in 3 runs within 60 s = SUSPECT "per-player flag?" (this caught nothing in 7.5,
 //!   it did not exist; flag 9100 did exactly this).
-//! - `%LOCALAPPDATA%\sekiro-coop\audit.txt`: a running summary, newest first. Every SUSPECT
+//! - `audit.txt` in the DLL's folder (`settings::data_dir()`, v8.68): a running summary,
+//!   newest first. Every SUSPECT
 //!   is also one `audit: SUSPECT (sev N) ...` line in log.txt.
-//! - `%LOCALAPPDATA%\sekiro-coop\audit-lots.txt`: lot sources learned at run time (script /
+//! - `audit-lots.txt` there too: lot sources learned at run time (script /
 //!   boss reward), kept across game starts.
 //!
 //! **3-6 players** (PLAN-MULTIPLAYER §5.19): star like the rest of multi. Every pair above is
@@ -1328,8 +1329,7 @@ impl Lookup for GameLookup<'_> {
 }
 
 fn dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop")
+    crate::settings::data_dir()
 }
 
 fn unix_now() -> u64 {

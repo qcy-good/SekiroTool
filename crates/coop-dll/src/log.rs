@@ -13,8 +13,8 @@ fn path() -> PathBuf {
     #[cfg(test)]
     let base = std::env::temp_dir();
     #[cfg(not(test))]
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop").join("log.txt")
+    let base = crate::settings::data_dir();
+    base.join("log.txt")
 }
 
 /// Above this the log is moved to log.old.txt (checked once per game start),

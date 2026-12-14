@@ -317,8 +317,8 @@ fn after_press() {
         }
         s.vetoes += 1;
         let text = match v {
-            Verdict::LockedBy(p) => format!("{} is talking to this NPC", name_of(&s.names, p)),
-            _ => "Only the host can talk to quest NPCs.".to_owned(),
+            Verdict::LockedBy(p) => format!("{} 正在与此 NPC 对话", name_of(&s.names, p)),
+            _ => "只有房主能与剧情 NPC 对话。".to_owned(),
         };
         let say = s.last_notice.is_none_or(|t| now.saturating_duration_since(t) >= NOTICE_EVERY);
         if say {

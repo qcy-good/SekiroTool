@@ -14,8 +14,8 @@ use std::sync::atomic::Ordering;
 pub const OUR_ID_BASE: u32 = 0x3B9A_0000;
 pub const OUR_ID_COUNT: u32 = 0x1_0000;
 
-const RELABEL_LABEL: &str = "CooP Sekiro Settings";
-const RELABEL_HELP: &str = "CooP Sekiro mod settings. The host sets the gameplay rules.";
+const RELABEL_LABEL: &str = "只狼联机设置";
+const RELABEL_HELP: &str = "只狼联机 mod 设置。房主设置游戏规则。";
 
 const ID_NET_LABEL: u32 = 110700;
 const ID_NET_HELP: u32 = 110605;
@@ -124,7 +124,11 @@ pub fn lookup(bank: u32, id: u32, _orig: usize) -> Option<usize> {
     if let Some(p) = our_ptr(id) {
         return Some(p);
     }
-    if !tuning::NATIVE_MOD_MENU.load(Ordering::Relaxed) {
+    // The text override is armed only while a replacement page is built, so it is safe to allow
+    // it whenever either scene (title or in-world) has the replacement enabled.
+    if !tuning::NATIVE_MOD_MENU.load(Ordering::Relaxed)
+        && !tuning::NATIVE_MOD_MENU_INWORLD.load(Ordering::Relaxed)
+    {
         return None;
     }
     if let Some(kind) = override_kind(bank, id)
@@ -181,11 +185,11 @@ mod tests {
 
     #[test]
     fn relabel_selection() {
-        assert_eq!(relabel_text(200, 110700), Some("CooP Sekiro Settings"));
-        assert_eq!(relabel_text(232, 110700), Some("CooP Sekiro Settings"));
-        assert_eq!(relabel_text(272, 110700), Some("CooP Sekiro Settings"));
+        assert_eq!(relabel_text(200, 110700), Some("只狼联机设置"));
+        assert_eq!(relabel_text(232, 110700), Some("只狼联机设置"));
+        assert_eq!(relabel_text(272, 110700), Some("只狼联机设置"));
         assert_eq!(relabel_text(201, 110700), None);
-        assert!(relabel_text(201, 110605).unwrap().starts_with("CooP Sekiro mod settings."));
+        assert!(relabel_text(201, 110605).unwrap().starts_with("只狼联机 mod 设置。"));
         assert!(relabel_text(233, 110605).is_some());
         assert!(relabel_text(273, 110605).is_some());
         assert_eq!(relabel_text(200, 110605), None);
@@ -195,13 +199,16 @@ mod tests {
     #[test]
     fn relabel_only_when_flag_on() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Pin the other scene off so only the title flag drives this test.
         tuning::NATIVE_MOD_MENU.store(false, Ordering::Relaxed);
+        tuning::NATIVE_MOD_MENU_INWORLD.store(false, Ordering::Relaxed);
         assert_eq!(lookup(200, 110700, 123), None);
         tuning::NATIVE_MOD_MENU.store(true, Ordering::Relaxed);
         let p = lookup(200, 110700, 123).unwrap();
-        assert_eq!(unsafe { read(p) }, "CooP Sekiro Settings");
+        assert_eq!(unsafe { read(p) }, "只狼联机设置");
         assert_eq!(lookup(200, 5, 123), None);
         tuning::NATIVE_MOD_MENU.store(false, Ordering::Relaxed);
+        tuning::NATIVE_MOD_MENU_INWORLD.store(true, Ordering::Relaxed);
     }
 
     #[test]
@@ -229,9 +236,12 @@ mod tests {
     #[test]
     fn override_ignored_when_flag_off() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Both scenes off = the replacement (and its text override) fully disabled.
         tuning::NATIVE_MOD_MENU.store(false, Ordering::Relaxed);
+        tuning::NATIVE_MOD_MENU_INWORLD.store(false, Ordering::Relaxed);
         arm_override("X", "Y");
         assert_eq!(lookup(200, 110710, 0), None);
         disarm_override();
+        tuning::NATIVE_MOD_MENU_INWORLD.store(true, Ordering::Relaxed);
     }
 }

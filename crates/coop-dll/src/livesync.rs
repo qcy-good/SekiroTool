@@ -119,11 +119,56 @@ pub enum Plan {
 }
 
 /// A single-life boss's remote kill waits at most this long for its deathblow throw (v8.29a).
+/// v8.30: the same cap now gates a multi-life boss's last blow and the "still dying" window.
 const BOSS_THROW_WAIT: Duration = Duration::from_secs(12);
+const BOSS_THROW_WAIT_MS: u64 = BOSS_THROW_WAIT.as_secs() * 1000;
 
 /// True while the boss's own deathblow throw still plays and the cap is not reached.
-pub fn boss_kill_waits(throw_active: bool, waited: Duration) -> bool {
-    throw_active && waited < BOSS_THROW_WAIT
+/// v8.30: `thrown_within_cap` = a throw on this chr was seen this recently, even when the
+/// ThrowNode's timer already reads 0 (`throw_active` goes false while the death animation
+/// runs: live 2026-12-09, Genichiro, double-enemy mod, ForceDead cut it at 6 s).
+/// v8.64: the 2 s early settle of v8.63 is reverted (live 2026-12-09 late night: it never
+/// fired, and the 12 s cap was the state the owner called "better").
+/// v8.67: `waiting` = we already decided to wait on an earlier scan. Once waiting has begun
+/// it runs the whole cap whatever the throw bookkeeping says: live 2026-12-10 02:27, the
+/// friend's throw was 36 s old by the time its death arrived, `thrown` read false at once and
+/// the wait lasted 9 s of 12 — then ForceDead left the boss standing at HP 0 for good.
+pub fn boss_kill_waits(waiting: bool, throw_active: bool, thrown_within_cap: bool, waited: Duration) -> bool {
+    waited < BOSS_THROW_WAIT && (waiting || throw_active || thrown_within_cap)
+}
+
+/// At the cap: our copy is only finishing the friend's deathblow (HP <= 1 is its trailing hit,
+/// as in `getup_guard`). v8.67: the throw does not have to be inside the cap any more — the
+/// trailing HP alone says our copy never took this life itself. ForceDead then cuts the death
+/// (live 2026-12-09: "stuck: Esc / Start ignored 5 times while alive", watchdog reset 234 s in)
+/// and the game's own HandleBossDefeat never runs on our side.
+pub fn boss_deathblow_settling(hp: i32) -> bool {
+    hp <= 1
+}
+
+/// A body of a table boss that is not the encounter's last (`final_entities`), e.g. Lady
+/// Butterfly P1 1000800. Its life can only be taken by a deathblow our own game runs: a
+/// ForceDead writes HP 0 without that, the game's HBD never fires and the body stays up,
+/// un-deathblowable, with no way to end the fight (live 2026-12-10 02:27: the host's 1000800
+/// stood at HP 0 5.6 m from the player, gauge stuck on the mod's dead copy).
+pub fn phase_body_only(entity: i32) -> bool {
+    crate::bosses::encounter_of(entity).is_some_and(|e| !e.final_entities.contains(&entity))
+}
+
+/// 第 84 条: a boss body is fought on each machine alone — an encounter member, or the copy
+/// the doubled-enemy pack puts on the same spot (`bossrules::learn_copies` learns it as a
+/// stand-in). Its lives, HP and death never cross the link: the friend's kill must not take
+/// our body's life (it stayed at HP 1 as a post, live 2026-12-10 11:47) and our HP must not
+/// refill his copy. Each side deathblows its own two bodies.
+pub fn is_local_boss_body(entity: i32) -> bool {
+    entity > 0 && (crate::bosses::encounter_of(entity).is_some() || crate::bosses::is_stand_in(entity))
+}
+
+/// The encounter's defeat flag is on here: the fight is over, a phase body left for our own
+/// deathblow is just a leftover (and would stand in the arena for ever).
+fn encounter_defeated(entity: i32) -> bool {
+    crate::bosses::encounter_of(entity)
+        .is_some_and(|e| e.defeat_flag != 0 && crate::game::event_flag(e.defeat_flag) == Some(true))
 }
 
 pub fn plan(local_lives: i32, local_dead: bool, remote_lives: i32, remote_flags: u8, throw_pending: bool, kill_waited: bool) -> Plan {
@@ -510,6 +555,21 @@ pub fn tick(enemies: &Enemies, _peers: &PeerSet) {
     for chr in nsession::enemy_chrs() {
         let Some(n) = netai::net_id(chr) else { continue };
         let Some((data, mut hp, max_hp, max_posture, mut lives)) = read_data(chr) else { continue };
+        // 第 84/89 条: boss bodies are handled by the boss channel, never by the generic
+        // netId lives merge. Local mode: each machine's own copy. Shared mode: the co-op
+        // boss channel uses entity ids (the two copies' netIds can differ), so this netId
+        // path must stay out of it. No life, HP, hold, ForceDead or drift fix crosses here.
+        let entity_now = chr.entity_id().unwrap_or(-1);
+        if is_local_boss_body(entity_now) {
+            st.remote.remove(&n);
+            st.local.remove(&n);
+            st.boss_wait.remove(&n);
+            st.hold.remove(&n);
+            st.hp_drift.remove(&n);
+            st.own_drop.remove(&n);
+            st.baseline.remove(&n);
+            continue;
+        }
         let prev = st.local.get(&n).copied().filter(|p| p.chr == chr.0);
         let lives0 = prev.map_or_else(|| lives0_of(chr), |p| p.lives0);
         // A puppet is alive for us: no corpse rule, no kill for the friend's copy, never sent
@@ -634,18 +694,41 @@ pub fn tick(enemies: &Enemies, _peers: &PeerSet) {
                         lives = to;
                     }
                 }
-                Plan::Kill { .. } if tracked && !multi && {
-                    // v8.29a: the friend's deathblow on our boss still plays here: ForceDead
-                    // would cut the death animation. Wait (capped); the plan is re-run each scan.
+                Plan::Kill { .. } if tracked && {
+                    // v8.29a / v8.30: the friend's deathblow on our boss still plays here:
+                    // ForceDead would cut the death animation (and on a boss a mod spawned a
+                    // copy of, the game's own HBD then never runs here at all). Wait (capped).
+                    // v8.30: no `!multi` any more: a multi-life boss's LAST blow needs the
+                    // same wait. And a throw seen within the cap counts, not only a live
+                    // ThrowNode: `throw_active` is already 0 while the death animation runs
+                    // (live 2026-12-09: boss 1110801 died here 6 s after the friend's throw).
+                    // v8.67: a phase body (not the encounter's last) is never ForceDead at all.
+                    let entity = chr.entity_id().unwrap_or(-1);
                     let first = *st.boss_wait.entry(n).or_insert_with(|| (now, false));
                     let throw = crate::enemies::throw_active(chr);
-                    let waits = boss_kill_waits(throw, now.duration_since(first.0));
+                    let thrown = crate::nsession::recent_throw(n, BOSS_THROW_WAIT_MS).is_some();
+                    let waits = boss_kill_waits(first.1, throw, thrown, now.duration_since(first.0));
                     if waits {
                         if !first.1 {
                             st.boss_wait.insert(n, (first.0, true));
                             log::line(&format!("livesync: boss netId {n:#x}: the friend's copy died, ours still in the deathblow (throw active): ForceDead waits"));
                         }
                         st.stats.held += 1;
+                        waits
+                    } else if phase_body_only(entity) && !encounter_defeated(entity) {
+                        // v8.67: the friend took this phase's life on its machine; ours has
+                        // to take it here with our own deathblow. Killed at HP 0 the body
+                        // stays upright, no deathblow, no bar: the fight can never end
+                        // (live 2026-12-10 02:27, Lady Butterfly P1 1000800).
+                        st.boss_wait.remove(&n);
+                        if st.held_logged.get(&n).is_none_or(|t| now.duration_since(*t) >= Duration::from_secs(5)) {
+                            st.held_logged.insert(n, now);
+                            st.stats.held += 1;
+                            st.log(format!(
+                                "livesync: boss {entity} netId {n:#x}: the friend took this phase's life; ours stays for our own deathblow (ForceDead here never runs the game's HBD)"
+                            ));
+                        }
+                        true
                     } else {
                         st.boss_wait.remove(&n);
                         if first.0 != now {
@@ -654,34 +737,65 @@ pub fn tick(enemies: &Enemies, _peers: &PeerSet) {
                                 now.duration_since(first.0).as_millis()
                             ));
                         }
+                        false
                     }
-                    waits
                 } => {}
                 Plan::Kill { loot: fresh_there } => {
                     let entity = chr.entity_id().unwrap_or(-1);
-                    // Paid once per enemy per rest cycle (persist.rs): the friend's kill
-                    // pays us unless we were already paid for this enemy (our own kill
-                    // before a death reload, a restore). Live 7.4: the old rule ("fresh" =
-                    // seen dying during this engagement) called every kill the friend made
-                    // while we were disengaged "an old death": 28 of 29 kills unpaid.
-                    let loot = entity > 0 && !crate::persist::rewarded(entity);
-                    set_lives(data, lives, 0, "Plan::Kill");
-                    let ok = if entity > 0 { enemies.force_dead_one(entity, loot) } else { posture::set_hp(chr, 0) };
-                    st.stats.killed += 1;
-                    if loot {
-                        st.stats.killed_loot += 1;
+                    // v8.30: at the cap our copy is only finishing the friend's deathblow
+                    // (HP <= 1 = its trailing hit). ForceDead there cut the death mid-animation
+                    // and left the boss unfinishable (live 2026-12-09: "stuck: Esc / Start
+                    // ignored", watchdog reset). HP is set instead and the encounter's defeat
+                    // flag written, so our own world keeps the boss dead (bosses.rs, e.g. 9303
+                    // Genichiro). Only the encounter's LAST body gets here: a phase body is
+                    // held above.
+                    if tracked && boss_deathblow_settling(hp) {
+                        st.boss_wait.remove(&n);
+                        let flag = crate::bosses::encounter_of(entity)
+                            .map(|e| e.defeat_flag)
+                            .filter(|&f| f != 0)
+                            .and_then(|f| crate::world::real_world_flag_man().map(|fm| (f, fm)));
+                        if let Some((f, fm)) = flag {
+                            crate::world::write_flag(fm, f, true);
+                        }
+                        posture::set_hp(chr, 0);
+                        st.stats.held += 1;
+                        st.log(format!(
+                            "livesync: boss {entity} netId {n:#x}: still in its deathblow at the {} s cap (HP {hp}): {}",
+                            BOSS_THROW_WAIT.as_secs(),
+                            match flag {
+                                Some((f, _)) => format!("HP set to 0, ForceDead skipped, defeat flag {f} written here"),
+                                None => "HP set to 0, ForceDead skipped, no defeat flag for it".to_string(),
+                            }
+                        ));
+                        lives = 0;
+                        dead = true;
+                        fresh = false;
+                    } else {
+                        // Paid once per enemy per rest cycle (persist.rs): the friend's kill
+                        // pays us unless we were already paid for this enemy (our own kill
+                        // before a death reload, a restore). Live 7.4: the old rule ("fresh" =
+                        // seen dying during this engagement) called every kill the friend made
+                        // while we were disengaged "an old death": 28 of 29 kills unpaid.
+                        let loot = entity > 0 && !crate::persist::rewarded(entity);
+                        set_lives(data, lives, 0, "Plan::Kill");
+                        let ok = if entity > 0 { enemies.force_dead_one(entity, loot) } else { posture::set_hp(chr, 0) };
+                        st.stats.killed += 1;
+                        if loot {
+                            st.stats.killed_loot += 1;
+                        }
+                        st.log(format!(
+                            "livesync: enemy {entity} netId {n:#x} died on another player's side{}{}: killed here too ({}, {}, ok = {ok})",
+                            if fresh_there { " (during this engagement)" } else { " (earlier)" },
+                            if tracked { " (boss)" } else { "" },
+                            if entity > 0 { "ForceDead, no game reward" } else { "no entity id: HP setter 0" },
+                            if loot { "our own loot once (not paid here yet)" } else { "already paid here: no loot" }
+                        ));
+                        lives = 0;
+                        // Counted as dead now: the scan sees HP 0 next time; no second kill.
+                        dead = true;
+                        fresh = false;
                     }
-                    st.log(format!(
-                        "livesync: enemy {entity} netId {n:#x} died on another player's side{}{}: killed here too ({}, {}, ok = {ok})",
-                        if fresh_there { " (during this engagement)" } else { " (earlier)" },
-                        if tracked && !multi { " (single-life boss)" } else { "" },
-                        if entity > 0 { "ForceDead, no game reward" } else { "no entity id: HP setter 0" },
-                        if loot { "our own loot once (not paid here yet)" } else { "already paid here: no loot" }
-                    ));
-                    lives = 0;
-                    // Counted as dead now: the scan sees HP 0 next time; no second kill.
-                    dead = true;
-                    fresh = false;
                 }
             }
         }
@@ -923,6 +1037,17 @@ mod tests {
         // Killed by a script with every life left: a revive looks the same, left alone.
         assert!(!corpse_raised(true, 152, 1, 1, 1));
     }
+
+    #[test]
+    fn boss_bodies_are_fought_locally() {
+        // 第 84 条: the encounter's bodies never cross the link (Lady Butterfly P1/P2).
+        assert!(is_local_boss_body(1000800));
+        assert!(is_local_boss_body(1000810));
+        // A normal enemy in the same arena is still synced.
+        assert!(!is_local_boss_body(1000712));
+        assert!(!is_local_boss_body(-1));
+        assert!(!is_local_boss_body(0));
+    }
 }
 
 #[cfg(test)]
@@ -998,11 +1123,43 @@ mod own_getup_tests {
 
     #[test]
     fn boss_kill_waits_only_during_a_throw_and_under_the_cap() {
-        assert!(boss_kill_waits(true, Duration::ZERO));
-        assert!(boss_kill_waits(true, Duration::from_millis(11_999)));
-        assert!(!boss_kill_waits(true, Duration::from_secs(12)));
-        assert!(!boss_kill_waits(false, Duration::ZERO));
-        assert!(!boss_kill_waits(false, Duration::from_secs(5)));
+        assert!(boss_kill_waits(false, true, false, Duration::ZERO));
+        assert!(boss_kill_waits(false, true, false, Duration::from_millis(11_999)));
+        assert!(!boss_kill_waits(false, true, false, Duration::from_secs(12)));
+        assert!(!boss_kill_waits(false, false, false, Duration::ZERO));
+        assert!(!boss_kill_waits(false, false, false, Duration::from_secs(5)));
+        // v8.30: a throw on the chr seen within the cap counts even when the ThrowNode's
+        // timer already reads 0 (the death animation): live 2026-12-09, Genichiro.
+        assert!(boss_kill_waits(false, false, true, Duration::from_millis(6_000)));
+        assert!(!boss_kill_waits(false, false, true, Duration::from_secs(12)));
+        // v8.67: once we started waiting, the whole cap runs even after `thrown` expires
+        // (live 2026-12-10 02:27: the wait lasted 9 s of 12 and ForceDead left the boss up).
+        assert!(boss_kill_waits(true, false, false, Duration::ZERO));
+        assert!(boss_kill_waits(true, false, false, Duration::from_millis(11_999)));
+        assert!(!boss_kill_waits(true, false, false, Duration::from_secs(12)));
+    }
+
+    #[test]
+    fn only_an_intermediate_phase_body_is_held_for_our_own_deathblow() {
+        // Lady Butterfly: P1 1000800, P2 1000810; only P2 can end the fight.
+        assert!(phase_body_only(1000800));
+        assert!(!phase_body_only(1000810));
+        // The copy a duplication mod placed is not in the table at all: ForceDead as before.
+        assert!(!phase_body_only(1400132));
+        assert!(!phase_body_only(0));
+        // A single body encounter (no phase): nothing to hold.
+        assert!(!phase_body_only(1000900));
+    }
+
+    #[test]
+    fn a_boss_in_its_deathblow_is_settled_not_force_dead() {
+        // Our copy at the deathblow's trailing HP: ForceDead would cut it.
+        assert!(boss_deathblow_settling(1));
+        assert!(boss_deathblow_settling(0));
+        // v8.67: no throw needed any more — the trailing HP itself says we never took it.
+        assert!(boss_deathblow_settling(-1));
+        // A healthy copy is never treated as dying.
+        assert!(!boss_deathblow_settling(1200));
     }
 
     #[test]

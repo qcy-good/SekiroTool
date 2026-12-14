@@ -1,7 +1,7 @@
 //! Phase 0: prove the toolchain. The DLL is loaded by me3 into the original
 //! Sekiro v1.06, waits for the game's task system, registers a per-frame task
 //! and writes one log line per second to
-//! `%LOCALAPPDATA%\sekiro-coop\log.txt`.
+//! `log.txt` next to this DLL (v8.68; `%LOCALAPPDATA%\sekiro-coop` before).
 //!
 //! Acceptance (FEASIBILITY.md §8.3, Phase 0): `coop: tick N` lines keep
 //! appearing while playing, and the game runs 10 minutes without crashing.
@@ -22,7 +22,9 @@ mod dialog;
 mod doors;
 mod doctor;
 mod dump;
+mod dup;
 mod enemies;
+mod flaghold;
 mod fps;
 mod ultrawide;
 mod game;
@@ -135,8 +137,8 @@ pub unsafe extern "C" fn DllMain(hmodule: usize, reason: u32, reserved: usize) -
             let _ = panic::catch_unwind(move || {
                 // Only the overlay (a DX11 Present hook, no game memory is written) to say why.
                 ui::publish(ui::Status {
-                    net: "off".to_owned(),
-                    notice: Some("Wrong Sekiro version: co-op needs Steam Sekiro 1.06 (unmodified sekiro.exe). The mod is off.".to_owned()),
+                    net: "离线".to_owned(),
+                    notice: Some("只狼版本不对：联机需要 Steam 版只狼 1.06（未修改的 sekiro.exe）。mod 已关闭。".to_owned()),
                     ..Default::default()
                 });
                 ui::install(hmodule);
@@ -191,12 +193,12 @@ fn init(hmodule: usize) {
     // Shown in the overlay once in the world; it does not wrap, hence the line breaks.
     match log::previous_end() {
         log::PrevEnd::NoExitLine => bossrules::notice(
-            "Last time the game didn't close normally.\nTo stop: Severed Thread first, then Quit Game.\nFroze or crashed? Send log.txt and log.old.txt."
+            "上次游戏未正常关闭。\n停止方法：先用断绝之线，再退出游戏。\n卡死或崩溃？请发送 log.txt 和 log.old.txt。"
                 .to_string(),
             30,
         ),
         log::PrevEnd::Crash => bossrules::notice(
-            format!("The game crashed last time.\nPlease send log.txt and log.old.txt\nfrom {}", platform::data_folder_hint()),
+            format!("游戏上次发生崩溃。\n请发送以下目录中的 log.txt 和 log.old.txt\n{}", platform::data_folder_hint()),
             30,
         ),
         // A clean exit, or no log to read: nothing to report.
@@ -312,6 +314,8 @@ fn init(hmodule: usize) {
                     ngblock::tick();
                     nopause::tick();
                     gpuguard::tick();
+                    // v8.65: `dup_probe` — the code-only double-enemy feasibility test.
+                    dup::on_frame();
                     puppet.on_frame()
                 }));
                 if r.is_err() {

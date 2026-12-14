@@ -16,3 +16,6 @@
 # __pycache__/
 # *.pyc
 # work/
+
+# Build logs left in the repo root by hand
+build-log*.txt

@@ -269,7 +269,7 @@ impl Puppet {
                     log::line(&format!("stuck: the free-cam switch GameRend+0xE0 was {v} (not ours): written 0"));
                 }
                 self.event_notice = Some((
-                    "The game stopped answering Esc. Letting go of the mod's holds;\nif nothing changes you are sent to your idol".to_string(),
+                    "游戏不再响应 Esc。正在松开 mod 的所有保持；\n若仍无变化，你将被送回鬼佛".to_string(),
                     std::time::Instant::now(),
                     10,
                 ));
@@ -371,8 +371,8 @@ impl Puppet {
                     v.enemy_hp, v.enemy_posture, v.boss_hp, v.boss_posture, v.death_debuffs
                 ));
                 menu::set_save_result(match saved {
-                    Ok(()) => "Applied and saved to the settings file.".into(),
-                    Err(e) => format!("Applied, but NOT saved: {e}"),
+                    Ok(()) => "已应用并保存到设置文件。".into(),
+                    Err(e) => format!("已应用，但未保存：{e}"),
                 });
             }
         }
@@ -480,7 +480,7 @@ impl Puppet {
         let present: Vec<(PeerId, String)> = net
             .as_ref()
             .filter(|n| n.connected())
-            .map(|n| n.peers().map(|p| (p.id(), if p.name().is_empty() { "Friend" } else { p.name() }.to_string())).collect())
+            .map(|n| n.peers().map(|p| (p.id(), if p.name().is_empty() { "好友" } else { p.name() }.to_string())).collect())
             .unwrap_or_default();
         if let Some(text) = ui::presence(&present) {
             self.event_notice = Some((text, std::time::Instant::now(), 6));
@@ -569,7 +569,7 @@ impl Puppet {
         ));
         // The friend's native remote (validated in native.rs `tick` last
         // frame; loads forget it before this point).
-        let native_friend = self.native.net_remote();
+        let native_friend = self.native.net_remote_live();
         // The frame's PeerSet: after net.on_frame and the native remote, before every module.
         self.build_peers(true);
         // Cutscene edges, the peers' cutscenes for the waits (cutscene.rs), the re-placement.
@@ -888,7 +888,7 @@ impl Puppet {
         let wants = self.native.wants_for(&self.peers, here, in_world_since.elapsed(), connected);
         self.native.ensure_peers(player, &wants);
         self.native.tick(player, in_world_since.elapsed());
-        let native_chr = friend_id.and_then(|id| self.native.remote_of(id));
+        let native_chr = friend_id.and_then(|id| self.native.remote_of_live(id));
         // The set's native remotes as they are now (created / removed just above).
         self.refresh_peer_natives();
         // The friend's combat art / prosthetic bullets on the native remote (artfx.rs).
@@ -907,10 +907,22 @@ impl Puppet {
         // The ghost is the fallback for at most one peer, the friend (`peers.first()`, whose
         // snapshots `Net::remote()` reads): only while no native remote stands for it and
         // the native path is off or failing for it.
+        let hide_peers = crate::cutscene::active() || self.peers.iter().any(|p| p.cutscene);
         let ghost_allowed = native_chr.is_none()
+            && !hide_peers
             && (!crate::tuning::native_remote()
                 || friend_id.is_some_and(|id| self.native.failing_for(id))
                 || self.native.has_test());
+        // Both the native remote and the ghost freeze into a T-pose when our own
+        // cutscene stops character animation. Drop the ghost at once; the native
+        // remote is removed by wants_for above and recreated after the cutscene.
+        if hide_peers && let Some(g) = self.spawned.filter(|&c| is_ghost_ins(c)) {
+            hook::clear_puppet();
+            ghost::despawn(g);
+            self.spawned = None;
+            self.ghost_died = false;
+            log::line("ghost: hidden for a cutscene (T-pose guard)");
+        }
         if native_chr.is_some()
             && let Some(g) = self.spawned.filter(|&c| is_ghost_ins(c))
         {
@@ -1366,11 +1378,11 @@ impl Puppet {
         let stale: Vec<PeerFrame> = self
             .peers
             .iter()
-            .filter(|p| p.native != self.native.remote_of(p.id))
+            .filter(|p| p.native != self.native.remote_of_live(p.id))
             .cloned()
             .collect();
         for mut p in stale {
-            p.native = self.native.remote_of(p.id);
+            p.native = self.native.remote_of_live(p.id);
             self.peers.push(p);
         }
     }
@@ -1388,7 +1400,7 @@ impl Puppet {
             for p in n.peers() {
                 let smoothed = p.remote_smoothed(crate::tuning::ghost_delay_ms());
                 // No native remote on loading screens (the world is gone).
-                let native = if in_world { self.native.remote_of(p.id()) } else { None };
+                let native = if in_world { self.native.remote_of_live(p.id()) } else { None };
                 // The same view bossrules gets today (`friend_view`).
                 let view = native
                     .and_then(|c| c.position().zip(c.angle()))
@@ -1396,7 +1408,7 @@ impl Puppet {
                     .or(smoothed);
                 set.push(PeerFrame {
                     id: p.id(),
-                    name: if p.name().is_empty() { "Friend".to_string() } else { p.name().to_string() },
+                    name: if p.name().is_empty() { "好友".to_string() } else { p.name().to_string() },
                     epoch: p.epoch(),
                     rtt_ms: p.rtt_ms(),
                     snapshot: p.remote(),

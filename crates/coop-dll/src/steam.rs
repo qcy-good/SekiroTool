@@ -869,30 +869,35 @@ impl Lobby {
         matches!(self.phase, Phase::Hosting | Phase::Joined)
     }
 
+    /// 是否正处于搜索大厅阶段（供 net.rs 判断，避免依赖英文字符串前缀）。
+    pub fn is_searching(&self) -> bool {
+        matches!(self.phase, Phase::Searching { .. })
+    }
+
     pub fn status(&self) -> String {
         match self.phase {
             Phase::Idle { .. } | Phase::Searching { .. } => {
                 if self.other_version {
-                    "found a lobby with another co-op version (update the mod)".into()
+                    "找到了另一个联机版本的大厅（请更新 mod）".into()
                 } else if self.full {
-                    "the host's world is full (Steam), trying again".into()
+                    "房主的世界已满（Steam），正在重试".into()
                 } else if let Some(e) = &self.last_error {
-                    format!("Steam lobby problem: {e}")
+                    format!("Steam 大厅问题：{e}")
                 } else if matches!(self.mode, LobbyMode::InviteOnly { target: None }) {
-                    "waiting for a Steam invite".into()
+                    "等待 Steam 邀请".into()
                 } else if self.want == Want::Join {
-                    "searching for the friend's lobby (Steam)".into()
+                    "正在搜索好友的大厅（Steam）".into()
                 } else {
-                    "searching for a lobby (Steam)".into()
+                    "正在搜索大厅（Steam）".into()
                 }
             }
-            Phase::Creating { .. } => "opening a lobby (Steam)".into(),
-            Phase::Joining { .. } => "joining the friend's lobby (Steam)".into(),
+            Phase::Creating { .. } => "正在创建大厅（Steam）".into(),
+            Phase::Joining { .. } => "正在加入好友的大厅（Steam）".into(),
             Phase::Hosting if matches!(self.mode, LobbyMode::InviteOnly { .. }) => {
-                "hosting (Steam) - use Kindred Bell again to invite friends".into()
+                "房主中（Steam）——再次使用结缘铃邀请好友".into()
             }
-            Phase::Hosting => "hosting (Steam) - waiting for friend".into(),
-            Phase::Joined => "joined the lobby (Steam), connecting to host".into(),
+            Phase::Hosting => "房主中（Steam），等待好友".into(),
+            Phase::Joined => "已加入大厅（Steam），正在连接房主".into(),
         }
     }
 
@@ -1036,7 +1041,7 @@ impl Lobby {
                             && target.take().is_some()
                         {
                             self.idle(5);
-                            return Some(Out::InviteFailed(format!("Could not join the invited Steam lobby ({e}).")));
+                            return Some(Out::InviteFailed(format!("无法加入受邀的 Steam 大厅（{e}）。")));
                         }
                         self.idle(3);
                         None
@@ -1067,16 +1072,16 @@ impl Lobby {
                                 self.lobby = 0;
                                 self.idle(5);
                                 if is_invite {
-                                    return Some(Out::InviteFailed("The host's Steam lobby is full.".into()));
+                                    return Some(Out::InviteFailed("房主的 Steam 大厅已满。".into()));
                                 }
                             } else {
                                 log::line(&format!("steam: could not enter the lobby, EChatRoomEnterResponse {response}"));
-                                self.last_error = Some(format!("lobby refused us (response {response})"));
+                                self.last_error = Some(format!("大厅拒绝了我们（响应 {response}）"));
                                 self.lobby = 0;
                                 self.idle(3);
                                 if is_invite {
                                     return Some(Out::InviteFailed(format!(
-                                        "Could not join the invited Steam lobby (response {response})."
+                                        "无法加入受邀的 Steam 大厅（响应 {response}）。"
                                     )));
                                 }
                             }
@@ -1101,11 +1106,11 @@ impl Lobby {
                             self.hard_failed = true;
                             return self.create_failed(
                                 lobby_type,
-                                format!("LobbyCreated EResult {result} (Steam lobby unavailable; switch Connection mode to Direct UDP or set transport = udp)"),
+                                format!("大厅创建结果 {result}（Steam 大厅不可用；请将连接模式改为直连 UDP，或设置 transport = udp）"),
                             );
                         }
                         if result != RESULT_OK || lobby == 0 {
-                            return self.create_failed(lobby_type, format!("LobbyCreated EResult {result}"));
+                            return self.create_failed(lobby_type, format!("大厅创建结果 {result}"));
                         }
                         self.hard_failed = false;
                         self.lobby = lobby;
@@ -1239,7 +1244,7 @@ impl Lobby {
                     }
                     self.idle(5);
                     return Some(Out::InviteFailed(format!(
-                        "The host runs another CooP Sekiro version (protocol {proto}, yours is {VERSION})."
+                        "房主运行的是另一个只狼联机版本（协议 {proto}，你的是 {VERSION}）。"
                     )));
                 }
             }
@@ -1257,7 +1262,7 @@ impl Lobby {
                     }
                     self.idle(5);
                     return Some(Out::InviteFailed(
-                        "The host's lobby did not provide an invite token (check mod versions).".into(),
+                        "房主的大厅未提供邀请令牌（检查 mod 版本）。".into(),
                     ));
                 }
                 return None;

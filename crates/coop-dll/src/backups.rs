@@ -6,7 +6,8 @@
 //! We do not ask Steam for the id: of the `S0000.co2` files under `%APPDATA%\Sekiro\*\`, the
 //! one written last is the one this game uses [I: the game writes it on every autosave].
 //!
-//! Copies go to `%LOCALAPPDATA%\sekiro-coop\save-backups\S0000.co2.<yyyyMMdd-HHmmss>-<reason>.co2`
+//! Copies go to `save-backups\S0000.co2.<yyyyMMdd-HHmmss>-<reason>.co2` in the DLL's folder
+//! (`settings::data_dir()`, v8.68; `%LOCALAPPDATA%\sekiro-coop` before)
 //! at session start, session end, before an own-world restore and every 10 min in co-op. The
 //! newest `KEEP` are kept; older ones are deleted (never one younger than 2 h, the last of each of the 3 previous days, the first of each of the last 3 days), only files matching that name pattern and
 //! only inside that folder (our own managed folder). Everything runs on one worker thread:
@@ -135,8 +136,7 @@ pub fn to_prune(names: &[String], keep: usize, now: Stamp) -> Vec<String> {
 // ---------------------------------------------------------------- paths
 
 pub fn dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop").join("save-backups")
+    crate::settings::data_dir().join("save-backups")
 }
 
 /// The co-op save written last under `%APPDATA%\Sekiro\*\`.

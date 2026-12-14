@@ -141,6 +141,12 @@ fn debug_chr_creator() -> Option<usize> {
     read_ptr(read_ptr(module_base() + WORLD_CHR_MAN_RVA)? + WCM_DEBUG_CHR_CREATOR)
 }
 
+/// The creator's current step (0 = idle, 1 = load, 2 = load wait), for probes:
+/// a request that leaves the step at 0 was never picked up.
+pub fn creator_step() -> Option<u32> {
+    read::<u32>(debug_chr_creator()? + CC_STEP)
+}
+
 pub struct SpawnRequest {
     pub creator: usize,
     pub before: Option<usize>,

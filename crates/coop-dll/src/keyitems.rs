@@ -60,7 +60,7 @@
 //!
 //! Reward reconcile (docs/IMPLEMENTATION-NOTES.md §33, NOT verified live):
 //! - Pending queue: a captured one-time grant (per-player lot flags switched on) is kept in
-//!   `%LOCALAPPDATA%\sekiro-coop\pending_grants.txt` until the friend acks it
+//!   `pending_grants.txt` in the DLL's folder (v8.68) until the friend acks it
 //!   (`BULK_GRANT_ACK`); a grant made while nobody was connected is sent on the next
 //!   connect. Before sending, a queued grant must still be ours: its lot flags on here and
 //!   every entry an item of that lot in our own ItemLotParam.
@@ -626,8 +626,7 @@ pub fn pending_remove(list: &mut Vec<Grant>, acked: &[u32]) -> Vec<Grant> {
 }
 
 fn pending_path() -> std::path::PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop").join("pending_grants.txt")
+    crate::settings::data_dir().join("pending_grants.txt")
 }
 
 fn load_pending_from(path: &std::path::Path) -> Vec<Grant> {
@@ -1627,8 +1626,15 @@ impl KeyItems {
         let captured = CAPTURED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for c in captured {
             let shown: Vec<String> = c.entries.iter().map(describe).collect();
-            if c.boss_window && tuning::boss_reward() {
-                log::line(&format!("reward: lot {} {shown:?} is a boss reward (boss rules send it)", c.lot));
+            // 第 89 条: shared boss. A boss lot belongs to the last hitter's own game; never
+            // pass it through the generic script-lot sharing (the non-hitter suppresses its
+            // local award and the lot must not arrive from the peer either).
+            if c.boss_window && (!crate::nsession::dblock::boss_local() || tuning::boss_reward()) {
+                log::line(&format!(
+                    "reward: lot {} {shown:?} is a boss reward ({})",
+                    c.lot,
+                    if crate::nsession::dblock::boss_local() { "boss rules send it" } else { "shared boss: last hitter only" }
+                ));
                 continue;
             }
             if !ENABLED.load(Ordering::Relaxed) {
@@ -1934,7 +1940,7 @@ impl KeyItems {
             }
             let Some((_, theirs)) = &l.list else { continue };
             l.checked = true;
-            let friend = peers.by_id(id).map(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Friend".to_owned());
+            let friend = peers.by_id(id).map(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "好友".to_owned());
             check_keys(index, &mut self.repaired, theirs, &friend);
         }
     }
@@ -1984,16 +1990,16 @@ fn check_keys(index: &KeyIndex, repaired: &mut HashSet<u32>, theirs: &[u32], fri
         let list = |ids: &[u32]| {
             let mut s: Vec<String> = ids.iter().take(3).map(name).collect();
             if ids.len() > 3 {
-                s.push(format!("{} more", ids.len() - 3));
+                s.push(format!("等 {} 个", ids.len() - 3));
             }
             s.join(", ")
         };
         let mut text = Vec::new();
         if !still_missing.is_empty() {
-            text.push(format!("You are missing: {} ({friend} has it)", list(&still_missing)));
+            text.push(format!("你缺少：{}（{friend} 有）", list(&still_missing)));
         }
         if !missing_there.is_empty() {
-            text.push(format!("{friend} is missing: {}", list(&missing_there)));
+            text.push(format!("{friend} 缺少：{}", list(&missing_there)));
         }
         if !text.is_empty() {
             bossrules::notice(text.join(" / "), 10);

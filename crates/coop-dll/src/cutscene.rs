@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use crate::game::{self, Chr, module_base, read, read_ptr};
 use crate::log;
 use crate::peers::PeerSet;
+use crate::world;
 
 const REMO_IMP_RVA: usize = 0x3D8DC08;
 const REMO_MAN: usize = 0x8;
@@ -261,6 +262,8 @@ pub struct Cutscene {
     pin_frames: u32,
     pin_to: Option<[f32; 3]>,
     logged_peers: bool,
+    /// Last per-second diagnostic while a cutscene is running (either side).
+    diag_at: Option<Instant>,
 }
 
 /// What the frame task gives `Cutscene::tick`.
@@ -269,6 +272,53 @@ pub struct Frame<'a> {
     pub peers: &'a PeerSet,
     pub here: Option<i32>,
 }
+
+/// Compact live flag values for the cutscene diagnostics: the victory / boss / memory
+/// candidates first, then every flag that is on in the two blocks around them.
+fn diag_flags() -> String {
+    const KEY: [u32; 10] = [11105999, 9302, 11005800, 11000805, 11000899, 11005899, 11005802, 11005812, 11005641, 1101631];
+    let key = KEY.iter().map(|&id| format!("{id}={:?}", world::flag_value(id))).collect::<Vec<_>>().join(" ");
+    format!("{key} on11105={} on11005={}", diag_range(11105000, 11105999), diag_range(11005000, 11005999))
+}
+
+fn diag_range(start: u32, end: u32) -> String {
+    let on = world::flags_on(start, end);
+    if on.len() > 80 { format!("{:?}...({} on)", &on[..80], on.len()) } else { format!("{on:?}") }
+}
+
+fn diag_pos(p: Option<[f32; 3]>) -> String {
+    p.map(|p| format!("({:.1},{:.1},{:.1})", p[0], p[1], p[2])).unwrap_or_else(|| "-".into())
+}
+
+fn diag_peers(peers: &PeerSet) -> String {
+    peers
+        .iter()
+        .map(|p| {
+            let native = p.native.map(|c| format!("{:#x}", c.0)).unwrap_or_else(|| "-".into());
+            let snap = p
+                .snapshot
+                .map(|s| format!("hp{} b{} a{}", s.hp, s.block, s.anim))
+                .unwrap_or_else(|| "-".into());
+            format!("slot{} cut={} native={native} snap={snap}", p.id.slot(), p.cutscene)
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// One diagnostic line at a cutscene start/end and once per second while either side is in
+/// one. Everything here is a read: it must not change the cutscene's behaviour.
+fn log_cutscene_diag(when: &str, f: &Frame, active: bool, id: Option<i32>, any_peer: bool) {
+    log::line(&format!(
+        "diag: cutscene {when} id={id:?} active={active} peers_in={any_peer} block={:?} pos={} idol={} restore_age_ms={} flags [{}] peers [{}]",
+        f.here,
+        diag_pos(f.player.position()),
+        game::last_idol(),
+        crate::ownworld::last_restore_age().map(|d| d.as_millis()).unwrap_or(0),
+        diag_flags(),
+        diag_peers(f.peers)
+    ));
+}
+
 
 impl Cutscene {
     /// A loading screen: nothing of the last world stays, the hook pin lets go.
@@ -292,8 +342,9 @@ impl Cutscene {
         if any_peer != self.logged_peers {
             self.logged_peers = any_peer;
             log::line(&format!(
-                "cutscene: peers in a cutscene: {:?}",
-                f.peers.iter().filter(|p| p.cutscene).map(|p| p.id.slot()).collect::<Vec<_>>()
+                "cutscene: peers in a cutscene: {:?}; diag peers [{}]",
+                f.peers.iter().filter(|p| p.cutscene).map(|p| p.id.slot()).collect::<Vec<_>>(),
+                diag_peers(f.peers)
             ));
         }
         let slot = crate::native::pin_slot(f.peers.me());
@@ -326,9 +377,21 @@ impl Cutscene {
         });
         if let Some(id) = out.started {
             log::line(&format!("cutscene: start id {}", id.map_or("?".to_owned(), |i| i.to_string())));
+            log_cutscene_diag("start", &f, active, id, any_peer);
         }
         if let Some(d) = out.ended {
             log::line(&format!("cutscene: end after {:.1} s", d.as_secs_f32()));
+            log_cutscene_diag("end", &f, active, None, any_peer);
+            // 11105999 is set by the victory cutscene itself (false at its start, true
+            // at its end). Keep it through the next area load; a one-shot write at the
+            // restore did not survive the 3-year re-entry (log (14), 22 s later).
+            if crate::world::flag_value(11105999) == Some(true) {
+                crate::ownworld::hold_victory_flag();
+            }
+        }
+        if (active || any_peer) && self.diag_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+            self.diag_at = Some(now);
+            log_cutscene_diag("tick", &f, active, None, any_peer);
         }
         if let Some((why, start)) = out.replace {
             let ok = f.player.set_position(start.pos, start.angle);

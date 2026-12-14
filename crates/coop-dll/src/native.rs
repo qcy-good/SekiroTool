@@ -855,6 +855,9 @@ pub struct NetWant {
     pub want: bool,
     /// The peer's snapshot HP (the revive check).
     pub hp: Option<i32>,
+    /// The peer's latest snapshot says it is in a cutscene. `want` is false then, and the
+    /// removal is logged as the T-pose guard rather than as "not wanted".
+    pub cutscene: bool,
 }
 
 /// v7.5's friend rule, per peer: the option on, the link up, the peer not in another map
@@ -898,14 +901,22 @@ fn pick_player_no(local: Option<i32>, taken: &[i32]) -> Option<u32> {
 }
 
 impl Native {
-    /// Compat: the lowest-id peer's Net remote.
-    pub fn net_remote(&self) -> Option<Chr> {
-        self.remotes().next().map(|(_, c)| c)
+    /// Like `net_remote`, but only while the game still has the chr in its
+    /// player set. A load / cutscene warp can leave the old PlayerIns pointer
+    /// in `remotes` for a few frames; handing that to peers / nsession makes
+    /// them use a freed chr (client crash after the boss -> temple warp).
+    pub fn net_remote_live(&self) -> Option<Chr> {
+        self.remotes.iter().find(|r| in_player_set(r)).map(|r| r.chr)
     }
 
     /// The Net remote standing for `peer`.
     pub fn remote_of(&self, peer: PeerId) -> Option<Chr> {
         self.remotes().find(|(p, _)| *p == peer).map(|(_, c)| c)
+    }
+
+    /// `remote_of`, but only while it is still in the game's player chr set.
+    pub fn remote_of_live(&self, peer: PeerId) -> Option<Chr> {
+        self.remotes.iter().find(|r| r.peer == Some(peer) && in_player_set(r)).map(|r| r.chr)
     }
 
     /// Every Net remote, by peer id.
@@ -923,12 +934,28 @@ impl Native {
     pub fn wants_for(&self, peers: &PeerSet, here: Option<i32>, in_world_for: Duration, connected: bool) -> Vec<NetWant> {
         let on = crate::tuning::native_remote();
         let settled = in_world_for.as_secs_f32() > crate::tuning::native_spawn_delay_s() as f32;
+        // Our own cutscene freezes every remote's animation, not only the peer that
+        // reports `cutscene`; waiting for the peer's snapshot left the other Sekiro
+        // standing in a T-pose for ~1 s (client 1797074953, host 1797074954). Hide all
+        // peers as soon as *our* Remo starts, then recreate them when it ends.
+        let own_cutscene = crate::cutscene::active();
         peers
             .iter()
             .map(|p| {
                 let snap = p.snapshot.map(|s| (s.hp, s.block));
                 let has = self.remote_of(p.id).is_some();
-                NetWant { peer: p.id, want: want_rule(on, connected, snap, here, has, settled), hp: p.hp() }
+                let hide = p.cutscene || own_cutscene;
+                // A peer in a cutscene sends a hidden snapshot and the game stops animating
+                // its native remote; what stays on screen is a T-pose (live 2026-12-12,
+                // Lady Butterfly's final deathblow). The ghost is already hidden in a
+                // cutscene (net.rs); do the same for the native remote instead of leaving
+                // the T-pose standing there. It is recreated when the peer is visible again.
+                NetWant {
+                    peer: p.id,
+                    want: !hide && want_rule(on, connected, snap, here, has, settled),
+                    hp: p.hp(),
+                    cutscene: hide,
+                }
             })
             .collect()
     }
@@ -948,7 +975,17 @@ impl Native {
         if let Some(pin) = self.pins.get_mut(&peer) {
             pin.release(peer);
         }
-        log::line(&format!("native: removing {:?} remote of peer slot {} ({why})", r.kind, peer.slot()));
+        let look = r
+            .look
+            .map(|(model, draw)| format!("model={model:x?} draw={draw:?}"))
+            .unwrap_or_else(|| "look=-".into());
+        log::line(&format!(
+            "native: removing {:?} remote of peer slot {} ({why}); chr {:#x}, {look}, {:.1} s old",
+            r.kind,
+            peer.slot(),
+            r.chr.0,
+            r.since.elapsed().as_secs_f32()
+        ));
         delete_chr(&r);
     }
 
@@ -984,17 +1021,17 @@ impl Native {
     #[allow(dead_code)]
     pub fn status(&self) -> String {
         if !self.tests.is_empty() {
-            return format!("{} paikallista testikloonia", self.tests.len());
+            return format!("{} 个本地测试克隆", self.tests.len());
         }
         match (self.remotes.first(), &self.last_error) {
             (Some(r), _) => format!(
-                "{} kaveri(a) (natiivi), ensimmainen {:#x}, {} s",
+                "{} 名好友（原生），首个 {:#x}，已 {} 秒",
                 self.remotes.len(),
                 r.chr.0,
                 r.since.elapsed().as_secs()
             ),
-            (None, Some(e)) => format!("ei (viimeisin virhe: {e})"),
-            (None, None) => "ei".into(),
+            (None, Some(e)) => format!("无（最近错误：{e}）"),
+            (None, None) => "无".into(),
         }
     }
 
@@ -1230,7 +1267,12 @@ impl Native {
     pub fn ensure_peers(&mut self, player: Chr, wants: &[NetWant]) {
         let have: Vec<PeerId> = self.remotes.iter().filter_map(|r| r.peer).collect();
         for p in unwanted(&have, wants) {
-            self.remove_peer(p, "not wanted any more");
+            let why = wants
+                .iter()
+                .find(|w| w.peer == p)
+                .map(|w| if w.cutscene { "peer in a cutscene (T-pose guard)" } else { "not wanted any more" })
+                .unwrap_or("peer left");
+            self.remove_peer(p, why);
         }
         if !crate::tuning::native_remote() {
             // Failures (ghost fallback, back-off) survive brief "not wanted" spells
@@ -1823,7 +1865,7 @@ mod tests {
     }
 
     fn want(slot: u8, want: bool) -> NetWant {
-        NetWant { peer: PeerId(slot), want, hp: Some(100) }
+        NetWant { peer: PeerId(slot), want, hp: Some(100), cutscene: false }
     }
 
     #[test]

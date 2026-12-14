@@ -403,6 +403,18 @@ fn flag_man() -> Option<usize> {
         .filter(|&fm| read::<u8>(fm + FM_BANK).unwrap_or(1) == 0)
 }
 
+/// Diagnostic read for the cutscene logs: one live flag, bank 0 only. `None` = the flag
+/// manager is not readable (title/loading), not "the flag is off".
+pub(crate) fn flag_value(id: u32) -> Option<bool> {
+    flag_man().map(|fm| get_flag(fm, id))
+}
+
+/// Diagnostic read: every live flag that is on in `start..=end` (bank 0 only).
+pub(crate) fn flags_on(start: u32, end: u32) -> Vec<u32> {
+    let Some(fm) = flag_man() else { return Vec::new() };
+    (start..=end).filter(|&id| get_flag(fm, id)).collect()
+}
+
 /// `EV_FLAG` / `EV_TALK_FLAG` payload `b` (PLAN-MULTIPLAYER P4): bit 0 the value, bits 1-3
 /// the slot of the player whose world wrote it (7 = unknown), bits 4-30 the sender's
 /// version. The host is the sequencer: a client's change reaches the other clients as a
@@ -628,6 +640,7 @@ impl World {
             crate::doors::reset();
             self.intro.reset();
             self.talk_tagged.clear();
+            crate::flaghold::clear();
         }
         // Our conversation state (npcintro.rs); blocks whose NPC we just heard ourselves.
         let releases = self.intro.frame(now);
@@ -719,12 +732,22 @@ impl World {
         // sequences them). Then, host with 2+ clients: the clients' changes to the others.
         if self.last_flush.is_none_or(|t| now.duration_since(t) >= FLUSH_EVERY) {
             self.last_flush = Some(now);
+            // Held boss defeat flags whose body is dead here may go now (flaghold.rs).
+            for (id, on) in crate::flaghold::due(now) {
+                self.apply_friend_flag(id, on);
+            }
             let room = MAX_IN_FLIGHT.saturating_sub(net.pending_events());
             let own_dest = if is_host { Dest::All } else { Dest::Host };
             let batch: Vec<(u32, bool)> = self.dirty.iter().take(room).map(|(&k, &v)| (k, v)).collect();
             let used = batch.len();
             for (id, on) in batch {
                 self.dirty.remove(&id);
+                // Our own defeat flag while our last body stands is a copy's kill: the friend
+                // must not end its fight (and pay its reward) over it (flaghold.rs).
+                if crate::flaghold::hold_send(id, on) {
+                    self.known.insert(id, on);
+                    continue;
+                }
                 self.known.insert(id, on);
                 self.version = self.version.wrapping_add(1) & VERSION_MASK;
                 let kind = if self.talk_tagged.remove(&id) { crate::npcintro::EV_TALK_FLAG } else { EV_FLAG };
@@ -890,7 +913,13 @@ impl World {
                         && !self.waiting_for_dump(now)
                         && should_sync(id)
                         && flag_man().is_some_and(|fm| self.intro.friend_talk(id, on, fm));
-                    if !intro_held && !self.waiting_for_dump(now) && !crate::bossgate::hold_friend_flag(origin, id, on) {
+                    if !intro_held
+                        && !self.waiting_for_dump(now)
+                        && !crate::bossgate::hold_friend_flag(origin, id, on)
+                        // A duplication mod's copy fires the boss's own end events: while our
+                        // real last body stands, the flag waits (flaghold.rs).
+                        && !crate::flaghold::hold_from_peer(id, on)
+                    {
                         self.apply_flag(id, on);
                     }
                 }
@@ -1099,11 +1128,16 @@ impl World {
         if on && crate::game::event_flag(id) == Some(false) && idol_flags().is_some_and(|s| s.contains(&id)) {
             log::line(&format!("world: the friend unlocked idol flag {id} for us too"));
             // The game's own "SCULPTOR'S IDOL FOUND" banner, as vanilla lights an idol (dialog.rs).
-            crate::dialog::idol_banner("Your companion found a new Sculptor's Idol. It is unlocked for you too.");
+            crate::dialog::idol_banner("你的同伴发现了新的鬼佛，它也已为你解锁。");
         }
         // Our hook sees this write too; `known` makes it no news.
         self.known.insert(id, on);
         self.dirty.remove(&id);
+        // 第 84 条 diagnostic: our own write of a boss defeat flag is noted, so
+        // `bossrules::pump_flags` can say whether the friend's flag or the game lit it.
+        if crate::bosses::encounter_by_defeat_flag(id).is_some() {
+            crate::hook::note_our_flag(id);
+        }
         let set: extern "C" fn(usize, u32, bool, bool) = unsafe { std::mem::transmute(base() + SET_EVENT_FLAG_RVA) };
         set(fm, id, on, false);
         // Own world (ownworld.rs): a quest unit the friend changed counts as session progress.
@@ -2358,6 +2392,18 @@ pub(crate) fn write_phase(fm: usize, mask: u32) {
     for (id, on) in mask_flags(mask) {
         set(fm, id, on, false);
     }
+}
+
+/// Writes one event flag with SetEventFlag (ownworld.rs restore, livesync.rs boss kill): a
+/// flag whose record the raw byte copy cannot be trusted with (not paged in now), or one the
+/// game's own HandleBossDefeat never ran for here.
+pub(crate) fn write_flag(fm: usize, id: u32, on: bool) {
+    // 第 84 条 diagnostic: a kill we finish here (livesync.rs cap) is a write of ours.
+    if on && crate::bosses::encounter_by_defeat_flag(id).is_some() {
+        crate::hook::note_our_flag(id);
+    }
+    let set: extern "C" fn(usize, u32, bool, bool) = unsafe { std::mem::transmute(base() + SET_EVENT_FLAG_RVA) };
+    set(fm, id, on, false);
 }
 
 #[cfg(test)]

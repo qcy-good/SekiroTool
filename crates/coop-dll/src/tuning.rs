@@ -321,11 +321,12 @@ pub static INGAME_MENU: AtomicBool = AtomicBool::new(true);
 /// Settings file `ingame_menu_key`: virtual-key code (decimal) that collapses / expands the panel (45 = Insert).
 pub static INGAME_MENU_KEY: AtomicU32 = AtomicU32::new(45);
 
-/// Settings file `native_mod_menu`: 1 = replace the game's Network Settings page with the native Co-op Settings
-/// page (experimental; needs the paired optmenu code). Read live; default off.
+/// Settings file `native_mod_menu`: 1 = replace the Network Settings page with the Co-op Settings page
+/// at the TITLE screen. Read live; default off = the title keeps the native Network Settings page
+/// (used to pick online/offline; offline hides the remnant/ghost marks).
 pub static NATIVE_MOD_MENU: AtomicBool = AtomicBool::new(false);
-/// Settings file `native_mod_menu_inworld`: 1 = also replace the page when Options is opened inside a world
-/// (crashed three times in the game's page constructor, v8.40; default off = the original page is shown in a world).
+/// Settings file `native_mod_menu_inworld`: 1 = replace the page when Options is opened INSIDE A WORLD.
+/// Read live; default on = the in-world Options shows the Co-op Settings page. Independent of the title flag.
 pub static NATIVE_MOD_MENU_INWORLD: AtomicBool = AtomicBool::new(true);
 
 pub fn ingame_menu() -> bool {

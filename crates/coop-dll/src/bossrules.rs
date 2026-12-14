@@ -135,6 +135,46 @@ static DEFEAT_BANNER: AtomicI32 = AtomicI32::new(0);
 static DEFEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// Our own `AwardItemLot` call (a friend's reward): not recorded again.
 static REWARD_APPLYING: AtomicBool = AtomicBool::new(false);
+/// Shared boss (第 89 条): when the final life was taken by the friend, our own game must not
+/// also pay the boss lot here. 0 = allowed; else `game::now_ms` of the denial (the award
+/// window is only 15 s, so the flag expires by itself before the next boss).
+/// Per entity: the doubled-enemy fight has two bosses, and the host may take one while the
+/// client takes the other; a global deny would swallow the client's own last hit.
+static REWARD_DENIED: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
+const REWARD_DENY_FOR_MS: u64 = 20_000;
+static REWARD_SUPPRESS_LOGS: AtomicU32 = AtomicU32::new(0);
+
+/// The last life of a shared boss was ours: our local boss lot may be awarded.
+pub fn allow_boss_reward(id: i32) {
+    if let Ok(mut d) = REWARD_DENIED.lock() {
+        d.retain(|(e, _)| *e != id);
+    }
+}
+
+/// The last life of a shared boss was the friend's: suppress our local boss lot for that
+/// entity only.
+pub fn deny_boss_reward(id: i32) {
+    let now = game::now_ms().max(1);
+    if let Ok(mut d) = REWARD_DENIED.lock() {
+        d.retain(|(_, at)| now.saturating_sub(*at) < REWARD_DENY_FOR_MS);
+        d.push((id, now));
+    }
+}
+
+fn boss_reward_allowed(entity: i32) -> bool {
+    let now = game::now_ms();
+    let Ok(mut d) = REWARD_DENIED.lock() else { return true };
+    d.retain(|(_, at)| now.saturating_sub(*at) < REWARD_DENY_FOR_MS);
+    if d.is_empty() {
+        return true;
+    }
+    if entity > 0 {
+        !d.iter().any(|(e, _)| *e == entity)
+    } else {
+        // No entity on the defeat event: be conservative and keep the lot off this machine.
+        false
+    }
+}
 /// Lots the game gave us since the last boss defeat: (lot, flags it set).
 static COLLECTED: Mutex<Lots> = Mutex::new(Vec::new());
 static NOTICES: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
@@ -807,6 +847,17 @@ extern "C" fn award_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
     // can start the reward event before our own HBD (bosses.rs, Gyoubu [ARV]).
     let boss_window = (at != 0 && game::now_ms().saturating_sub(at) < REWARD_WINDOW_MS)
         || crate::keyitems::defeat_flag_window();
+    // 第 89 条: shared boss. The friend took the last life; our copy only spectates the
+    // defeat, so our game must not pay the boss lot here as well (only the last hitter gets it).
+    if boss_window && !applying && !boss_reward_allowed(DEFEAT_ENTITY.load(Ordering::Acquire)) {
+        let n = REWARD_SUPPRESS_LOGS.fetch_add(1, Ordering::Relaxed);
+        if n < 12 {
+            log::line(&format!(
+                "reward: shared boss lot {b} not paid here: the friend took the last life (last hitter only)"
+            ));
+        }
+        return 0;
+    }
     let collect = boss_window && !applying && tuning::boss_reward();
     let mark = hook::flag_ring_count();
     if !applying {
@@ -1479,6 +1530,8 @@ pub struct BossRules {
     /// seen). Owner rule: dying to any enemy with several health orbs spectates the friend.
     mini: Option<(i32, Instant)>,
     mini_scan_at: Option<Instant>,
+    /// The last `learn_copies` scan (a `双倍敌人` copy that never took the gauge).
+    last_copy_scan: Option<Instant>,
     /// v8.31b: the nearest multi-life enemy within `MINI_NEAR_M` at the last scan, engaged or not:
     /// (entity, distance, lives0, hp, max hp, when). A death next to it counts as a miniboss fight.
     mini_near: Option<(i32, f32, i32, i32, i32, Instant)>,
@@ -1541,6 +1594,110 @@ pub fn our_fight_at_death(boss_while_alive: bool, gauge: bool, recent_gauge: boo
 
 /// A death within this long of a boss gauge counts as a death in the fight.
 const GAUGE_RECENT: Duration = Duration::from_secs(10);
+
+/// A `双倍敌人` copy stands this close to the boss it duplicates; only a fallback for
+/// copies whose gauge name cannot be read (live 2026-12-10: 15.3 m, so the name is
+/// what decides — see `note_stand_in`).
+const STAND_IN_M: f32 = 15.0;
+
+/// A `双倍敌人` copy spawns on the body it duplicates: same max HP, this close. Far
+/// tighter than `STAND_IN_M`, so a coincidental same-HP enemy next to a boss is no copy.
+const COPY_NEAR_M: f32 = 5.0;
+
+/// `hp`/`pos` sit on one of `bodies` (max HP, position): the copy test of `learn_copies`.
+fn copy_on_body(hp: i32, pos: [f32; 3], bodies: &[(i32, [f32; 3])]) -> bool {
+    bodies.iter().any(|&(bh, bp)| bh == hp && game::distance(bp, pos) <= COPY_NEAR_M)
+}
+
+/// The gauge jumped from a table boss to an entity the table does not know: a
+/// duplication mod's copy. Learn it as a stand-in (bosses.rs) so it joins the fight
+/// instead of becoming a new boss that can end or restart it — it has no EMEVD and no
+/// defeat flag of its own.
+///
+/// The gauge name id IS the boss's name text, and a copy inherits it (live
+/// 2026-12-10 01:18: `gauge now entity 1400132 name 905090 (was 1000810 / 905090)`),
+/// so the name decides and the distance is only a fallback for an unreadable name.
+fn note_stand_in(from: i32, from_name: i32, to: i32, to_name: i32) -> bool {
+    if from <= 0 || to <= 0 || bosses::encounter_of(to).is_some() {
+        return false;
+    }
+    let Some(enc) = bosses::encounter_of(from) else { return false };
+    let pos = |e: i32| game::chr_by_entity_id(e).and_then(|c| c.position());
+    let d = match (pos(from), pos(to)) {
+        (Some(a), Some(b)) => Some(game::distance(a, b)),
+        _ => None,
+    };
+    let same_name = from_name > 0 && from_name == to_name;
+    let near = d.is_some_and(|d| d <= STAND_IN_M);
+    if !same_name && !near {
+        log::line(&format!(
+            "boss: entity {to} took the gauge from {from} ({}, gauge name {to_name} vs {from_name}): a different fight, not a copy",
+            d.map_or("distance unknown".to_owned(), |d| format!("{d:.1} m away"))
+        ));
+        return false;
+    }
+    if !bosses::learn_stand_in(to, enc) {
+        return false;
+    }
+    log::line(&format!(
+        "boss: entity {to} is a stand-in for {} ({from}), {}, gauge name {to_name} on both: same fight, a stand-in cannot end it",
+        enc.name,
+        d.map_or("distance unknown".to_owned(), |d| format!("{d:.1} m from it"))
+    ));
+    true
+}
+
+/// Any of the fight's last bodies still standing (`hp > 0`)? `None` = all gone or dead.
+/// A duplication mod's copy runs the boss's own end events, so the defeat flag can be
+/// on while the real last body still has HP (live 2026-12-10 01:18:52: flag 9302 with
+/// 1000810 up). Pure, for the tests.
+fn standing_body(bodies: &[(i32, Option<i32>)]) -> Option<(i32, i32)> {
+    bodies.iter().find_map(|&(e, hp)| hp.filter(|&h| h > 0).map(|h| (e, h)))
+}
+
+/// `standing_body` over the live characters.
+fn last_body_still_up(enc: &'static bosses::Encounter) -> Option<(i32, i32)> {
+    let bodies: Vec<(i32, Option<i32>)> =
+        enc.final_entities.iter().map(|&e| (e, game::chr_by_entity_id(e).and_then(|c| c.hp()))).collect();
+    standing_body(&bodies)
+}
+
+/// What the fight still has standing, for the log: the last bodies and the learned
+/// stand-ins. The only way to tell a copy's kill from the real one afterwards.
+fn ringout_now(enc: &'static bosses::Encounter) -> String {
+    let mut parts: Vec<String> = enc
+        .final_entities
+        .iter()
+        .map(|&e| match game::chr_by_entity_id(e) {
+            Some(c) => format!("{e} hp {:?}", c.hp()),
+            None => format!("{e} not in the world"),
+        })
+        .collect();
+    for (copy, other) in bosses::stand_ins() {
+        if bosses::same_encounter(other, enc)
+            && let Some(hp) = game::chr_by_entity_id(copy).and_then(|c| c.hp())
+        {
+            parts.push(format!("stand-in {copy} hp {hp}"));
+        }
+    }
+    // The body's own deathblow flag: 11xxxxxx is the HBD the game fires on a real kill, and a
+    // flag outlives the entity, so it tells a kill from a removal even when the entity is gone.
+    // `hbd_final` is either an entity id (1000800) or already an HBD id (1100800).
+    let hbd = if enc.hbd_final >= 1_000_000 {
+        if enc.hbd_final > 9_999_999 { enc.hbd_final } else { 11_000_000 + enc.hbd_final % 10_000 }
+    } else {
+        0
+    };
+    if hbd > 0 {
+        let state = match game::event_flag(hbd as u32) {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "unreadable",
+        };
+        parts.push(format!("hbd {hbd} {state}"));
+    }
+    parts.join(", ")
+}
 /// The friend's "boss defeated" waits at most this long for the defeat in our world.
 const DEFEAT_WAIT_MAX: Duration = Duration::from_secs(20);
 
@@ -1659,6 +1816,10 @@ impl BossRules {
         }
         self.miniboss_dead_at = None;
         self.gauge = None;
+        // v8.66: the learned `双倍敌人` stand-ins belong to the world we just left.
+        bosses::clear_stand_ins();
+        // v8.68: so do the boss defeat flags a copy's kill made us hold (flaghold.rs).
+        crate::flaghold::clear();
         self.boss_while_alive = false;
         self.mini = None;
         self.mini_near = None;
@@ -1680,6 +1841,52 @@ impl BossRules {
 
     /// Once per frame in the world. Returns true when it started a warp (the
     /// caller must let go of every character pointer, like after a join warp).
+    /// Learn a duplication mod's copies whose gauge never jumped (`note_stand_in` only
+    /// sees a gauge switch). Live 2026-12-10 11:15: the host's gauge stayed on 1000800, so
+    /// 1400131 was never learned, took the ordinary ForceDead path and stood as a post.
+    /// A copy spawns on the body it duplicates with the same max HP; 5 m is well inside
+    /// `STAND_IN_M` and far tighter than a coincidental same-HP enemy.
+    fn learn_copies(&mut self, now: Instant) {
+        const SCAN_EVERY: Duration = Duration::from_secs(1);
+        const BOSS_HP_MIN: i32 = 1000;
+        if self.last_copy_scan.is_some_and(|t| now.saturating_duration_since(t) < SCAN_EVERY) {
+            return;
+        }
+        self.last_copy_scan = Some(now);
+        let Some(b) = game::boss_state() else { return };
+        let Some(enc) = bosses::encounter_of(b.entity) else { return };
+        let mut bodies: Vec<(i32, [f32; 3])> = Vec::new();
+        for &e in enc.entities {
+            let Some(c) = game::chr_by_entity_id(e) else { continue };
+            let (Some(hp), Some(pos)) = (c.max_hp(), c.position()) else { continue };
+            if hp >= BOSS_HP_MIN {
+                bodies.push((hp, pos));
+            }
+        }
+        if bodies.is_empty() {
+            return;
+        }
+        for chr in crate::nsession::enemy_chrs() {
+            let Some(e) = chr.entity_id() else { continue };
+            if e <= 0 || bosses::encounter_of(e).is_some() {
+                continue;
+            }
+            let (Some(hp), Some(pos)) = (chr.max_hp(), chr.position()) else { continue };
+            if hp < BOSS_HP_MIN {
+                continue;
+            }
+            if !copy_on_body(hp, pos, &bodies) {
+                continue;
+            }
+            if bosses::learn_stand_in(e, enc) {
+                log::line(&format!(
+                    "boss: entity {e} sits on a {} body (same max HP {hp}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
+                    enc.name
+                ));
+            }
+        }
+    }
+
     pub fn on_frame(&mut self, f: Frame) -> bool {
         let Frame { mut net, world, peers, player, here, in_world_for, wake } = f;
         // The 2-player friend is the lowest-id peer; the wait follows every engaged peer.
@@ -1702,6 +1909,7 @@ impl BossRules {
             VICTORY_WARP_AT_MS.store(0, Ordering::Release);
         }
         self.pump_flags(now);
+        self.learn_copies(now);
 
         // HandleBossDefeat in our world (SPEC §4.2).
         let mut release: Option<&'static str> = None;
@@ -1770,7 +1978,12 @@ impl BossRules {
                 }
             }
             (Some(old), Some(new)) if old != new => {
-                let v = bosses::classify(Sig::GaugeSwitch { from: old.0, to: new.0 }, &flag_on);
+                let mut v = bosses::classify(Sig::GaugeSwitch { from: old.0, to: new.0 }, &flag_on);
+                // v8.66: a `双倍敌人` copy took the gauge over. Learn it as a stand-in, then
+                // the same switch reads as one fight (bosses.rs).
+                if v == Verdict::Unknown && note_stand_in(old.0, old.1, new.0, new.1) {
+                    v = bosses::classify(Sig::GaugeSwitch { from: old.0, to: new.0 }, &flag_on);
+                }
                 if v == Verdict::FightGoesOn {
                     self.last_switch = Some((now, new.0));
                 }
@@ -2664,14 +2877,14 @@ impl BossRules {
 
     /// Overlay for a peer's `EV_BOSS(1)`: name, distance, and the way in.
     fn announce_friend_boss(&self, name: &str, player: Chr, remote: Option<Snapshot>, here: Option<i32>, alive: bool) {
-        let mut text = format!("{name} started a boss fight");
+        let mut text = format!("{name} 开始了 Boss 战");
         if let Some(r) = remote.filter(|r| here == Some(r.block))
             && let Some(p) = player.position()
         {
             let dist = game::distance(p, r.pos);
-            text += &format!(" ({dist:.0} m away)");
+            text += &format!("（{dist:.0} 米外）");
             if dist > 30.0 && alive {
-                text += " - go through the fog gate to join";
+                text += " - 穿过雾门加入";
             }
         }
         // bossgate.rs: its start flags wait until we are near (or the boss falls).
@@ -2711,7 +2924,7 @@ impl BossRules {
             "spectate: post-boss revive at Idol complete for boss {} (gourd/hp/resurrect + storage restock, ok = {ok})",
             r.boss_entity
         ));
-        notice("Boss defeated - revived at Idol (gourd & storage restocked)".into(), 8);
+        notice("Boss 已击败 - 在鬼佛复活（葫芦和仓库已补充）".into(), 8);
         self.post_boss_revive = None;
     }
 
@@ -2723,7 +2936,14 @@ impl BossRules {
             self.defeat = None;
             let lots = COLLECTED.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
             if connected && tuning::boss_reward() {
-                if lots.is_empty() {
+                if !crate::nsession::dblock::boss_local() {
+                    // 第 89 条: shared boss. Each machine's own game pays its own kill;
+                    // forwarding the host's lots would pay the non-last-hitter too.
+                    log::line(&format!(
+                        "reward: shared boss {boss}: {} lots stay with the last hitter (not forwarded)",
+                        lots.len()
+                    ));
+                } else if lots.is_empty() {
                     log::line(&format!("reward: no lots collected for boss {boss}"));
                 } else if let Some(n) = net.as_deref_mut() {
                     let ok = n.send_bulk(world::BULK_BOSS_REWARD, &encode_reward(boss, &lots));
@@ -2853,7 +3073,7 @@ impl BossRules {
         }
         if EXPEL_REQ.swap(false, Ordering::AcqRel) && self.expel.is_none() {
             self.expel = Some(game::WarpWait::default());
-            notice("Friend rested - sending you back to your idol".into(), 8);
+            notice("好友已休息 - 正将你送回你的鬼佛".into(), 8);
         }
         let Some(wait) = self.expel.as_mut() else { return false };
         if !alive {
@@ -2895,10 +3115,28 @@ impl BossRules {
                     // A table boss's own defeat flag (synced from the friend or ours) is a
                     // defeat even before our HBD (bosses.rs).
                     if on && let Verdict::Defeated(e) = bosses::classify(Sig::FlagOn(id), &|_| false) {
-                        let name = bosses::encounter_of(e).map_or("?", |x| x.name);
-                        log::line(&format!("boss: defeat flag {id} on ({name}, entity {e})"));
-                        self.flag_defeat = Some((e, now));
-                        crate::keyitems::note_defeat_flag();
+                        // v8.66: a duplication mod's copy fires the boss's own end events, so the
+                        // flag can arrive while the real last body still stands. Then it is not
+                        // the end of the fight (live 2026-12-10 01:18:52: 9302 with 1000810 up).
+                        let enc = bosses::encounter_of(e);
+                        let ring = enc.map(ringout_now).unwrap_or_default();
+                        // 第 84 条 diagnostic: our own write (the friend's flag applied here,
+                        // or a kill finished here) vs the game's own script lighting it.
+                        let by = if hook::our_flag_recent(id, 500) {
+                            "written by us (the friend's flag applied here, or our kill)"
+                        } else {
+                            "written by the game itself"
+                        };
+                        if let Some((body, hp)) = enc.and_then(last_body_still_up) {
+                            log::line(&format!(
+                                "boss: defeat flag {id} on ({by}) but entity {body} is still alive at HP {hp} [{ring}]: a copy's kill, the fight goes on"
+                            ));
+                        } else {
+                            let name = enc.map_or("?", |x| x.name);
+                            log::line(&format!("boss: defeat flag {id} on ({name}, entity {e}) [{ring}] ({by})"));
+                            self.flag_defeat = Some((e, now));
+                            crate::keyitems::note_defeat_flag();
+                        }
                     }
                     if let Some(r) = self.recording.as_mut()
                         && r.entries.len() < 4 * REC_LOG_MAX
@@ -3275,6 +3513,18 @@ mod tests {
 
     /// Issue #2: Sword Saint's gauge went away 2 s after moving to Isshin.
     #[test]
+    fn a_defeat_flag_with_the_last_body_alive_is_not_the_end() {
+        // Live 2026-12-10 01:18:52: flag 9302 with 1000810 still up = a copy's kill.
+        assert_eq!(standing_body(&[(1000810, Some(900))]), Some((1000810, 900)));
+        // The real end: the last body is at 0 HP, or gone from the world.
+        assert_eq!(standing_body(&[(1000810, Some(0))]), None);
+        assert_eq!(standing_body(&[(1000810, None)]), None);
+        // Any of the fight's last bodies counts (helpers included).
+        assert_eq!(standing_body(&[(1110920, Some(0)), (1110921, Some(5))]), Some((1110921, 5)));
+        assert_eq!(standing_body(&[]), None);
+    }
+
+    #[test]
     fn a_gauge_gap_right_after_a_switch_is_no_retreat() {
         assert_eq!(gap_after_switch(Verdict::Retreat, Some(Duration::from_secs(2))), Verdict::FightGoesOn);
         assert_eq!(gap_after_switch(Verdict::Retreat, Some(SWITCH_GAP)), Verdict::Retreat);
@@ -3327,5 +3577,20 @@ mod tests {
         assert_eq!(choose_stream_anchor(me, peer, &crumbs), Some([80.0, 0.0, 0.0]));
         // Beyond 45 m with no valid trailing crumb: falls back to peer_pos.
         assert_eq!(choose_stream_anchor(me, peer, &[[10.0, 0.0, 0.0]]), Some(peer));
+    }
+
+    #[test]
+    fn a_copy_is_found_on_the_body_it_duplicates() {
+        use super::{copy_on_body, COPY_NEAR_M};
+        // Lady Butterfly P1 (5182) on its spot, P2 (2591) 40 m away.
+        let bodies = [(5182, [0.0, 0.0, 0.0]), (2591, [40.0, 0.0, 0.0])];
+        // 1400131 stood on 1000800: same max HP, 0 m.
+        assert!(copy_on_body(5182, [0.3, 0.0, 0.4], &bodies));
+        // 1400132 is a copy of the body it sits on, not of the far one.
+        assert!(copy_on_body(2591, [40.5, 0.0, 0.5], &bodies));
+        assert!(!copy_on_body(2591, [0.0, 0.0, 0.0], &bodies));
+        // A same-HP-looking enemy elsewhere is no copy.
+        assert!(!copy_on_body(5182, [COPY_NEAR_M + 1.0, 0.0, 0.0], &bodies));
+        assert!(!copy_on_body(5000, [0.0, 0.0, 0.0], &bodies));
     }
 }

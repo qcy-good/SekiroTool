@@ -24,6 +24,11 @@ pub struct Encounter {
     /// Entities whose HBD is only a phase end (Emma).
     pub hbd_intermediate: &'static [i32],
     pub defeat_flag: u32,
+    /// A flag the game sets when the boss's defeat presentation / warp cutscene
+    /// has been watched. Restoring only `defeat_flag` can replay that cutscene
+    /// on the next area entry (Lady Butterfly 11105999 warps to the temple), so
+    /// the own-world restore writes this together with the defeat flag.
+    pub victory_flag: u32,
     pub phase_flags: &'static [u32],
     /// Scripted loss (tutorial Genichiro): no spectating.
     pub scripted_loss: bool,
@@ -44,6 +49,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1000800,
         hbd_intermediate: &[],
         defeat_flag: 9302,
+        victory_flag: 11105999,
         phase_flags: &[11005802, 11005812, 11005641],
         scripted_loss: false,
         no_arena_return: false,
@@ -56,6 +62,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1100800,
         hbd_intermediate: &[],
         defeat_flag: 9301,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -68,6 +75,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1110801,
         hbd_intermediate: &[],
         defeat_flag: 9303,
+        victory_flag: 0,
         phase_flags: &[11115803, 11115802],
         scripted_loss: false,
         no_arena_return: false,
@@ -80,6 +88,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 0,
         hbd_intermediate: &[],
         defeat_flag: 11120801,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: true,
         no_arena_return: false,
@@ -92,6 +101,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1110850,
         hbd_intermediate: &[],
         defeat_flag: 9308,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -104,6 +114,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1110920,
         hbd_intermediate: &[1110900],
         defeat_flag: 9316,
+        victory_flag: 0,
         phase_flags: &[9315, 11110900],
         scripted_loss: false,
         no_arena_return: false,
@@ -116,6 +127,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1120860,
         hbd_intermediate: &[],
         defeat_flag: 9312,
+        victory_flag: 0,
         phase_flags: &[9311, 6811, 11120830],
         scripted_loss: false,
         no_arena_return: false,
@@ -128,6 +140,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1500800,
         hbd_intermediate: &[],
         defeat_flag: 9306,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -141,6 +154,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1700800,
         hbd_intermediate: &[],
         defeat_flag: 9304,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -153,6 +167,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1700850,
         hbd_intermediate: &[],
         defeat_flag: 9307,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -165,6 +180,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 2000800,
         hbd_intermediate: &[],
         defeat_flag: 9305,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: true,
@@ -177,6 +193,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1000900,
         hbd_intermediate: &[],
         defeat_flag: 9317,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -189,6 +206,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 1100900,
         hbd_intermediate: &[],
         defeat_flag: 9313,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -201,6 +219,7 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 2500850,
         hbd_intermediate: &[],
         defeat_flag: 9309,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: false,
@@ -213,23 +232,78 @@ pub static ENCOUNTERS: &[Encounter] = &[
         hbd_final: 2500800,
         hbd_intermediate: &[],
         defeat_flag: 9310,
+        victory_flag: 0,
         phase_flags: &[],
         scripted_loss: false,
         no_arena_return: true,
     },
 ];
 
-/// The encounter `entity` belongs to (any member, helpers included).
+/// Same table row.
+pub fn same_encounter(a: &Encounter, b: &Encounter) -> bool {
+    std::ptr::eq(a, b)
+}
+
+/// Stand-ins learned at run time: a duplication mod (`双倍敌人`) puts extra entities
+/// next to a table boss, gives them no EMEVD and no defeat flag of their own, and the
+/// game hands them the boss gauge. They are part of the same fight but can never end
+/// it. Learned from the live gauge (`bossrules.rs::note_stand_in`), so no mod's entity
+/// ids are hard-coded here; cleared on every loading screen.
+static STAND_INS: std::sync::Mutex<Vec<(i32, &'static Encounter)>> = std::sync::Mutex::new(Vec::new());
+
+/// How many stand-ins are learned. The table lookups run per enemy per frame
+/// (`enemies.rs`), so the common case (none) must not touch the mutex.
+static STAND_IN_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Enough for one copy of every table boss.
+const STAND_IN_CAP: usize = 64;
+
+/// `entity` is a learned stand-in, not a table entity.
+pub fn is_stand_in(entity: i32) -> bool {
+    entity > 0
+        && STAND_IN_N.load(std::sync::atomic::Ordering::Relaxed) > 0
+        && STAND_INS.lock().is_ok_and(|s| s.iter().any(|(id, _)| *id == entity))
+}
+
+/// Records that `copy` stands in for `enc`'s boss. False = not needed / table full.
+pub fn learn_stand_in(copy: i32, enc: &'static Encounter) -> bool {
+    if copy <= 0 || enc.entities.contains(&copy) {
+        return false;
+    }
+    let Ok(mut s) = STAND_INS.lock() else { return false };
+    if s.iter().any(|(id, _)| *id == copy) || s.len() >= STAND_IN_CAP {
+        return false;
+    }
+    s.push((copy, enc));
+    STAND_IN_N.store(s.len(), std::sync::atomic::Ordering::Relaxed);
+    true
+}
+
+/// A loading screen (or a test) forgets every stand-in: the entities are gone.
+pub fn clear_stand_ins() {
+    STAND_IN_N.store(0, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut s) = STAND_INS.lock() {
+        s.clear();
+    }
+}
+
+/// A copy of the learned stand-ins, for logging (never called per frame).
+pub fn stand_ins() -> Vec<(i32, &'static Encounter)> {
+    STAND_INS.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
+/// The encounter `entity` belongs to (any member, helpers and learned stand-ins included).
 pub fn encounter_of(entity: i32) -> Option<&'static Encounter> {
     if entity <= 0 {
         return None;
     }
-    ENCOUNTERS.iter().find(|e| e.entities.contains(&entity))
-}
-
-/// Same table row.
-pub fn same_encounter(a: &Encounter, b: &Encounter) -> bool {
-    std::ptr::eq(a, b)
+    if let Some(enc) = ENCOUNTERS.iter().find(|e| e.entities.contains(&entity)) {
+        return Some(enc);
+    }
+    if STAND_IN_N.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        return None;
+    }
+    STAND_INS.lock().ok().and_then(|s| s.iter().find(|(id, _)| *id == entity).map(|(_, e)| *e))
 }
 
 /// What the game showed us.
@@ -260,17 +334,28 @@ pub enum Verdict {
     Unknown,
 }
 
+/// The encounter whose defeat flag is `id` (every table row's flag is its own).
+pub fn encounter_by_defeat_flag(id: u32) -> Option<&'static Encounter> {
+    if id == 0 {
+        return None;
+    }
+    ENCOUNTERS.iter().find(|e| e.defeat_flag == id)
+}
+
 /// `flag_on`: the live event flags (tests pass a closure).
 pub fn classify(sig: Sig, flag_on: &dyn Fn(u32) -> bool) -> Verdict {
     match sig {
         Sig::Hbd(e) => match encounter_of(e) {
             Some(enc) if enc.hbd_intermediate.contains(&e) => Verdict::PhaseEnd,
+            // A duplication mod's stand-in has no events of its own: an HBD naming it is
+            // not the fight ending. The table boss's HBD or the defeat flag says that.
+            Some(_) if is_stand_in(e) => Verdict::PhaseEnd,
             // The final entity, a boss not in the table, or another member of a table boss
             // (not expected): the old behaviour, a defeat.
             _ => Verdict::Defeated(e),
         },
         Sig::FlagOn(f) => {
-            if let Some(enc) = ENCOUNTERS.iter().find(|e| e.defeat_flag == f) {
+            if let Some(enc) = encounter_by_defeat_flag(f) {
                 Verdict::Defeated(final_entity(enc))
             } else if ENCOUNTERS.iter().any(|e| e.phase_flags.contains(&f)) {
                 Verdict::PhaseEnd
@@ -300,7 +385,7 @@ pub fn classify(sig: Sig, flag_on: &dyn Fn(u32) -> bool) -> Verdict {
 }
 
 /// The entity a defeat of `enc` is reported with.
-fn final_entity(enc: &Encounter) -> i32 {
+pub fn final_entity(enc: &Encounter) -> i32 {
     if enc.hbd_final > 0 { enc.hbd_final } else { enc.entities[0] }
 }
 
@@ -401,6 +486,19 @@ mod tests {
     }
 
     #[test]
+    fn defeat_flags_point_at_their_own_encounter() {
+        assert_eq!(encounter_by_defeat_flag(9302).map(|e| e.name), Some("Lady Butterfly"));
+        assert_eq!(encounter_by_defeat_flag(9302).map(|e| e.victory_flag), Some(11105999));
+        assert_eq!(encounter_by_defeat_flag(9303).map(|e| e.name), Some("Genichiro (castle)"));
+        assert!(encounter_by_defeat_flag(0).is_none());
+        assert!(encounter_by_defeat_flag(9_999).is_none());
+        // No two rows share a flag, or flaghold could wait on the wrong fight.
+        for e in ENCOUNTERS.iter().filter(|e| e.defeat_flag != 0) {
+            assert!(same_encounter(encounter_by_defeat_flag(e.defeat_flag).unwrap(), e), "{}", e.name);
+        }
+    }
+
+    #[test]
     fn no_arena_return_marks_only_monkeys_and_divine_dragon() {
         assert_eq!(encounter_of(2000800).map(|e| e.no_arena_return), Some(true));
         assert_eq!(encounter_of(2000801).map(|e| e.no_arena_return), Some(true));
@@ -408,5 +506,33 @@ mod tests {
         for e_id in [1100800, 1110801, 1120860, 1100900, 1000810, 1700800, 2500850] {
             assert_eq!(encounter_of(e_id).map(|e| e.no_arena_return), Some(false), "boss {e_id}");
         }
+    }
+
+    /// A `双倍敌人` copy: the game hands it the gauge, it has no events and no flag of
+    /// its own. Learned from the live switch, it joins the fight but can never end it.
+    #[test]
+    fn a_learned_stand_in_is_the_same_fight_and_cannot_end_it() {
+        // An id no other test uses (the table is global across the test threads).
+        let copy = 9_999_991;
+        assert!(encounter_of(copy).is_none() && !is_stand_in(copy));
+        let butterfly = encounter_of(1000800).unwrap();
+        assert!(learn_stand_in(copy, butterfly));
+        assert!(is_stand_in(copy));
+        assert!(same_encounter(encounter_of(copy).unwrap(), butterfly));
+        // The gauge jumping to the copy is the same fight, not a new boss.
+        assert_eq!(classify(Sig::GaugeSwitch { from: 1000800, to: copy }, &none), Verdict::FightGoesOn);
+        // The copy dying is a phase of the table fight, never the kill.
+        assert_eq!(classify(Sig::GaugeOff { entity: copy, chr_dead_or_gone: true }, &none), Verdict::PhaseEnd);
+        assert_eq!(classify(Sig::Hbd(copy), &none), Verdict::PhaseEnd);
+        // Only the defeat flag / the table entity ends it, reported with the table entity.
+        assert_eq!(
+            classify(Sig::GaugeOff { entity: copy, chr_dead_or_gone: true }, &|f| f == 9302),
+            Verdict::Defeated(1000800)
+        );
+        // Learning twice is a no-op, and a table entity is never a stand-in.
+        assert!(!learn_stand_in(copy, butterfly));
+        assert!(!learn_stand_in(1000810, butterfly));
+        clear_stand_ins();
+        assert!(encounter_of(copy).is_none() && !is_stand_in(copy));
     }
 }

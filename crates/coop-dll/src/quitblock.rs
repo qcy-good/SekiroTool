@@ -70,7 +70,7 @@ const ARM_FOR_MS: u64 = 60_000;
 const MENU_MAN_RVA: usize = 0x3D67408;
 /// MenuMan menu state 135 (`0x1408BF330`): the return-to-title request.
 const STATE_135: usize = 0x20 + 4 * 135;
-pub const NOTICE: &str = "Use Severed Thread to leave co-op before quitting.";
+pub const NOTICE: &str = "退出前请使用断绝之线离开联机。";
 
 /// `_Do_call` of the default "disabled" predicate of a CommandSelectDialog::Command:
 /// `xor al, al; ret` and int3 padding (the next function starts 16 bytes on).

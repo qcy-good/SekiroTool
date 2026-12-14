@@ -11,7 +11,7 @@
 //! the original store and jump back.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::log;
 
@@ -527,6 +527,33 @@ pub fn flag_ring_entry(n: u32) -> FlagEntry {
         }
         FlagEntry::Ready(id, on, bank)
     }
+}
+
+/// The last boss defeat flag WE wrote (`world.rs::apply_flag` / `write_flag`), and when.
+/// 第 84 条: the flag ring sees our own `SetEventFlag` calls like the game's writes; this
+/// tells them apart, so the next live log says who lit 9302 while a body still stood.
+static OUR_FLAG_ID: AtomicU32 = AtomicU32::new(0);
+static OUR_FLAG_AT: AtomicU64 = AtomicU64::new(0);
+
+/// `world.rs`: our own write of a boss defeat flag (a peer's flag applied here, or a kill
+/// finished here). Only defeat flags (`bosses.rs`) are noted: they are rare.
+pub fn note_our_flag(id: u32) {
+    OUR_FLAG_ID.store(id, Ordering::Release);
+    OUR_FLAG_AT.store(crate::game::now_ms(), Ordering::Release);
+}
+
+/// Was `id` written by us within `within_ms`? Clears the note when it matches, so one of
+/// our writes marks one ring entry, not every later read.
+pub fn our_flag_recent(id: u32, within_ms: u64) -> bool {
+    if OUR_FLAG_ID.load(Ordering::Acquire) != id {
+        return false;
+    }
+    let at = OUR_FLAG_AT.load(Ordering::Acquire);
+    if crate::game::now_ms().saturating_sub(at) > within_ms {
+        return false;
+    }
+    OUR_FLAG_ID.store(0, Ordering::Release);
+    true
 }
 
 // --- Behavior (hkb) event hook (replay-style animation sync) ---------------

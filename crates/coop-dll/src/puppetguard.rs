@@ -56,10 +56,14 @@ const CHR_NET_ID: usize = 0x78;
 static TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SKIPPED: AtomicU32 = AtomicU32::new(0);
 static DBLOCK_SKIPPED: AtomicU32 = AtomicU32::new(0);
+/// 第 87 条: type-5 HP writes skipped for our own boss bodies (`boss_local`).
+static BOSS_SKIPPED: AtomicU32 = AtomicU32::new(0);
 /// Puppets logged (ChrIns address); cleared never: a few entries per session.
 static LOGGED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 /// Deathblow-locked chrs logged (ChrIns address); bounded to avoid unbounded growth.
 static DBLOCK_LOGGED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+/// Boss bodies logged (entity id); bounded.
+static BOSS_LOGGED: Mutex<Option<HashSet<i32>>> = Mutex::new(None);
 
 /// Skip this setter call? Only the type-5 apply, only for a puppet here.
 pub fn skip_type5_hp(enabled: bool, caller_rva: usize, puppet: impl FnOnce() -> bool) -> bool {
@@ -71,6 +75,15 @@ pub fn skip_type5_hp(enabled: bool, caller_rva: usize, puppet: impl FnOnce() -> 
 /// Type-5 HP=1 from overwriting a joiner's finishing blow).
 pub fn skip_type5_for_deathblow(caller_rva: usize, our_lock: bool) -> bool {
     caller_rva == TYPE5_SET_HP_RET && our_lock
+}
+
+/// 第 87/89 条: a boss body keeps its own HP. In local mode (`boss_local = 1`) each machine
+/// fights its own copy; in shared mode (`boss_local = 0`) the co-op boss channel owns the
+/// body's HP. Either way the native type-5 table must not write it: live 2026-12-10 14:40,
+/// 1000810 went 0 -> 1 -> 0 while dead here, and shared mode would otherwise overwrite the
+/// mod's HP with the peer's stale value.
+pub fn skip_type5_boss_body(caller_rva: usize, boss_body: impl FnOnce() -> bool) -> bool {
+    caller_rva == TYPE5_SET_HP_RET && boss_body()
 }
 
 extern "C" fn set_hp_detour(data: usize, hp: i32, caller: usize) -> u64 {
@@ -104,6 +117,20 @@ extern "C" fn set_hp_detour(data: usize, hp: i32, caller: usize) -> u64 {
         }
         return 0;
     }
+    if skip_type5_boss_body(caller_rva, || boss_body_of(data).is_some()) {
+        let entity = boss_body_of(data).unwrap_or(-1);
+        let n = BOSS_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Ok(mut g) = BOSS_LOGGED.try_lock() {
+            let set = g.get_or_insert_with(HashSet::new);
+            if set.len() < 64 && set.insert(entity) {
+                let kept = game::read::<i32>(data + DATA_HP).unwrap_or(-1);
+                log::line(&format!(
+                    "type5: boss body {entity} keeps its own HP {kept} (owner's {hp} not applied; boss HP is mod-synced; {n} type-5 boss writes skipped)"
+                ));
+            }
+        }
+        return 0;
+    }
     let f: extern "C" fn(usize, i32) -> u64 = unsafe { std::mem::transmute(TRAMP.load(Ordering::Acquire)) };
     f(data, hp)
 }
@@ -112,6 +139,13 @@ extern "C" fn set_hp_detour(data: usize, hp: i32, caller: usize) -> u64 {
 fn puppet_of(data: usize) -> Option<usize> {
     let chr = game::read_ptr(data + DATA_OWNER)?;
     crate::statelog::owner_team_state(chr).filter(|&(_, on)| on).map(|_| chr)
+}
+
+/// 第 87/89 条: the entity behind `data` when it is a boss body (either boss mode).
+fn boss_body_of(data: usize) -> Option<i32> {
+    let chr = game::read_ptr(data + DATA_OWNER)?;
+    let entity = game::Chr(chr).entity_id()?;
+    crate::livesync::is_local_boss_body(entity).then_some(entity)
 }
 
 /// Once per puppet: what the owner sent and what we kept.
@@ -203,5 +237,12 @@ mod tests {
         assert!(skip_type5_for_deathblow(TYPE5_SET_HP_RET, true));
         assert!(!skip_type5_for_deathblow(TYPE5_SET_HP_RET, false));
         assert!(!skip_type5_for_deathblow(0x9EE802, true));
+    }
+
+    #[test]
+    fn type5_boss_body_skips_only_the_apply() {
+        assert!(skip_type5_boss_body(TYPE5_SET_HP_RET, || true));
+        assert!(!skip_type5_boss_body(TYPE5_SET_HP_RET, || false), "not a boss body");
+        assert!(!skip_type5_boss_body(0x9EE802, || true), "not the type-5 apply");
     }
 }

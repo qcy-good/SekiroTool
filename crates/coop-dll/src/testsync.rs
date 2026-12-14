@@ -1,8 +1,8 @@
 //! Test builds only (cargo feature `testsync`, never in a public release):
 //! makes testing with a friend less manual.
 //!
-//! - Log: the client streams its `log.txt` (this game session) to the host over
-//!   the reliable bulk channel every few seconds; the host writes it to
+//! - Log: the client streams its `log.txt` (this game session, starting at its header) to the
+//!   host over the reliable bulk channel every few seconds; the host writes it to
 //!   `friend-log.txt` next to its own log. Nothing is lost when the game
 //!   crashes, and nobody has to send files.
 //! - Update: the host offers a hash of its own DLL on every connection. A
@@ -35,8 +35,22 @@ const MAX_DLL: usize = 8 << 20;
 const MAX_PARTS: u32 = 64;
 
 fn base_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("sekiro-coop")
+    crate::settings::data_dir()
+}
+
+/// Where a stream starts in a log file: the last `session start` line of this game session, so
+/// the header (version / build, `settings: loaded`, `tuning:`) goes along and the host can tell
+/// at once which build the friend runs. Older sessions in the same file are not sent. A log
+/// without a header falls back to the last `task system ready` line, then to the beginning.
+fn stream_start(bytes: &[u8]) -> usize {
+    let session = b"==== sekiro-coop session start ====";
+    let ready = b"coop: task system ready";
+    let pos = bytes
+        .windows(session.len())
+        .rposition(|w| w == session)
+        .or_else(|| bytes.windows(ready.len()).rposition(|w| w == ready))
+        .unwrap_or(0);
+    bytes[..pos].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
 }
 
 /// FNV-1a 64: a build fingerprint, not a security check (both sides trust
@@ -239,12 +253,7 @@ impl TestSync {
         let Ok(bytes) = fs::read(&path) else { return };
         let off = match self.log_off {
             Some(o) => o as usize,
-            None => {
-                // This game session only: from the last "task system ready" line.
-                let needle = b"coop: task system ready";
-                let pos = bytes.windows(needle.len()).rposition(|w| w == needle).unwrap_or(0);
-                bytes[..pos].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1)
-            }
+            None => stream_start(&bytes),
         };
         let off = off.min(bytes.len());
         if off == bytes.len() {
@@ -304,4 +313,26 @@ pub fn start_http_server() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_start;
+
+    #[test]
+    fn a_stream_starts_at_the_last_session_header_so_the_build_goes_along() {
+        let log = b"[1] ==== sekiro-coop session start ====\n[1] version: sekiro_coop v1\n[1] coop: task system ready\n\
+[2] ==== sekiro-coop session start ====\n[2] version: sekiro_coop build 6c6b9df709 (built 19:39:40)\n\
+[2] settings: loaded C:\\mods\\sekiro_coop_settings.ini\n[2] coop: task system ready\n[3] boss: fight\n";
+        let at = stream_start(log);
+        assert!(log[at..].starts_with(b"[2] ==== sekiro-coop session start ===="), "got {:?}", String::from_utf8_lossy(&log[at..at + 24.min(log.len() - at)]));
+        assert!(log[at..].windows(13).any(|w| w == b"built 19:39:4"), "the build line must be in the stream");
+    }
+
+    #[test]
+    fn a_log_without_a_header_falls_back_to_the_attach_line() {
+        let headless = b"[9] old line\n[9] coop: task system ready\n[9] later\n";
+        assert_eq!(&headless[stream_start(headless)..], b"[9] coop: task system ready\n[9] later\n");
+        assert_eq!(stream_start(b"no markers here\n"), 0);
+    }
 }
