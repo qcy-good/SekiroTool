@@ -2,6 +2,24 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.19-beta — 2026-12-14（第 110 条）
+
+**Boss 死亡路径的根因：`hp > 0` 把「朋友打死的那具」当成还在打，于是客机扣住自己的 9302 不发、主机永远收不到战斗结束的信号。改成「HP > 1 或还有命」才叫活着。** 门、过场、3 年前一律未动。
+
+- **1.3.18 双机实测（决定性）**：两端 `build d1620fc843`，主机 = 客机 + 10.289 秒（`SESSION_START` 1797259653.162 / 1797259642.873）。
+  - 主机 `events.txt` session2 **30 次写 HP 0 全部失败**：`1000810` 16 次、`1400132` 14 次，每条都是 `before=1 after=1 lives=0 ok=true`。`ok=true` 只代表 `posture::set_hp` 被调用，读回仍 1——**游戏的 HP setter 把活着的 Boss 身体钳在 1，HP 只有游戏自己跑 HBD 才会到 0**。1.3.18 的「立即写死」与「15 次重试」因此完全无效。
+  - 客机 `events (1).txt` 1797259846：`BOSS_DEFEAT_FLAG flag=9302 by=written by the game itself body=1000810 hp=1 verdict=copy_kill`——**客机自己的游戏已判定这场打完**，随后 1797259875 进胜利过场、1797259878 结束。
+  - 客机 `log (5).txt` 只有一条 flaghold，但它就是全部答案：`flaghold: our 9302 on (Lady Butterfly defeated) not sent: entity 1000810 is still here at HP 1: a copy's kill (#1)`。
+  - 主机整天 session2 **0 条 `flaghold`、0 条 `BOSS_DEFEAT_FLAG`、0 条 `friend set flag 9302`**——旗标根本没发出去。
+  - 结局：主机两具尸体被 1.3.18 的兜底清理在 1797259812 / 1797259869 沉到地下 1000 m，战斗永不结算，直到 `1797259941 boss: gauge now entity -1`（回标题）才清空血条。这就是「都卡住了最后」。
+- **根因**：`flaghold::alive_body` 与 `bossrules::standing_body` 都用 `hp > 0` 判「这具还在打」。朋友拿走最后一命后身体停在 HP 1，于是**永远算还在打**：`hold_send` 不让自己的旗标出门，`hold_from_peer` 也不让朋友的旗标进门。
+- **改法一（根因）**：新增 `bosses::body_up(hp, lives)`——`HP <= 0` 倒、`HP > 1` 活着、`HP == 1` 看 `lives`（还有命才算活着；`lives` 读不到按 1 保守处理）。
+- **改法二**：`flaghold::alive_body` / `standing_body` 改成带 `lives` 的三元组，learned stand-ins 一并计入；`bossrules::standing_body` / `last_body_still_up` 同步，且**判定门也把 stand-ins 算进去**（此前只看 `final_entities`，主机那具 `1400132` 本来在门外）。
+- **改法三**：`ringout_now` 的 ring 串加 `lives`——以后 `1000810 hp 1 lives 0` 与 `hp 1 lives 1` 一眼可分。
+- **改法四（删噪音）**：1.3.18 的 15 次 HP-0 重试与 `BOSS_STUCK` 全部删除（已实测证伪），只留一次写入 + 一条 `BOSS_HP_WRITE` 作证据；`PendingDeath` 缩成 `{ at }`，职责变成「这具已完结」的标记。兜底清理在没有旗标时等 `BOSS_PENDING_GRACE = 4 s`（给旗标一个到达窗口），有旗标仍是 3 s。
+- 预期：客机的 9302 立即发往主机 → `hold_from_peer` 不再拦 → `apply_friend_flag` → **游戏自己结束战斗、播胜利过场、给奖励、移除尸体**；主机 `pump_flags` 的判定也从 `copy_kill` 变成 `verdict=defeated`。
+- 验证：`cargo check` 干净（仅既有的 rc.exe 警告）；`cargo test -p sekiro_coop --lib` **573 通过 / 6 既有红**（doctor×2 / optmenu / optmenu_model / resync / settings，无新增；新增的两条测试正是 `HP 1 + lives 0`）；`check-version.ps1` `version check OK`；release 编译 16.55 s；DLL 字符串核对 `1.3.19-beta` ×3、`1.3.18-beta` ×0、内嵌 `build b8f4d7d54a` 与 tag `v1.3.19-beta`(b8f4d7d) 对得上（先提交再编译）。不备份 DLL，游戏未运行，直接覆盖部署，部署后哈希与构建产物一致。
+- **未双机实测**。**下次看**：①客机应**不再**出现 `flaghold: our 9302 … not sent`；②主机应出现 `boss: defeat flag 9302 on (… written by us …)` + `BOSS_DEFEAT_FLAG … verdict=defeated`，并播胜利过场；③`boss-share: cleanup candidate` 应显著减少或不再出现（游戏自己收尸）；④若主机仍无 9302，就看客机那条 flaghold 是否换了身体 id（说明还有第三处 `hp > 0` 口径）。
 ## v1.3.18-beta — 2026-12-14（第 109 条）
 
 **Boss 死亡路径：客机拿走最后一命的瞬间，主机立即把自己的副本写死。顺带解开 `flaghold` 死锁、修掉 boss-share 日志预算整局不重置。** 门、过场、3 年前一律未动。
