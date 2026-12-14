@@ -116,6 +116,12 @@ const OBJACT_FLAG_AFTER: Duration = Duration::from_secs(6);
 const OBJACT_FLAG_BEFORE: Duration = Duration::from_millis(1500);
 /// Guards 2/3 are off this long after any rest (rest-reset flags go off legitimately).
 const REST_QUIET: Duration = Duration::from_secs(15);
+/// Our own ObjAct toggle closed a door the friend had opened (guard 2 keeps the flag on,
+/// but the model stays closed): the replay has to wait for the toggle's animation, then
+/// retry a few times until the model is open again.
+const REOPEN_FIRST: Duration = Duration::from_millis(400);
+const REOPEN_EVERY: Duration = Duration::from_millis(600);
+const REOPEN_MAX: u8 = 6;
 /// Door lines per load or rest. A lifetime cap of 60 was used up after 3 h in issue #2's
 /// logs and hid every door event of the last 4 h.
 const MAX_LOG: u32 = 20;
@@ -137,7 +143,8 @@ impl Class {
     }
 
     /// Guarded persistent doors only; `Class::OneLoop` (repeatable levers/lifts) can
-    /// legitimately toggle both ways and must not be pinned open by `door_flags`.
+    /// legitimately toggle both ways and must not be pinned open by `door_flags`, except
+    /// the known `ONELOOP_DOORS` (real doors in the Hirata blocks, see `one_loop_door`).
     fn has_door_guard(self) -> bool {
         matches!(self, Class::Door | Class::OneDirDoor)
     }
@@ -308,7 +315,7 @@ fn scan(mem: &impl Mem, base: usize) -> (Vec<Door>, Report) {
                 r.bad += 1;
                 continue;
             }
-            if class.is_some_and(Class::has_door_guard) {
+            if class.is_some_and(Class::has_door_guard) || one_loop_door(flag) {
                 r.door_flags.push(flag);
             } else {
                 r.non_door_flags.push(flag);
@@ -365,9 +372,23 @@ fn ignore_off_decision(on: bool, here_on: Option<bool>, known_door: bool, rest_q
     !on && here_on == Some(true) && known_door && !rest_quiet
 }
 
-/// Door flags are map flags: group 1 (Hirata) and group 2.
+/// `OneLoop` mechanisms that are really doors in the Hirata Estate blocks. The class
+/// name is misleading: the live scans show these nine as `OneLoop`, but JATKA/§30 opened
+/// them as doors after a rest, and both players had to re-open them after the boss
+/// (2026-12-12). Keep the list narrow: every other `OneLoop` is still a lever / lift.
+const ONELOOP_DOORS: &[u32] = &[
+    61000400, 61000401, 61000402, 61000670, 61000701, 61100610, 61100690, 61100691, 61110602, 61110603, 61110604,
+    61110605, 61110703, 61110705,
+];
+
+fn one_loop_door(id: u32) -> bool {
+    ONELOOP_DOORS.contains(&id)
+}
+
+/// Door flags are map flags: group 1 (Hirata), group 2, and group 6 (the Ashina /
+/// Hirata ObjAct blocks, e.g. 61110602) [live 2026-12-12].
 fn map_flag(id: u32) -> bool {
-    matches!(id / 10_000_000 % 10, 1 | 2)
+    matches!(id / 10_000_000 % 10, 1 | 2 | 6)
 }
 
 /// An animation is an ObjAct player animation (full id or id within its category, as
@@ -390,6 +411,9 @@ struct State {
     candidates: HashSet<u32>,
     /// Friend door flags waiting for the replay (flag, applied at).
     pending: Vec<(u32, Instant)>,
+    /// Doors our own ObjAct toggle closed although the friend had opened them: queued to
+    /// be replayed open again `(flag, next try at, tries so far)`.
+    reopen: Vec<(u32, Instant, u8)>,
     /// ObjActs currently running on our previous poll `(block slot, index)`.
     running_prev: HashSet<(i32, i32)>,
     /// Locally triggered `(block slot, index)` queued to be sent via `EV_OBJACT`.
@@ -595,6 +619,10 @@ pub fn keep_open(id: u32) -> bool {
         s.kept_on += 1;
         let n = s.kept_on;
         note_log(s, || format!("doors: our ObjAct toggled door flag {id} off, but the friend had opened it: kept on ({n} so far)"));
+        // The flag alone is not enough: the toggle's animation already closed the model.
+        if s.reopen.len() < 32 && !s.reopen.iter().any(|(f, _, _)| *f == id) {
+            s.reopen.push((id, now + REOPEN_FIRST, 0));
+        }
         true
     })
 }
@@ -627,6 +655,7 @@ pub fn reset() {
     with(|s| {
         s.friend_on.clear();
         s.pending.clear();
+        s.reopen.clear();
         s.recent_on.clear();
         s.friend_objact_at = None;
         s.running_prev.clear();
@@ -672,6 +701,7 @@ pub fn tick(peer_anims: &[(u8, i32)], in_world_for: Duration) {
             s.running_prev.clear();
             s.outgoing_acts.clear();
             s.pending_acts.clear();
+            s.reopen.clear();
             s.self_replayed.clear();
             s.last_act_scan = None;
         }
@@ -796,6 +826,43 @@ pub fn tick(peer_anims: &[(u8, i32)], in_world_for: Duration) {
                 }
             }
             s.pending.retain(|&(_, t)| now.duration_since(t) < PENDING_FOR);
+        });
+    }
+    // 1b. Doors our own ObjAct toggle closed although the friend had opened them: open the
+    // model again once the toggle's animation has finished (guard 2 only kept the flag).
+    let due_reopen: Vec<(u32, u8)> = with(|s| {
+        let mut due = Vec::new();
+        s.reopen.retain(|&(f, at, tries)| {
+            if now < at {
+                return true;
+            }
+            due.push((f, tries));
+            false
+        });
+        due
+    });
+    if !due_reopen.is_empty() {
+        let all = doors();
+        with(|s| {
+            for (f, tries) in due_reopen {
+                if s.non_door_flags.contains(&f) {
+                    continue;
+                }
+                let mine: Vec<&Door> = all.iter().filter(|d| d.flag == f).collect();
+                if mine.is_empty() {
+                    continue; // not a walked door, or its block is not loaded here
+                }
+                let mut opened = false;
+                for d in &mine {
+                    opened |= open_if_closed(s, d, "our own ObjAct toggle closed a door the friend had opened");
+                }
+                // Retry only while a door still looks closed (the toggle's animation may
+                // still be running); an open or missing object never needs another try.
+                let still_closed = !opened && mine.iter().any(|d| matches!(looks_open(d), Some(false)));
+                if still_closed && tries + 1 < REOPEN_MAX && s.reopen.len() < 32 {
+                    s.reopen.push((f, now + REOPEN_EVERY, tries + 1));
+                }
+            }
         });
     }
     // 4. After a rest or a loading screen: every loaded door whose flag is on must be open.
@@ -1004,8 +1071,10 @@ mod tests {
 
     #[test]
     fn flag_and_anim_filters() {
-        assert!(map_flag(21005024) && map_flag(11000670));
-        assert!(!map_flag(9900) && !map_flag(71000000) && !map_flag(31000000) && !map_flag(61110602));
+        assert!(map_flag(21005024) && map_flag(11000670) && map_flag(61110602));
+        assert!(!map_flag(9900) && !map_flag(71000000) && !map_flag(31000000));
+        assert!(one_loop_door(61110602) && one_loop_door(61100610) && one_loop_door(61000401));
+        assert!(!one_loop_door(11000670) && !one_loop_door(61110700));
         let set: HashSet<u32> = [700250].into_iter().collect();
         assert!(is_objact_anim(700250, &set));
         assert!(is_objact_anim(100_700_250, &set));
