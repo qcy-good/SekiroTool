@@ -2,7 +2,24 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
-## v1.3.22-beta — 2026-12-14（第 113 条）
+## v1.3.23-beta — 2026-12-14（第 114 条）
+
+**修 1.3.22 的漏点：客机处决第二阶段的最后一命时，最终 HP 报告根本没发出去，主机仍停在 HP 1，4 秒后被旧清理兜底移走。** 我改成用 `posture` 的处决次数增量判断“我方刚刚处决最后一命”，把主机剩余 HP 放进同一份 `DamageReport`；主机 `host_apply` 清 lives 后，由游戏自己的 HP setter 当帧打到 0，正常死亡。**未双机验证。**
+
+- **1.3.22 实测（客户端 `log (8).txt` / `events (4).txt`，`build 00473e4e4b`）**：
+  - `1797263646` 客户端 `boss: gauge now entity 1400132 (was 1000810)`；
+  - `1797263648` `posture: own deathblow 1000810: lives 1 -> 0 (total 1)`，**没有** `BOSS_FINAL_HP` / `final deathblow ... carries`；本地 `1000810` 的 HP 仍是 1（`throwprobe ... hp 1/5182 lives 0`），到 `1797263654` 才又命中一次变成 HP 0；
+  - 主机 `1797263680` `boss-share: friend 1 took the last life of 1000810 (lives 1 -> 0)` 后面没有 `friend 1 hit ... hp 1 -> 0`，`1797263684` 旧的 `cleanup candidate` / `moved 1000 m below` 把它移走，`1797263686` 才收到迟到的 HP 0。
+  - **原因**：1.3.22 的 `final_deathblow_hp_damage` 分支要求外层 `lives_before > 0`；游戏已经先把 `lives` 写成 0，外层读到的是 0，整个分支被跳过（不是方向被证伪）。
+- **改法**：在 `posture.client_step` 前后读 `report_hp(id, 0).deathblows`，新增纯函数 `own_final_deathblow(deaths_before, deaths_after, lives_after)`：处决总数增加且 `lives_after <= 0` 才成立；成立时从主机当前 HP 或 `host_hp_seen` 取剩余 HP，加入同一份报告。日志保留 `EVENT BOSS_FINAL_HP entity=... host_hp_left=... local_hp=... added=... host_dead=...`。**不移动、不冻结、不删除身体；HP 0 自然死亡不碰。**
+- **保留不动**：1.3.22 的手动清理门回退、1.3.20 的 No23 latch、门同步/诊断、过场 peer 隐藏、`events.txt`、`flaghold`/`body_up`；**双倍敌人与快速归佛和双倍敌人修补保持 `enabled = true`**。
+- 验证：`cargo test -p sekiro_coop --lib` **577 passed / 6 failed**（doctor×2 / optmenu / optmenu_model / resync / settings 既有红）；新增 `own_final_deathblow_uses_the_posture_total_not_stale_lives_before` 用例覆盖 `lives_before` 已为 0 的实测状态；release 编译通过。
+- 交付：`5,045,248` / SHA256 `6F1F318A1981F94DAAC4860114D2B7560D5D7FA16B901534445BD8294338CC0D`，内嵌 `build 7cfbac8a1a`（对应代码提交 `7cfbac8`），已部署且哈希一致。
+- **若这版还卡**：按用户明确要求直接退回第一版 `v1.3.6-beta` 并全部重来，不在 1.3.22/1.3.23 线上继续叠补丁。
+
+## v1.3.22-beta — 2026-12-14（第 113 条）— **实测未解决**
+
+> **2026-12-14 23:54 双机实测：本版没有解决二阶段卡 Boss。** `BOSS_FINAL_HP` 分支要求 `lives_before > 0`，而游戏在检测到我们处决时已把 lives 写成 0，分支从未执行；主机仍停在 HP 1，4 秒后被旧清理移走。由 1.3.23 改为用 `posture` 死亡次数增量检测。
 
 **让 Boss 正常被处决、正常死亡消失，不再靠“移走/隐藏尸体”收尾。** 客机处决最后一命时，把主机副本剩余的 HP 放进**同一份处决伤害报告**；主机 `host_apply` 清 lives 后，由游戏自己的 HP setter 当帧把 HP 降到 0，游戏自己播死亡动画并移除。撤回 1.3.20 的“HP 0 替身也清”和 1.3.21 的“旗标一亮立即移走”；**HP 0 是自然死亡，永不碰**。门、过场、events、flaghold/body_up、No23 latch 全部保留；**双倍敌人保持启用**。
 
