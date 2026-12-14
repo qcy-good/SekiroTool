@@ -2,6 +2,19 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.17-beta — 2026-12-14（第 108 条）
+
+**日志改造：新增 `events.txt` 毫秒时间线 + 接上 15 个 `EVENT` 调用点。门与 Boss 行为一字未改。** 用户支持"根上改造"——此前每轮只能看到下一个症状，因为诊断太薄。
+
+- **取证**：`log::event()` 早就存在（`log.rs` 注释写着 `Planned kinds: BOSS_START, BOSS_END, DEATH, WIPE, REST, LOAD, RELEASE. Already used: SESSION_START`），但全仓库**一个外部调用点都没有**，只有 `session_header()` 里的 `SESSION_START`——结构化时间线是个空壳。主日志是 `[<秒>] <文本>`、8 MiB 轮转、诊断行与噪音混在一起。
+- **为什么不能直接给主日志加毫秒**：`coop-audit\src\lib.rs` 的 `parse()` 要求方括号内**全是数字**（`n.bytes().all(|b| b.is_ascii_digit())`），带小数点会落到 `_ => (last, raw)` 分支，所有 `starts_with("CRASH?")` 判断全废；`classify_previous` 也读主日志尾部。**所以主日志格式一字未动**，改用旁路文件。
+- **改法一**：`log.rs` 新增 `events.txt`（与 `log.txt` 同目录），只收 `EVENT` 行，格式 `[<秒>.<毫秒>] EVENT <kind> <detail>`，独立 32 MiB 轮转（`events.old.txt`）。`event()` 同时写两个文件；`line_nowait` 的退出 / 崩溃行也镜像到 `events.txt`（用独立 handle），所以会话最后写的那行不会随进程消失。
+- **改法二**：15 个调用点接上 `log::event()`——`CUTSCENE_START` / `CUTSCENE_END`（`cutscene.rs`）、`NATIVE_CREATED` / `NATIVE_REMOVED`（`native.rs`）、`DOOR_OPENED` / `DOOR_TOGGLED` / `DOOR_REOPEN`（`doors.rs`）、`BOSS_STANDIN` / `BOSS_DEFEAT_FLAG`（`bossrules.rs`，后者分 `verdict=copy_kill` 与 `verdict=defeated`）、`BOSS_LAST_LIFE`（`enemies.rs` 4 处，带 `who=ours|friendN|host` 与 `reward=here|there`）、`BOSS_BODY_SPARED`（`persist.rs`）。`event()` 永不限流，`note_log` 的 `MAX_LOG 20` 不影响它。
+- **改法三（顺带修掉的既有 bug）**：`build.rs` 没发 `rerun-if-changed`，Cargo 因此只在**包内文件**变化时重跑它——而 `git commit` 不动 `src/` 下任何文件，于是"先提交再编译"这条约定**失效**：v1.3.17-beta 第一次编译出的 DLL 内嵌的是 `build dbb7b108b7`（提交前的 HEAD），不是 `47bb762`。现在 `build.rs` 监听 `src`、`Cargo.toml` 与 `../../.git`，"提交再编译"名副其实。
+- 验证：`cargo check` 干净（仅既有的 rc.exe 警告）；`cargo test -p sekiro_coop --lib` **571 passed / 6 failed**（doctor×2 / optmenu / optmenu_model / resync / settings，与基线同 6 条，**无新增**）；release 编译通过。
+- 交付：`5,143,040` 字节 / SHA256 `6F14E6BD971D25414D1BB387CA3F5C200DA75608AC6EA09C9CD2E9F6F416401F`，内嵌 `build f22b38d581`（与 tag `v1.3.17-beta` 对得上）。不备份 DLL，游戏未运行，直接覆盖部署，部署后哈希与构建产物一致。
+- **未双机实测**。**下次看**：①`events.txt` 里 `CUTSCENE_END` 与 `NATIVE_CREATED` 的毫秒先后——大字那条线的直接证据；②`BOSS_LAST_LIFE` 的 `who=` 与 `BOSS_DEFEAT_FLAG` 的 `verdict=` 序列，一次看全一整局的出手归属；③**客机要连 `events.txt` 一起发**（与 `log.txt` 同目录）；④1.3.16 的两项门诊断仍未验证；⑤3 年前过场重播仍未测。
+
 ## v1.3.16-beta — 2026-12-14（第 107 条）
 
 **两项只读诊断：重开路径每次尝试记一行 + 首个被朋友打开的门做一次性原始字节转储。** 1.3.15 的门行为与 Boss 行为一字未改。
