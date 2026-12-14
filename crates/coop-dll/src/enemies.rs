@@ -199,16 +199,11 @@ struct BossShared {
     pending_death: HashMap<i32, PendingDeath>,
 }
 
-/// Host: a boss body whose last life the friend took and that is still standing here.
+/// Host: a boss body whose last life the friend took and that still reads HP 1 here.
 #[derive(Clone, Copy)]
 struct PendingDeath {
     /// When the friend's last-life report arrived.
     at: Instant,
-    /// HP-0 retries spent so far, and when the last one ran.
-    retries: u8,
-    last: Instant,
-    /// `BOSS_STUCK` was already written for this body.
-    stuck_logged: bool,
 }
 
 /// Shared boss wire rates.
@@ -226,10 +221,10 @@ const BOSS_OWN_DB_GRACE: Duration = Duration::from_millis(700);
 const BOSS_CLEANUP_DELAY: Duration = Duration::from_secs(3);
 /// Boss-share log budget window: `logs` / `cleanup_logs` restart every window.
 const BOSS_LOG_WINDOW: Duration = Duration::from_secs(10);
-/// A body the friend killed that still stands: retry the HP-0 write this often...
-const BOSS_DEATH_RETRY_EVERY: Duration = Duration::from_millis(200);
-/// ...this many times, then hand it to the corpse cleanup.
-const BOSS_DEATH_RETRIES: u8 = 15;
+/// Host: a body the friend killed reads HP 1 (the game floors it). Wait this long after the
+/// mark before the corpse cleanup touches it: the defeat flag may still arrive and let the
+/// game run its own end-of-fight removal, which is the presentation we want.
+const BOSS_PENDING_GRACE: Duration = Duration::from_secs(4);
 
 #[derive(Default)]
 pub struct Enemies {
@@ -465,59 +460,18 @@ impl Enemies {
             .collect()
     }
 
-    /// Host: a body whose last life the friend took and that still stands. The first HP-0
-    /// write can land while the game is still mid-deathblow on its own copy, or while the
-    /// body is not owned here, and floor straight back to 1; retry a few times, then leave it
-    /// to the corpse cleanup (which now accepts it without the defeat flag).
-    fn retry_pending_death(&mut self, id: i32, chr: Chr, now: Instant) {
-        let Some(p) = self.boss_shared.pending_death.get(&id).copied() else {
+    /// Host: a body whose last life the friend took. The game floored its HP at 1, so there is
+    /// nothing to write (1.3.18 wrote 0 fifteen times per body and read back 1 every time);
+    /// the mark stays while the body stands -- `bosses::body_up` and `flaghold` treat it as
+    /// finished, and the corpse cleanup may take it -- and goes when it really dies or comes
+    /// back with a life.
+    fn watch_pending_death(&mut self, id: i32, chr: Chr) {
+        if !self.boss_shared.pending_death.contains_key(&id) {
             return;
-        };
-        let hp = chr.hp().unwrap_or(0);
-        if hp <= 0 || crate::posture::lives(chr).unwrap_or(0) > 0 {
-            // It died, or it came back with a life: nothing left to do.
+        }
+        if chr.hp().unwrap_or(0) <= 0 || crate::posture::lives(chr).unwrap_or(0) > 0 {
             self.boss_shared.pending_death.remove(&id);
-            return;
         }
-        if p.retries >= BOSS_DEATH_RETRIES {
-            if !p.stuck_logged {
-                if let Some(e) = self.boss_shared.pending_death.get_mut(&id) {
-                    e.stuck_logged = true;
-                }
-                log::event(
-                    "BOSS_STUCK",
-                    &format!(
-                        "entity={id} hp={hp} lives=0 for={}s retries={}",
-                        now.duration_since(p.at).as_secs(),
-                        p.retries
-                    ),
-                );
-            }
-            return;
-        }
-        if now.duration_since(p.last) < BOSS_DEATH_RETRY_EVERY {
-            return;
-        }
-        let ok = crate::posture::set_hp(chr, 0);
-        if !ok {
-            chr.set_hp(0);
-        }
-        let after = chr.hp().unwrap_or(0);
-        if let Some(e) = self.boss_shared.pending_death.get_mut(&id) {
-            e.retries = p.retries + 1;
-            e.last = now;
-        }
-        if self.boss_shared.logs < 20 {
-            self.boss_shared.logs += 1;
-            log::line(&format!(
-                "boss-share: {id} was killed by the friend and still stood at HP {hp}: HP 0 retry {} -> {after}",
-                p.retries + 1
-            ));
-        }
-        log::event(
-            "BOSS_HP_WRITE",
-            &format!("entity={id} why=retry{} before={hp} after={after} lives=0 ok={ok}", p.retries + 1),
-        );
     }
 
     /// A boss whose encounter is already defeated can still leave a phase body standing
@@ -533,7 +487,8 @@ impl Enemies {
     /// ForceDead is not used: on HP 0 it refuses, and on HP > 0 it only writes HP 0 without
     /// the game's HBD, leaving the body standing. Skipped while our own cutscene uses the
     /// body; a peer's cutscene does not block it.
-    fn cleanup_defeated_boss_body(&mut self, id: i32, chr: Chr, now: Instant) {        if self.boss_shared.cleanup_done.contains(&id) {
+    fn cleanup_defeated_boss_body(&mut self, id: i32, chr: Chr, now: Instant) {
+        if self.boss_shared.cleanup_done.contains(&id) {
             return;
         }
         let Some(enc) = crate::bosses::encounter_of(id) else {
@@ -582,7 +537,15 @@ impl Enemies {
             return;
         }
         let at = *self.boss_shared.cleanup_at.entry(id).or_insert(now);
-        if now.duration_since(at) < BOSS_CLEANUP_DELAY {
+        // With the defeat flag on, the game is already running its own end-of-fight removal:
+        // give it the short delay. Without the flag the body is only ours to hide, and the
+        // friend's flag may still be on its way, so wait a little longer for the game to do it.
+        let delay = if crate::world::flag_value(enc.defeat_flag) == Some(true) {
+            BOSS_CLEANUP_DELAY
+        } else {
+            BOSS_PENDING_GRACE
+        };
+        if now.duration_since(at) < delay {
             return;
         }
         let Some(pos) = chr.position() else {
@@ -598,8 +561,10 @@ impl Enemies {
             self.boss_shared.cleanup_at.remove(&id);
             if self.boss_shared.cleanup_logs < 20 {
                 self.boss_shared.cleanup_logs += 1;
+                let kept = self.boss_shared.pending_death.get(&id).map(|p| now.duration_since(p.at).as_secs());
                 log::line(&format!(
-                    "boss-share: defeated boss body {id} was still upright at HP {hp} / lives 0: frozen and moved 1000 m below the arena (no ForceDead, corpse cleanup)"
+                    "boss-share: defeated boss body {id} was still upright at HP {hp} / lives 0{}: frozen and moved 1000 m below the arena (no ForceDead, corpse cleanup)",
+                    kept.map_or(String::new(), |s| format!(", the friend's last life {s} s ago"))
                 ));
             }
         } else {
@@ -709,9 +674,13 @@ impl Enemies {
             // The friend took this body's last life. Its copy died on the spot and left its
             // boss list, so it stops reporting HP for it -- only the deathblow total keeps
             // repeating (1.3.17: `our hit on … hp 1 -> 0` fired for 1400131 only; the host's
-            // 1000800 then stood 8 s and 1400132 stood 95 s). Nothing else will ever bring our
-            // copy to 0, so do it here: lives is already 0, so the game's setter does not
-            // floor it back to 1.
+            // 1000800 then stood 8 s and 1400132 stood 95 s).
+            //
+            // 1.3.18 tried to bring our copy to 0 here and it never landed: the game floors a
+            // living boss body's HP at 1, so all 30 writes over two bodies came back 1
+            // (`BOSS_HP_WRITE … after=1`, 15 retries each). The HP-0 write is gone; the mark
+            // below is what tells `bosses::body_up`, `flaghold` and the corpse cleanup that
+            // this body is finished at HP 1.
             let own_db = self
                 .boss_shared
                 .own_deathblow
@@ -720,6 +689,8 @@ impl Enemies {
             if lives_before > 0 && lives_after == 0 && !own_db && !self.boss_shared.pending_death.contains_key(&id) {
                 let cur = chr.hp().unwrap_or(0);
                 if cur > 0 {
+                    // One attempt, for the record: if the game ever does take 0, fine; the
+                    // usual answer is 1 and then the mark keeps the body out of the fight.
                     let ok = crate::posture::set_hp(chr, 0);
                     if !ok {
                         chr.set_hp(0);
@@ -733,12 +704,7 @@ impl Enemies {
                         ),
                     );
                     if after > 0 {
-                        // The write did not land (the game was mid-deathblow on its own copy,
-                        // or the body is not owned here). Keep retrying for a moment.
-                        self.boss_shared.pending_death.insert(
-                            id,
-                            PendingDeath { at: now, retries: 0, last: now, stuck_logged: false },
-                        );
+                        self.boss_shared.pending_death.insert(id, PendingDeath { at: now });
                     }
                 }
             }
@@ -750,7 +716,7 @@ impl Enemies {
             // A friend report above may have lowered the lives; record the final value
             // without treating it as our own deathblow.
             self.boss_shared.last_lives.insert(id, crate::posture::lives(chr).unwrap_or(0));
-            self.retry_pending_death(id, chr, now);
+            self.watch_pending_death(id, chr);
             self.cleanup_defeated_boss_body(id, chr, now);
             if let Some(hp) = chr.hp() {
                 states.push(EnemyState {

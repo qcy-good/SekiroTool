@@ -244,6 +244,27 @@ pub fn same_encounter(a: &Encounter, b: &Encounter) -> bool {
     std::ptr::eq(a, b)
 }
 
+/// Is one body of this fight still up? `None` = that body is not loaded in this world.
+///
+/// The game's HP setter floors a living body's HP at 1: it never lets a body's HP reach 0
+/// unless the game itself runs the kill. A body whose last life the friend took therefore
+/// reads HP 1 forever (1.3.18 live 2026-12-14 22:50: 30 of 30 `set_hp(chr, 0)` calls came
+/// back 1 within the same frame, and the corpse stood on both machines). `lives == 0` is the
+/// honest "this body is finished" signal; HP 1 with a life left is a body with a sliver of
+/// health and still part of the fight.
+///
+/// This used to be `hp > 0`, which read every friend kill as "still standing": the client
+/// held its own defeat flag back (`flaghold: our 9302 on not sent: entity 1000810 is still
+/// here at HP 1`), the host never learned the fight was over, and both machines sat in a
+/// boss fight with two unkillable corpses (1.3.18 live).
+pub fn body_up(hp: Option<i32>, lives: Option<i32>) -> bool {
+    let Some(hp) = hp else { return false };
+    if hp <= 0 {
+        return false;
+    }
+    hp > 1 || lives.unwrap_or(1) > 0
+}
+
 /// Stand-ins learned at run time: a duplication mod (`双倍敌人`) puts extra entities
 /// next to a table boss, gives them no EMEVD and no defeat flag of their own, and the
 /// game hands them the boss gauge. They are part of the same fight but can never end

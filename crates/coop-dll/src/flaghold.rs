@@ -39,10 +39,10 @@ static PEER_HELD: AtomicU32 = AtomicU32::new(0);
 static APPLIED_LATE: AtomicU32 = AtomicU32::new(0);
 static DROPPED: AtomicU32 = AtomicU32::new(0);
 
-/// Any of the fight's last bodies still standing (`hp > 0`)? `None` = all dead or not here.
+/// Any of the fight's bodies still up (`bosses::body_up`)? `None` = all dead or not here.
 /// Pure, for the tests; the live read is `alive_body`.
-fn standing_body(bodies: &[(i32, Option<i32>)]) -> Option<(i32, i32)> {
-    bodies.iter().find_map(|&(e, hp)| hp.filter(|&h| h > 0).map(|h| (e, h)))
+fn standing_body(bodies: &[(i32, Option<i32>, Option<i32>)]) -> Option<(i32, i32)> {
+    bodies.iter().find_map(|&(e, hp, lives)| bosses::body_up(hp, lives).then_some((e, hp.unwrap_or(1))))
 }
 
 fn alive_body(enc: &'static Encounter) -> Option<(i32, i32)> {
@@ -55,11 +55,18 @@ fn alive_body(enc: &'static Encounter) -> Option<(i32, i32)> {
     // Live 2026-12-10 10:59:55: only `final_entities` was counted, so the friend's 9302 came
     // through while our own copy stood at HP 1 and the game paid the reward 9 s before our own
     // fight ended (the banner and gauge-off followed our deathblow at 11:00:10).
-    let mut bodies: Vec<(i32, Option<i32>)> =
-        enc.final_entities.iter().map(|&e| (e, crate::game::chr_by_entity_id(e).and_then(|c| c.hp()))).collect();
+    //
+    // `body_up` counts a body whose last life was taken as down even at HP 1: the game floors
+    // HP there (1.3.18 live, 30 of 30 HP-0 writes came back 1), so an `hp > 0` test called
+    // every friend kill "still standing" and held our own defeat flag back forever.
+    let read = |e: i32| {
+        let chr = crate::game::chr_by_entity_id(e);
+        (e, chr.and_then(|c| c.hp()), chr.and_then(crate::posture::lives))
+    };
+    let mut bodies: Vec<(i32, Option<i32>, Option<i32>)> = enc.final_entities.iter().map(|&e| read(e)).collect();
     for (copy, e) in bosses::stand_ins() {
         if std::ptr::eq(e, enc) {
-            bodies.push((copy, crate::game::chr_by_entity_id(copy).and_then(|c| c.hp())));
+            bodies.push(read(copy));
         }
     }
     standing_body(&bodies)
@@ -169,20 +176,32 @@ mod tests {
 
     #[test]
     fn a_loaded_body_with_hp_holds_the_flag() {
-        assert_eq!(standing_body(&[(1000810, Some(1))]), Some((1000810, 1)));
-        assert_eq!(standing_body(&[(1000810, Some(4582))]), Some((1000810, 4582)));
+        assert_eq!(standing_body(&[(1000810, Some(1), Some(1))]), Some((1000810, 1)));
+        assert_eq!(standing_body(&[(1000810, Some(4582), Some(2))]), Some((1000810, 4582)));
+        // Lives unreadable: a read fault must not end a fight.
+        assert_eq!(standing_body(&[(1000810, Some(1), None)]), Some((1000810, 1)));
+    }
+
+    #[test]
+    fn a_body_whose_last_life_the_friend_took_lets_the_flag_through() {
+        // 1.3.18 live 2026-12-14 22:50:30: the game floors HP at 1, so the friend's kill left
+        // the body at HP 1 with lives 0 on both machines, `alive_body` called it standing and
+        // the client never sent 9302 (`flaghold: our 9302 on not sent`).
+        assert_eq!(standing_body(&[(1000810, Some(1), Some(0))]), None);
+        // HP 2 is real health: the body is still part of the fight whatever its lives say.
+        assert_eq!(standing_body(&[(1000810, Some(2), Some(0))]), Some((1000810, 2)));
     }
 
     #[test]
     fn a_dead_or_absent_body_lets_the_flag_through() {
         // Killed here.
-        assert_eq!(standing_body(&[(1000810, Some(0))]), None);
-        assert_eq!(standing_body(&[(1000810, Some(-1))]), None);
+        assert_eq!(standing_body(&[(1000810, Some(0), Some(1))]), None);
+        assert_eq!(standing_body(&[(1000810, Some(-1), Some(1))]), None);
         // Not in this world: the friend's kill of the same boss in another map is real.
-        assert_eq!(standing_body(&[(1000810, None)]), None);
+        assert_eq!(standing_body(&[(1000810, None, None)]), None);
         // An empty list is the same answer (nothing of ours stands).
         assert_eq!(standing_body(&[]), None);
         // One dead body does not hide the next standing one.
-        assert_eq!(standing_body(&[(1000800, Some(0)), (1000810, Some(12))]), Some((1000810, 12)));
+        assert_eq!(standing_body(&[(1000800, Some(0), Some(0)), (1000810, Some(12), Some(1))]), Some((1000810, 12)));
     }
 }

@@ -1647,18 +1647,31 @@ fn note_stand_in(from: i32, from_name: i32, to: i32, to_name: i32) -> bool {
     true
 }
 
-/// Any of the fight's last bodies still standing (`hp > 0`)? `None` = all gone or dead.
+/// Any of the fight's bodies still up (`bosses::body_up`)? `None` = all gone or dead.
 /// A duplication mod's copy runs the boss's own end events, so the defeat flag can be
 /// on while the real last body still has HP (live 2026-12-10 01:18:52: flag 9302 with
 /// 1000810 up). Pure, for the tests.
-fn standing_body(bodies: &[(i32, Option<i32>)]) -> Option<(i32, i32)> {
-    bodies.iter().find_map(|&(e, hp)| hp.filter(|&h| h > 0).map(|h| (e, h)))
+///
+/// `body_up` counts a body whose last life was taken as down even at HP 1, because the
+/// game's HP setter floors HP there and never lets it reach 0 (1.3.18 live: 30 of 30
+/// HP-0 writes came back 1). An `hp > 0` test read every friend kill as "still up", so
+/// the host called the friend's 9302 a copy's kill and the fight never ended.
+fn standing_body(bodies: &[(i32, Option<i32>, Option<i32>)]) -> Option<(i32, i32)> {
+    bodies.iter().find_map(|&(e, hp, lives)| bosses::body_up(hp, lives).then_some((e, hp.unwrap_or(1))))
 }
 
 /// `standing_body` over the live characters.
 fn last_body_still_up(enc: &'static bosses::Encounter) -> Option<(i32, i32)> {
-    let bodies: Vec<(i32, Option<i32>)> =
-        enc.final_entities.iter().map(|&e| (e, game::chr_by_entity_id(e).and_then(|c| c.hp()))).collect();
+    let read = |e: i32| {
+        let chr = game::chr_by_entity_id(e);
+        (e, chr.and_then(|c| c.hp()), chr.and_then(crate::posture::lives))
+    };
+    let mut bodies: Vec<(i32, Option<i32>, Option<i32>)> = enc.final_entities.iter().map(|&e| read(e)).collect();
+    for (copy, other) in bosses::stand_ins() {
+        if bosses::same_encounter(other, enc) {
+            bodies.push(read(copy));
+        }
+    }
     standing_body(&bodies)
 }
 
@@ -1669,7 +1682,7 @@ fn ringout_now(enc: &'static bosses::Encounter) -> String {
         .final_entities
         .iter()
         .map(|&e| match game::chr_by_entity_id(e) {
-            Some(c) => format!("{e} hp {:?}", c.hp()),
+            Some(c) => format!("{e} hp {:?} lives {:?}", c.hp(), crate::posture::lives(c)),
             None => format!("{e} not in the world"),
         })
         .collect();
@@ -3518,13 +3531,24 @@ mod tests {
     #[test]
     fn a_defeat_flag_with_the_last_body_alive_is_not_the_end() {
         // Live 2026-12-10 01:18:52: flag 9302 with 1000810 still up = a copy's kill.
-        assert_eq!(standing_body(&[(1000810, Some(900))]), Some((1000810, 900)));
+        assert_eq!(standing_body(&[(1000810, Some(900), Some(1))]), Some((1000810, 900)));
         // The real end: the last body is at 0 HP, or gone from the world.
-        assert_eq!(standing_body(&[(1000810, Some(0))]), None);
-        assert_eq!(standing_body(&[(1000810, None)]), None);
+        assert_eq!(standing_body(&[(1000810, Some(0), Some(1))]), None);
+        assert_eq!(standing_body(&[(1000810, None, None)]), None);
         // Any of the fight's last bodies counts (helpers included).
-        assert_eq!(standing_body(&[(1110920, Some(0)), (1110921, Some(5))]), Some((1110921, 5)));
+        assert_eq!(standing_body(&[(1110920, Some(0), Some(0)), (1110921, Some(5), Some(1))]), Some((1110921, 5)));
         assert_eq!(standing_body(&[]), None);
+    }
+
+    /// 1.3.18 live 2026-12-14 22:50:30: the friend took the last life and the game floored HP
+    /// at 1, so the host read 1400132 as alive, called the friend's 9302 a copy's kill and the
+    /// fight ran forever. Lives 0 at HP 1 is a finished body.
+    #[test]
+    fn a_body_at_hp_one_with_no_life_left_is_down() {
+        assert_eq!(standing_body(&[(1400132, Some(1), Some(0))]), None);
+        assert_eq!(standing_body(&[(1400132, Some(1), None)]), Some((1400132, 1)));
+        // Real health still counts as up, whatever the lives say.
+        assert_eq!(standing_body(&[(1400132, Some(2), Some(0))]), Some((1400132, 2)));
     }
 
     #[test]
