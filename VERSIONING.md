@@ -15,7 +15,7 @@ crates/coop-dll/src/ui.rs  ->  pub const MOD_VERSION: &str = "x.y.z-beta";
 3. **同步说明首行**：
    - `ship-public/HOW-TO-PLAY.txt` 第 1 行；
    - `ship/OHJE.txt` 第 1 行。
-4. **同步交付台账**：`..\交接文档.md` 第 2 节当前版本行、第 10 节对应条目、第 11 节台账行；写明上一版回退文件名。
+4. **同步交付指针（只改两处）**：`..\交接文档.md` 第 2 节当前 DLL 行（大小/SHA256）和第 10 节发布版指针（版本/tag/自检）。改动摘要、证据、验证只写 `CHANGELOG.md`；不要把版本摘要抄到开头、§9、§12，也不再记第 11 节台账；部署目录不留旧版备份，旧版用 git tag 重编。
 5. **验证**：在仓库根目录运行 `pwsh -NoProfile -File .\check-version.ps1`，必须输出 `version check OK`；再跑 `cargo test -p sekiro_coop --lib`（允许既有的 6 个语言/默认文本红）和 release 编译。
 6. **交付物核对**：部署 DLL 的 SHA256 必须与 `..\交接文档.md` 第 2 节一致。**2026-12-12 起联机更新只交付 `sekiro_coop.dll`，不再生成 `sekiro_coop.zip`，也不再重打 `只狼me3整合_v5.zip`**；旧 zip 只作历史归档，不得继续作为当前包分发。
 
