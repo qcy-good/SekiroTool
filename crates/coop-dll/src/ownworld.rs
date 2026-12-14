@@ -60,7 +60,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -218,36 +218,6 @@ const QUEST_BASE_NO_LOAD: Duration = Duration::from_secs(60);
 
 /// When the last boss defeat was seen (`game::now_ms`), set by `note_defeat`.
 static DEFEAT_MS: AtomicU64 = AtomicU64::new(0);
-/// When the last own-world restore finished (`game::now_ms`), for the cutscene diagnostics.
-static RESTORE_MS: AtomicU64 = AtomicU64::new(0);
-/// One live re-apply of `11105999` after the restore's reload; the byte copy / progress
-/// merge can leave it off in the freshly loaded world (live 2026-12-12).
-static REAPPLY_VICTORY: AtomicBool = AtomicBool::new(false);
-/// Keep `11105999` on for this long after a boss victory / restore. The flag is set at
-/// the *end* of the victory cutscene, then the game clears it on the next area load
-/// (`log (14)`: true at restore, false 22 s later at the 3-year cutscene start), so a
-/// one-shot re-apply is not enough. The write is additionally gated on the encounter's
-/// defeat flag 9302, so loading an older pre-boss save cannot light the victory flag.
-const VICTORY_HOLD: Duration = Duration::from_secs(600);
-static VICTORY_HOLD_UNTIL: AtomicU64 = AtomicU64::new(0);
-static VICTORY_LAST_WRITE: AtomicU64 = AtomicU64::new(0);
-
-/// Keep the victory flag alive through the next area load. Called when a cutscene ends
-/// on either machine and when a restore finishes; harmless while the flag is already on.
-pub(crate) fn hold_victory_flag() {
-    let until = game::now_ms().saturating_add(VICTORY_HOLD.as_millis() as u64);
-    VICTORY_HOLD_UNTIL.store(until, Ordering::Release);
-    log::line(&format!(
-        "diag: victory flag hold armed for {} s (11105999 must survive the next load)",
-        VICTORY_HOLD.as_secs()
-    ));
-}
-
-/// How long ago the last own-world restore finished (`None` before the first one).
-pub(crate) fn last_restore_age() -> Option<Duration> {
-    let at = RESTORE_MS.load(Ordering::Acquire);
-    (at != 0).then(|| Duration::from_millis(game::now_ms().saturating_sub(at)))
-}
 
 /// A boss fell (ours: bossrules.rs HandleBossDefeat; the friend's: world.rs `EV_BOSS(2)`).
 /// The flags switched on around it are session progress (`Category::BossDefeat`).
@@ -1735,15 +1705,6 @@ impl State {
             *by_cat.entry(name).or_insert(0) += 1;
         }
         log::line(&format!(
-            "diag: own-world restore live after write: 11105999={:?} 9302={:?} 11005800={:?} 11000805={:?} 11000899={:?} 11005899={:?}",
-            world::flag_value(11105999),
-            world::flag_value(9302),
-            world::flag_value(11005800),
-            world::flag_value(11000805),
-            world::flag_value(11000899),
-            world::flag_value(11005899)
-        ));
-        log::line(&format!(
             "own world: RESTORED save slot {}: {written} records written ({missing} not resolvable), {set} progress flags merged {by_cat:?} {:?}, {} quest units ({quest_set} flags on), {} per-player flags kept, {skipped} skipped, {} join snapshots, {:.1} ms",
             a.slot,
             a.progress.iter().take(40).collect::<Vec<_>>(),
@@ -1844,9 +1805,6 @@ impl State {
 
     /// The session's file is used up: delete it and forget the session.
     fn finish_restore(&mut self, slot: i32) {
-        RESTORE_MS.store(game::now_ms(), Ordering::Release);
-        REAPPLY_VICTORY.store(true, Ordering::Release);
-        hold_victory_flag();
         let path = path_for(slot);
         match std::fs::remove_file(&path) {
             Ok(()) => log::line(&format!("own world: {} deleted", path.display())),
@@ -1958,38 +1916,6 @@ pub fn on_frame(player: Chr, anim: Option<i32>, peers: &PeerSet, in_world_for: D
         }
         // Loading or in a Remnant memory (bank 1): nothing to read or write.
         let Some(fm) = world::real_world_flag_man() else { return false };
-        // The restored world was just loaded: if the record write did not survive as a
-        // live flag, set it once through the game's own setter before anything reads it.
-        if REAPPLY_VICTORY.swap(false, Ordering::AcqRel) {
-            let before = world::get_flag(fm, 11105999);
-            if before {
-                log::line("diag: own-world reload: 11105999 was already live, no re-apply");
-            } else {
-                world::write_flag(fm, 11105999, true);
-                log::line(&format!(
-                    "diag: own-world reload: re-applied 11105999 live (was {before}, now {})",
-                    world::get_flag(fm, 11105999)
-                ));
-            }
-        }
-        // The victory flag is transient across area loads: keep re-applying it for a
-        // couple of minutes after a victory / restore, not just on the first frame.
-        let hold_until = VICTORY_HOLD_UNTIL.load(Ordering::Acquire);
-        if hold_until != 0 {
-            let now_ms = game::now_ms();
-            if now_ms <= hold_until {
-                if !world::get_flag(fm, 11105999) && world::get_flag(fm, 9302) {
-                    world::write_flag(fm, 11105999, true);
-                    if now_ms.saturating_sub(VICTORY_LAST_WRITE.load(Ordering::Acquire)) >= 5_000 {
-                        VICTORY_LAST_WRITE.store(now_ms, Ordering::Release);
-                        log::line("diag: victory flag keep: 11105999 was cleared, written true again");
-                    }
-                }
-            } else {
-                VICTORY_HOLD_UNTIL.store(0, Ordering::Release);
-                log::line("diag: victory flag hold ended");
-            }
-        }
         let Some(slot) = save_slot() else { return false };
         if st.active.as_ref().is_some_and(|a| a.slot != slot) {
             st.drop_active("another save is loaded");

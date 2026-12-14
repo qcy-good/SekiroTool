@@ -907,22 +907,12 @@ impl Puppet {
         // The ghost is the fallback for at most one peer, the friend (`peers.first()`, whose
         // snapshots `Net::remote()` reads): only while no native remote stands for it and
         // the native path is off or failing for it.
-        let hide_peers = crate::cutscene::active() || self.peers.iter().any(|p| p.cutscene);
+        let hide_peers = self.peers.iter().any(|p| p.cutscene);
         let ghost_allowed = native_chr.is_none()
             && !hide_peers
             && (!crate::tuning::native_remote()
                 || friend_id.is_some_and(|id| self.native.failing_for(id))
                 || self.native.has_test());
-        // Both the native remote and the ghost freeze into a T-pose when our own
-        // cutscene stops character animation. Drop the ghost at once; the native
-        // remote is removed by wants_for above and recreated after the cutscene.
-        if hide_peers && let Some(g) = self.spawned.filter(|&c| is_ghost_ins(c)) {
-            hook::clear_puppet();
-            ghost::despawn(g);
-            self.spawned = None;
-            self.ghost_died = false;
-            log::line("ghost: hidden for a cutscene (T-pose guard)");
-        }
         if native_chr.is_some()
             && let Some(g) = self.spawned.filter(|&c| is_ghost_ins(c))
         {
