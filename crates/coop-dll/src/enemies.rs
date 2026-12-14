@@ -236,6 +236,16 @@ fn final_deathblow_hp_damage(host_hp_left: Option<i32>, local_hp: i32, host_dead
     host_hp_left.unwrap_or(local_hp).max(0)
 }
 
+/// Did `posture.client_step` just record OUR deathblow (the total went up), and did that
+/// deathblow leave this body with no life? Use the posture total, never the outer
+/// `lives_before`: the game can apply the deathblow before the loop reads lives, so
+/// `lives_before` may already be 0 when own deathblow is detected (live 2026-12-14 23:54,
+/// client deathblow 1000810 at 1797263648: outer lives_before was 0 and 1.3.22's added
+/// final-HP branch never ran).
+fn own_final_deathblow(deaths_before: u16, deaths_after: u16, lives_after: i32) -> bool {
+    deaths_after > deaths_before && lives_after <= 0
+}
+
 /// Shared boss wire rates.
 const BOSS_SEND_EVERY: Duration = Duration::from_millis(100);
 /// Client: an upward host HP write is held this long after our own hit (the host has not
@@ -806,7 +816,9 @@ impl Enemies {
                     crate::bossrules::allow_boss_reward(id);
                 }
             }
+            let deaths_before = self.posture.report_hp(id, 0).deathblows;
             let posture_changed = self.posture.client_step(id, chr, true, true, now);
+            let deaths_after = self.posture.report_hp(id, 0).deathblows;
             let lives_after = crate::posture::lives(chr).unwrap_or(lives_before);
             if lives_before > 0 && lives_after == 0 && prev > 0 {
                 // Final life this frame: the host state saying 0 means the host's deathblow
@@ -825,38 +837,42 @@ impl Enemies {
                         log::line(&format!("boss-share: our deathblow took the last life of {id}: reward stays here"));
                     }
                     log::event("BOSS_LAST_LIFE", &format!("entity={id} who=ours reward=here"));
-                    // 1.3.22: the local body can leave `boss_chrs()` before its last HP reaches
-                    // the host; the host copy then has lives 0 / HP 1 and the game's setter
-                    // clamps direct 0 writes at 1. In the one case that died normally
-                    // (2026-12-14 22:20, 1400131) the deathblow and the final HP arrived in
-                    // the same report. Send the host's remaining HP in this report: host_apply
-                    // clears lives, then the host's own setter drops its copy to 0 and the
-                    // game plays the death. This is not a corpse cleanup.
-                    let host_left = host_hp.get(&id).copied();
-                    let local_hp = chr.hp().unwrap_or(0);
-                    let extra = final_deathblow_hp_damage(host_left, local_hp, host_dead);
-                    if extra > 0 {
-                        *self.boss_shared.dealt_hp.entry(id).or_default() += extra;
-                        self.boss_shared.last_hit.insert(id, now);
-                        if self.boss_shared.logs < 20 {
-                            self.boss_shared.logs += 1;
-                            log::line(&format!(
-                                "boss-share: final deathblow on {id} carries {extra} host HP in the same report (host HP left {}, here {local_hp}) so the host copy dies normally",
-                                host_left.map_or("unknown".to_string(), |v| v.to_string())
-                            ));
-                        }
-                        log::event(
-                            "BOSS_FINAL_HP",
-                            &format!(
-                                "entity={id} host_hp_left={} local_hp={local_hp} added={extra}",
-                                host_left.map_or(-1, |v| v)
-                            ),
-                        );
-                    }
                 }
             } else if lives_before > lives_after && lives_after > 0 {
                 // Our own non-final life took the phase: open the next life's reward.
                 crate::bossrules::allow_boss_reward(id);
+            }
+            // 1.3.23: the local body can leave `boss_chrs()` before its last HP reaches
+            // the host, and our own deathblow can be detected when the outer lives_before is
+            // already 0. Use the posture deathblow total instead. Add the host's remaining
+            // HP to THIS report so host_apply clears lives and its game's HP setter drops
+            // the host copy to 0 in the same frame (the 1.3.17 1400131 path). No body is
+            // moved, frozen or deleted by this path.
+            if own_final_deathblow(deaths_before, deaths_after, lives_after) {
+                let host_left = host_hp
+                    .get(&id)
+                    .copied()
+                    .or_else(|| self.boss_shared.host_hp_seen.get(&id).copied());
+                let local_hp = chr.hp().unwrap_or(0);
+                let extra = final_deathblow_hp_damage(host_left, local_hp, host_dead);
+                log::event(
+                    "BOSS_FINAL_HP",
+                    &format!(
+                        "entity={id} host_hp_left={} local_hp={local_hp} added={extra} host_dead={host_dead}",
+                        host_left.map_or(-1, |v| v)
+                    ),
+                );
+                if extra > 0 {
+                    *self.boss_shared.dealt_hp.entry(id).or_default() += extra;
+                    self.boss_shared.last_hit.insert(id, now);
+                    if self.boss_shared.logs < 20 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!(
+                            "boss-share: final deathblow on {id} carries {extra} host HP in the same report (host HP left {}, here {local_hp}) so the host copy dies normally",
+                            host_left.map_or("unknown".to_string(), |v| v.to_string())
+                        ));
+                    }
+                }
             }
             self.boss_shared.last_lives.insert(id, lives_after);
             self.cleanup_defeated_boss_body(id, chr, now);
@@ -2600,6 +2616,18 @@ mod tests {
         assert_eq!(final_deathblow_hp_damage(Some(1), 1, true), 0);
         // A host copy already at 0 needs no extra.
         assert_eq!(final_deathblow_hp_damage(Some(0), 0, false), 0);
+    }
+
+    #[test]
+    fn own_final_deathblow_uses_the_posture_total_not_stale_lives_before() {
+        // Live 2026-12-14 23:54: client deathblow 1000810 read outer lives_before = 0, so
+        // 1.3.22's branch never ran. The posture total went 0 -> 1 and lives_after was 0.
+        assert!(own_final_deathblow(0, 1, 0));
+        assert!(own_final_deathblow(1, 2, 0));
+        // No new deathblow this frame.
+        assert!(!own_final_deathblow(1, 1, 0));
+        // A deathblow that left another life is not the final one.
+        assert!(!own_final_deathblow(0, 1, 1));
     }
 
     #[test]
