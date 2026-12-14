@@ -1936,31 +1936,6 @@ impl BossRules {
         match (self.gauge, gauge) {
             (None, Some((entity, name))) => {
                 log::line(&format!("boss: gauge on entity {entity} name {name} block {here:?}"));
-                // Half-HP diagnostics (read-only): what the body looks like the moment the
-                // gauge appears, against what persist.rs remembers and what the flags say.
-                // `2591/5182` can mean one life already taken (a deathblow halves the HP) or
-                // an unscaled copy (boss_health_scaling); lives + the record tell them apart.
-                if let Some(chr) = game::chr_by_entity_id(entity) {
-                    let enc = bosses::encounter_of(entity);
-                    let df = enc.map_or(0, |e| e.defeat_flag);
-                    let vf = enc.map_or(0, |e| e.victory_flag);
-                    let rec = crate::persist::boss_record(entity);
-                    log::line(&format!(
-                        "diag: boss gauge-on {entity} ({}) hp {:?}/{:?} lives {:?} rec hp {}/{} lives {}/{} defeat {df}={:?} victory {vf}={:?} persist_on_death {} scaling_count {}",
-                        enc.map_or("?", |e| e.name),
-                        chr.hp(),
-                        chr.max_hp(),
-                        crate::posture::lives(chr),
-                        rec.map_or(0, |r| r.hp),
-                        rec.map_or(0, |r| r.max_hp),
-                        rec.map_or(0, |r| r.lives),
-                        rec.map_or(0, |r| r.lives0),
-                        (df != 0).then(|| world::flag_value(df)).flatten(),
-                        (vf != 0).then(|| world::flag_value(vf)).flatten(),
-                        crate::persist::BOSS_PERSIST.load(Ordering::Relaxed),
-                        tuning::scaling_count(),
-                    ));
-                }
                 self.arm_recording(entity, now);
                 send(&mut net, world::EV_BOSS, 1, entity);
             }

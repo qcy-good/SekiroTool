@@ -8,33 +8,13 @@
 //! * A panic hook logs Rust panics.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::log;
 
 static BREADCRUMB: AtomicUsize = AtomicUsize::new(0);
 static REPORTS: AtomicU32 = AtomicU32::new(0);
-/// Hard safety valve only: the per-address table below is what keeps the log readable.
-const MAX_REPORTS: u32 = 2_000;
-
-/// Distinct (code, address) pairs seen this session. The first one gets the full detail
-/// (registers, raw stack); repeats are counted and logged at most every `REPEAT_EVERY_MS`.
-/// The old flat cap of 10 made the log go blind after the tenth exception: every KERNEL32
-/// cluster in the shipped logs is exactly ten lines because of it, not because the game
-/// throws ten.
-const SEEN_SLOTS: usize = 8;
-static SEEN_ADDR: [AtomicUsize; SEEN_SLOTS] = [const { AtomicUsize::new(0) }; SEEN_SLOTS];
-static SEEN_CODE: [AtomicU32; SEEN_SLOTS] = [const { AtomicU32::new(0) }; SEEN_SLOTS];
-static SEEN_COUNT: [AtomicU32; SEEN_SLOTS] = [const { AtomicU32::new(0) }; SEEN_SLOTS];
-static SEEN_LOGGED: [AtomicU64; SEEN_SLOTS] = [const { AtomicU64::new(0) }; SEEN_SLOTS];
-/// A repeat of a known address is logged at most this often.
-const REPEAT_EVERY_MS: u64 = 5_000;
-/// The table is full: a line at most this often, so a new address still leaves a trace.
-static FULL_LOGGED: AtomicU64 = AtomicU64::new(0);
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
+const MAX_REPORTS: u32 = 10;
 
 /// Static labels so recording a breadcrumb is a single pointer store.
 pub fn breadcrumb(label: &'static str) {
@@ -142,7 +122,6 @@ unsafe extern "system" {
     fn AddVectoredExceptionHandler(first: u32, handler: extern "system" fn(*mut ExceptionPointers) -> i32) -> *mut c_void;
     fn GetModuleHandleExW(flags: u32, addr: *const u16, module: *mut *mut c_void) -> i32;
     fn GetModuleFileNameW(module: *mut c_void, buf: *mut u16, len: u32) -> u32;
-    fn GetCurrentThreadId() -> u32;
     fn SetUnhandledExceptionFilter(filter: Option<extern "system" fn(*mut ExceptionPointers) -> i32>) -> Option<extern "system" fn(*mut ExceptionPointers) -> i32>;
 }
 
@@ -165,105 +144,36 @@ fn describe_address(addr: usize) -> String {
 extern "system" fn handler(info: *mut ExceptionPointers) -> i32 {
     let rec = unsafe { &*(*info).record };
     let fatal = matches!(rec.code, 0xC000_0005 | 0xC000_001D | 0xC000_00FD | 0xC000_0096);
-    if !fatal {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    let addr = rec.address as usize;
-    let now = now_ms();
-    // The slot of this (code, address), or a free one.
-    let known = (0..SEEN_SLOTS).find(|&i| SEEN_ADDR[i].load(Ordering::Relaxed) == addr && SEEN_CODE[i].load(Ordering::Relaxed) == rec.code);
-    let Some(i) = known.or_else(|| (0..SEEN_SLOTS).find(|&i| SEEN_ADDR[i].load(Ordering::Relaxed) == 0)) else {
-        // The table is full: count it and leave a trace now and then, never go blind.
-        if now.saturating_sub(FULL_LOGGED.load(Ordering::Relaxed)) >= REPEAT_EVERY_MS
-            && REPORTS.fetch_add(1, Ordering::Relaxed) < MAX_REPORTS
-        {
-            FULL_LOGGED.store(now, Ordering::Relaxed);
-            log::line(&format!(
-                "CRASH? code {:#x} at {} (seen table full; last mod action: {})",
-                rec.code,
-                describe_address(addr),
-                last_breadcrumb()
-            ));
+    if fatal && REPORTS.fetch_add(1, Ordering::Relaxed) < MAX_REPORTS {
+        let mut msg = format!(
+            "CRASH? code {:#x} at {} last mod action: {}",
+            rec.code,
+            describe_address(rec.address as usize),
+            last_breadcrumb()
+        );
+        if rec.code == 0xC000_0005 && rec.num_params >= 2 {
+            let kind = match rec.info[0] { 0 => "read", 1 => "write", 8 => "execute", _ => "?" };
+            msg.push_str(&format!(" ({kind} of {:#x})", rec.info[1]));
         }
-        return EXCEPTION_CONTINUE_SEARCH;
-    };
-    if known.is_none() {
-        SEEN_ADDR[i].store(addr, Ordering::Relaxed);
-        SEEN_CODE[i].store(rec.code, Ordering::Relaxed);
-    }
-    let n = SEEN_COUNT[i].fetch_add(1, Ordering::Relaxed) + 1;
-    if n > 1 {
-        if now.saturating_sub(SEEN_LOGGED[i].load(Ordering::Relaxed)) >= REPEAT_EVERY_MS
-            && REPORTS.fetch_add(1, Ordering::Relaxed) < MAX_REPORTS
-        {
-            SEEN_LOGGED[i].store(now, Ordering::Relaxed);
-            log::line(&format!(
-                "CRASH? repeat #{n} of code {:#x} at {} (last mod action: {})",
-                rec.code,
-                describe_address(addr),
-                last_breadcrumb()
-            ));
-        }
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    if REPORTS.fetch_add(1, Ordering::Relaxed) >= MAX_REPORTS {
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
-    SEEN_LOGGED[i].store(now, Ordering::Relaxed);
-    let mut msg = format!(
-        "CRASH? code {:#x} at {} last mod action: {}",
-        rec.code,
-        describe_address(addr),
-        last_breadcrumb()
-    );
-    if rec.code == 0xC000_0005 && rec.num_params >= 2 {
-        let kind = match rec.info[0] { 0 => "read", 1 => "write", 8 => "execute", _ => "?" };
-        msg.push_str(&format!(" ({kind} of {:#x})", rec.info[1]));
-    }
-    msg.push_str(&format!(" thread {}", unsafe { GetCurrentThreadId() }));
-    log::line(&msg);
-    // Win64 CONTEXT. The old line only kept stack words that resolve into sekiro.exe, which
-    // is empty for a KERNEL32 fault (the caller is not on the mod's frame): name every module
-    // and print the raw words too.
-    let ctx = unsafe { (*info).context } as usize;
-    if ctx != 0 {
-        let reg = |off: usize| unsafe { *((ctx + off) as *const usize) };
-        let rsp = reg(0x98);
-        log::line(&format!(
-            "CRASH regs rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rbp {:#x} rsp {rsp:#x} r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} r15 {:#x} rip {:#x}",
-            reg(0x78),
-            reg(0x90),
-            reg(0x80),
-            reg(0x88),
-            reg(0xA8),
-            reg(0xB0),
-            reg(0xA0),
-            reg(0xB8),
-            reg(0xC0),
-            reg(0xC8),
-            reg(0xD0),
-            reg(0xD8),
-            reg(0xE0),
-            reg(0xE8),
-            reg(0xF0),
-            reg(0xF8)
-        ));
-        let mut named = Vec::new();
-        let mut raw = Vec::new();
-        for k in 0..64 {
-            let w = unsafe { *((rsp + k * 8) as *const usize) };
-            if w > 0x1_0000_0000 {
-                let d = describe_address(w);
-                if !d.ends_with("(no module)") {
-                    named.push(format!("[{k}]{d}"));
+        log::line(&msg);
+        // Win64 CONTEXT: Rcx 0x80, Rdx 0x88, Rsp 0x98. Stack words that point into the
+        // game exe are return addresses (or leftovers): enough to name the caller.
+        let ctx = unsafe { (*info).context } as usize;
+        if ctx != 0 {
+            let reg = |off: usize| unsafe { *((ctx + off) as *const usize) };
+            let rsp = reg(0x98);
+            let mut frames = Vec::new();
+            for i in 0..96 {
+                let w = unsafe { *((rsp + i * 8) as *const usize) };
+                if w > 0x1_0000_0000 {
+                    let d = describe_address(w);
+                    if d.starts_with("sekiro.exe+") {
+                        frames.push(format!("[{i}]{}", &d["sekiro.exe".len()..]));
+                    }
                 }
             }
-            if k < 24 {
-                raw.push(format!("{w:#x}"));
-            }
+            log::line(&format!("CRASH regs rcx {:#x} rdx {:#x} rsp {rsp:#x}; stack: {}", reg(0x80), reg(0x88), frames.join(" ")));
         }
-        log::line(&format!("CRASH stack named: {}", named.join(" ")));
-        log::line(&format!("CRASH stack raw[0..24]: {}", raw.join(" ")));
     }
     EXCEPTION_CONTINUE_SEARCH
 }

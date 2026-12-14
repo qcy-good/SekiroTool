@@ -137,8 +137,7 @@ impl Class {
     }
 
     /// Guarded persistent doors only; `Class::OneLoop` (repeatable levers/lifts) can
-    /// legitimately toggle both ways and must not be pinned open by `door_flags`, except
-    /// the known `ONELOOP_DOORS` (real doors in the Hirata blocks, see `one_loop_door`).
+    /// legitimately toggle both ways and must not be pinned open by `door_flags`.
     fn has_door_guard(self) -> bool {
         matches!(self, Class::Door | Class::OneDirDoor)
     }
@@ -309,7 +308,7 @@ fn scan(mem: &impl Mem, base: usize) -> (Vec<Door>, Report) {
                 r.bad += 1;
                 continue;
             }
-            if class.is_some_and(Class::has_door_guard) || one_loop_door(flag) {
+            if class.is_some_and(Class::has_door_guard) {
                 r.door_flags.push(flag);
             } else {
                 r.non_door_flags.push(flag);
@@ -366,23 +365,9 @@ fn ignore_off_decision(on: bool, here_on: Option<bool>, known_door: bool, rest_q
     !on && here_on == Some(true) && known_door && !rest_quiet
 }
 
-/// `OneLoop` mechanisms that are really doors in the Hirata Estate blocks. The class
-/// name is misleading: the live scans show these nine as `OneLoop`, but JATKA/§30 opened
-/// them as doors after a rest, and both players had to re-open them after the boss
-/// (2026-12-12). Keep the list narrow: every other `OneLoop` is still a lever / lift.
-const ONELOOP_DOORS: &[u32] = &[
-    61000400, 61000401, 61000402, 61000670, 61000701, 61100610, 61100690, 61100691, 61110602, 61110603, 61110604,
-    61110605, 61110703, 61110705,
-];
-
-fn one_loop_door(id: u32) -> bool {
-    ONELOOP_DOORS.contains(&id)
-}
-
-/// Door flags are map flags: group 1 (Hirata), group 2, and group 6 (the Ashina /
-/// Hirata ObjAct blocks, e.g. 61110602) [live 2026-12-12].
+/// Door flags are map flags: group 1 (Hirata) and group 2.
 fn map_flag(id: u32) -> bool {
-    matches!(id / 10_000_000 % 10, 1 | 2 | 6)
+    matches!(id / 10_000_000 % 10, 1 | 2)
 }
 
 /// An animation is an ObjAct player animation (full id or id within its category, as
@@ -1019,10 +1004,8 @@ mod tests {
 
     #[test]
     fn flag_and_anim_filters() {
-        assert!(map_flag(21005024) && map_flag(11000670) && map_flag(61110602));
-        assert!(!map_flag(9900) && !map_flag(71000000) && !map_flag(31000000));
-        assert!(one_loop_door(61110602) && one_loop_door(61100610) && one_loop_door(61000401));
-        assert!(!one_loop_door(11000670) && !one_loop_door(61110700));
+        assert!(map_flag(21005024) && map_flag(11000670));
+        assert!(!map_flag(9900) && !map_flag(71000000) && !map_flag(31000000) && !map_flag(61110602));
         let set: HashSet<u32> = [700250].into_iter().collect();
         assert!(is_objact_anim(700250, &set));
         assert!(is_objact_anim(100_700_250, &set));

@@ -93,29 +93,6 @@ pub fn line(msg: &str) {
     write_raw(secs, msg);
 }
 
-/// One line with millisecond resolution, written as `[secs.mmm] msg`. For the T-pose /
-/// cutscene timeline, where the order of events inside one second decides the diagnosis
-/// (a remote recreated a few frames before the animation graph is ready stands in a
-/// default pose). Same file, same lock, same mute rules as `line`.
-pub fn line_ms(msg: &str) {
-    if muted(msg) {
-        return;
-    }
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let mut buf = String::with_capacity(msg.len() + 28);
-    let _ = writeln!(buf, "[{}.{:03}] {msg}", d.as_secs(), d.subsec_millis());
-    let mut g = FILE.lock().unwrap_or_else(|e| e.into_inner());
-    if g.is_none() {
-        *g = open();
-    }
-    if let Some(f) = g.as_mut()
-        && f.write_all(buf.as_bytes()).is_err()
-    {
-        // Deleted or moved under us: open it again on the next line.
-        *g = None;
-    }
-}
-
 /// `EVENT <kind> <detail>`: the compact timeline for offline analysis. Never rate limited.
 /// Planned kinds (other modules adopt it later): BOSS_START, BOSS_END, DEATH, WIPE, REST, LOAD, RELEASE.
 /// Already used: SESSION_START.

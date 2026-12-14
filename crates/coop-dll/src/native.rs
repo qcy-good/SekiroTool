@@ -842,14 +842,7 @@ pub struct Native {
     /// `follow_peers`: one position pin per peer, each in its own UpdateCoords hook slot.
     pins: BTreeMap<PeerId, Pin>,
     pin_stats: PinStats,
-    /// Last `watch_remotes` line (T-pose diagnostics, at most every `WATCH_EVERY`).
-    watch_at: Option<Instant>,
 }
-
-/// How long after a peer's remote was created the T-pose watch keeps logging it.
-const WATCH_FOR: Duration = Duration::from_secs(6);
-/// The T-pose watch logs at most this often.
-const WATCH_EVERY: Duration = Duration::from_millis(500);
 
 /// Net remotes and N0 clones are created at least this far apart (one PlayerIns per
 /// step: PLAN-MULTIPLAYER §2 native.rs, "staggered spawns").
@@ -862,10 +855,6 @@ pub struct NetWant {
     pub want: bool,
     /// The peer's snapshot HP (the revive check).
     pub hp: Option<i32>,
-    /// The peer's latest snapshot says it is in a cutscene, or our own cutscene / its grace
-    /// window freezes every remote. `want` is false then, and the removal is logged as the
-    /// T-pose guard rather than as "not wanted".
-    pub cutscene: bool,
 }
 
 /// v7.5's friend rule, per peer: the option on, the link up, the peer not in another map
@@ -942,19 +931,12 @@ impl Native {
     pub fn wants_for(&self, peers: &PeerSet, here: Option<i32>, in_world_for: Duration, connected: bool) -> Vec<NetWant> {
         let on = crate::tuning::native_remote();
         let settled = in_world_for.as_secs_f32() > crate::tuning::native_spawn_delay_s() as f32;
-        // Our own cutscene freezes every remote's animation, not only the peer that
-        // reports `cutscene`; waiting for the peer's snapshot left the other Sekiro
-        // standing in a T-pose for ~1 s (client 1797074953, host 1797074954). Hide all
-        // peers as soon as *our* Remo starts, keep them hidden through
-        // `PEER_HIDE_GRACE` after it ends (a remote recreated on the end frame still
-        // stands in a default pose), then recreate them.
-        let own_cutscene = crate::cutscene::peer_hide();
         peers
             .iter()
             .map(|p| {
                 let snap = p.snapshot.map(|s| (s.hp, s.block));
                 let has = self.remote_of(p.id).is_some();
-                let hide = p.cutscene || own_cutscene;
+                let hide = p.cutscene;
                 // A peer in a cutscene sends a hidden snapshot and the game stops animating
                 // its native remote; what stays on screen is a T-pose (live 2026-12-12,
                 // Lady Butterfly's final deathblow). The ghost is already hidden in a
@@ -964,7 +946,6 @@ impl Native {
                     peer: p.id,
                     want: !hide && want_rule(on, connected, snap, here, has, settled),
                     hp: p.hp(),
-                    cutscene: hide,
                 }
             })
             .collect()
@@ -1280,7 +1261,7 @@ impl Native {
             let why = wants
                 .iter()
                 .find(|w| w.peer == p)
-                .map(|w| if w.cutscene { "peer in a cutscene (T-pose guard)" } else { "not wanted any more" })
+                .map(|_| "not wanted any more")
                 .unwrap_or("peer left");
             self.remove_peer(p, why);
         }
@@ -1297,52 +1278,6 @@ impl Native {
             self.spawn_one(player, wants);
         }
         self.publish_peers();
-    }
-
-    /// T-pose diagnostics (read-only): for the first `WATCH_FOR` after a peer's remote was
-    /// created, log the timeline every `WATCH_EVERY` — our cutscene state, the peer's latest
-    /// snapshot anim, and where the remote stands. A remote that stays put while our own Remo
-    /// is active is the T-pose the user sees; the log then says whether our cutscene, the
-    /// grace window or neither was running when it was created.
-    pub fn watch_remotes(&mut self, peers: &PeerSet) {
-        let now = Instant::now();
-        if self.watch_at.is_some_and(|t| now.duration_since(t) < WATCH_EVERY) {
-            return;
-        }
-        let young: Vec<(PeerId, Chr, Duration)> = self
-            .remotes
-            .iter()
-            .filter_map(|r| r.peer.map(|p| (p, r.chr, r.since.elapsed())))
-            .filter(|(_, _, age)| *age < WATCH_FOR)
-            .collect();
-        if young.is_empty() {
-            return;
-        }
-        self.watch_at = Some(now);
-        let raw = crate::cutscene::raw();
-        let in_set = self.remotes.iter().filter(|r| in_player_set(r)).count();
-        let total = self.remotes.len();
-        for (peer, chr, age) in young {
-            let snap = peers
-                .iter()
-                .find(|p| p.id == peer)
-                .and_then(|p| p.snapshot)
-                .map(|s| format!("hp{} b{} a{}", s.hp, s.block, s.anim))
-                .unwrap_or_else(|| "-".into());
-            let pos = chr
-                .position()
-                .map(|p| format!("({:.1},{:.1},{:.1})", p[0], p[1], p[2]))
-                .unwrap_or_else(|| "-".into());
-            log::line_ms(&format!(
-                "diag: tpose watch slot {} age {:.2} s chr {:#x} pos {pos} hp {:?} snap {snap} our_cut={} hide={} raw={raw:?} in_set {in_set}/{total}",
-                peer.slot(),
-                age.as_secs_f32(),
-                chr.0,
-                chr.hp(),
-                crate::cutscene::active(),
-                crate::cutscene::peer_hide(),
-            ));
-        }
     }
 
     /// The peer back on their feet while our remote of it lies dead (the engine killed it
@@ -1921,7 +1856,7 @@ mod tests {
     }
 
     fn want(slot: u8, want: bool) -> NetWant {
-        NetWant { peer: PeerId(slot), want, hp: Some(100), cutscene: false }
+        NetWant { peer: PeerId(slot), want, hp: Some(100) }
     }
 
     #[test]
