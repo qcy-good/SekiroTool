@@ -2,6 +2,22 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.15-beta — 2026-12-14（第 106 条）
+
+**门同步：取回 1.3.9 的 `doors.rs`，并补上"按 E 之后门重新关上"的重开。** Boss 相关六个文件与 `persist.rs` 与 1.3.14 逐字节相同——这一版**不碰 Boss 行为**。
+
+- 现象：1.3.14 实测那局两端 `door 0`、**0 次** `the friend opened a door`，主机和客机都得自己重新开 Boss 房门。
+- 取证（1.3.14 日志）：门的同步其实**在跑**——客机播 ObjAct 动画 700300 / 700200 后，主机立刻打出 `doors: flag 11005136 / 11005125 / 11005400 counts as a door flag (the friend set it right after an ObjAct animation)`。但两条通道都被闸死：
+  - **入站 `friend_flag`**：`61000400 / 10_000_000 % 10` = **6**，那 14 个门的旗标**全是 group 6**，而 1.3.6 的 `map_flag` 只认 group 1 | 2 → `friend_flag` 一进门就 return。
+  - **出站 `EV_OBJACT`**：`should_sync_objact` 只放行 guard door，这一局两端 `door 0`。
+  - 而主机识别到的 `11005136`（group 1）只是**进度旗标**，对不上任何一扇门的 `Door.flag`，所以永远开不了门。
+- 改法一（取回 1.3.9 / `fb7c790` 的 `doors.rs`，+23 / −6）：`ONELOOP_DOORS` 14 个旗标 `61000400, 61000401, 61000402, 61000670, 61000701, 61100610, 61100690, 61100691, 61110602, 61110603, 61110604, 61110605, 61110703, 61110705` + `one_loop_door()`；`scan()` 把它们归进 `door_flags` 而不是 `non_door_flags`；`map_flag` 放行 group 6。**这 14 个旗标与 1.3.14 那局两端扫到的门旗标完全对得上**（主机 5 个 `6100xxxx`、客机 9 个 `6110xxxx / 6111xxxx`）——两端扫描时站在不同街区，所以集合不重叠，不是数据不一致。1.3.9 的 2 局实测里 `the friend opened a door … ok = true` 出现过 6 次。
+- 改法二（新增，+34 行）：`keep_open`（guard 2）原来**只把旗标写回 on，没有任何东西在 ObjAct 动画播完后把门模型重新打开**——`open_if_closed` 只在"朋友的旗标到达"和"休息 / 读档后"两个时机跑。这就是 1.3.11 的"按 E 之后门重新关上"。新增 `State.reopen: Vec<(u32, Instant, u8)>`：`keep_open` 触发时入队，`tick` 的新步骤 1b 在 `REOPEN_FIRST = 400 ms` 后重放开门，之后每 `REOPEN_EVERY = 600 ms` 重试、最多 `REOPEN_MAX = 6` 次（约 3.4 s）；**只在门确实还是关的**（`looks_open == Some(false)`）时重试，门已开或对象找不到就停。`reset()` 与读档时清空。
+- **仍未解决**：门开之后 ObjAct 的"E 开启"提示还在（重放只改模型动画与碰撞，没把 ObjAct 交互状态置成已完成）。这条需要 ObjAct 的交互状态字段，**尚未定位到**——1.3.15 只让按 E 之后门自动重新打开，不再需要手动再按一次。
+- 验证：`cargo check` 干净（仅既有的 rc.exe 警告）；`cargo test -p sekiro_coop --lib` **571 passed / 6 failed**（与基线同 6 条：doctor×2 / optmenu / optmenu_model / resync / settings，无新增，`doors` 测试全绿）；`git diff HEAD --name-only` 对 `enemies / nsession / ownfill / livesync / posture / puppetguard / persist` 输出为空。
+- 交付：`5,120,512` 字节 / SHA256 `A6980B6074AE599EECD6E338534D025D4584F74190FF8817763B5FF97EFCEEDE`，内嵌 `build 88b97eff8d`（与 tag `v1.3.15-beta` = 提交 `88b97ef` 对得上，先提交再编译）。按用户要求**不再备份 DLL**，直接覆盖部署。
+- **未双机实测**。下次看：①客机开门后，主机应出现 `doors: the friend opened a door: door flag 6xxxxxxx is on but its door (…) was closed here: opened (0x6BA910 ok = true, N so far)`；②主机按 E 之后，门应在 0.4–3.4 s 内自动重新打开，日志出现 `doors: our own ObjAct toggle closed a door the friend had opened: door flag … opened (… ok = true)`；③**不应**再出现"两端都要重新开 Boss 房门"。
+
 ## v1.3.14-beta — 2026-12-14（第 105 条）
 
 **修一条既有 bug：共享 Boss 的替身身体被 `persist` 的 dead-set 用 `ForceDead` 删掉（没有死亡动画）。** 1.3.13 的两项改动都不是成因。
