@@ -2,6 +2,24 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.18-beta — 2026-12-14（第 109 条）
+
+**Boss 死亡路径：客机拿走最后一命的瞬间，主机立即把自己的副本写死。顺带解开 `flaghold` 死锁、修掉 boss-share 日志预算整局不重置。** 门、过场、3 年前一律未动。
+
+- **1.3.17 双机实测结论**：两端 `build f22b38d581`；主机 = 客机 + 32 秒（用 `CUTSCENE_START` 校准）。四具身体**全部由客机处决**。用户报的两条症状在日志里一一对上：
+  - **① 一阶段延迟杀、没看到死亡/消散 = `1000800`**。主机 `1797258033 boss-share: friend 1 took the last life of 1000800 (lives 1 -> 0)` → `posture: friend 1 deathblow 1000800: lives 1 -> 0`，**之后主机全文没有 `friend 1 hit 1000800: hp 1 -> 0`**；`1797258041 ownfill: BOSS 1000800 take why=wanted_boss game_owned=1` → 255 ms 后 `drop why=dead or unloaded pos=None hp=None` → `1797258042 audit: boss / miniboss 1000800 died here`。**卡 9 秒**，而且是被游戏卸载掉的，不是死亡动画。
+  - **② 二阶段站着 = `1400132`**。客机 `1797258054 posture: own deathblow 1400132: lives 1 -> 0`；主机 `T host` 快照里 `E=1400132:…,1` 从 `1797258068` 一直保持 HP 1 到 `1797258148`（**约 80 秒**），中间 `1797258059` / `1797258122` 两次 `friend 1 hit 1400132: hp 1 -> 0` 都没生效；`1797258122 flaghold: peer's 9302 on (Lady Butterfly defeated) held: our entity 1400132 is still here at HP 1: a copy's kill (#1)`。从客机处决到主机自己补一刀（`1797258143`）**89 秒**，败北旗标 `1797258149` 才落地（95 秒）。
+- **根因（两条同源）**：客机处决的瞬间，它本地那具立刻死掉并离开 `boss_chrs()`，于是**客机再也不会为这具发 HP 报告**——`boss-share: our hit on X: hp 1 -> 0` 只在 `1400131` 那一帧抢到了（恰好在尸体离开列表之前），另外三具一条都没有。主机那具停在 **HP 1 / lives 0**，没有 HP 0 的写入来源；`posture::host_apply` 本身不写 HP 0，只清 lives 并返回 `apply_hp`，调用方要 `apply_hp && delta > 0` 才写，而 `delta` 来自客机累计的 `dealt_hp`——**客机一死这条链就断了**。
+- **死锁**：`cleanup_defeated_boss_body` 的门是 `enc.defeat_flag` 为真，而 `flaghold` 正是因为尸体还活着才扣住这个旗标——兜底清理永远等不到。
+- **改法一（根因）**：`shared_boss_host` 在 `host_apply` 之后，只要 `lives_before > 0 && lives_after == 0`（且不是我们自己的处决刚拿走这一命），立刻对本地那具写 HP 0。lives 此时已是 0，游戏的 setter 不会把 0 抬回 1（`posture::set_lives` 的注释：`HP 0 with lives left is floored back to 1 by the game's setter, so the death must clear the lives first`）。
+- **改法二（重试 + 兜底）**：写完读回，仍 `after > 0` 就进 `pending_death`；之后每 200 ms 重试一次、最多 15 次（3 秒），每次记一条 `BOSS_HP_WRITE`（`why=retryN before= after= lives=0 ok=`）。重试耗尽记一条 `BOSS_STUCK`（`entity= hp= lives=0 for=Ns retries=`），交给兜底清理。身体离开 `boss_chrs()` 时清除标记（同一 entity id 会在下次加载时回来）。
+- **改法三（解死锁）**：`cleanup_defeated_boss_body` 的旗标门加一条旁路——**`pending_death` 里的身体不需要败北旗标**，照常走 `BOSS_CLEANUP_DELAY` 后冻结下移。日志行同步区分 `defeat flag N true` 与 `defeat flag N held, the friend took this body's last life`。
+- **改法四（日志预算）**：`boss_shared.logs` / `cleanup_logs` 计数到 20 就整局不再涨（8 处共用、从不重置），于是长战斗第一分钟之后 boss-share 全线静默——这正是本轮一开始看不清的直接原因。现在改成 **10 秒一个窗口**，`shared_boss_frame` 开头按时间重置。
+- **新增两条 EVENT**：`BOSS_HP_WRITE` 与 `BOSS_STUCK`。`event()` 不受限流，下一局可以直接看出"写了 0 为什么没生效"。
+- 验证：`cargo check -p sekiro_coop --release` 干净（仅既有的 rc.exe 警告）；`cargo test -p sekiro_coop --lib` **571 passed / 6 failed**（doctor×2 / optmenu / optmenu_model / resync / settings，与基线同 6 条，**无新增**）；release 编译通过。
+- 交付：`5,145,600` 字节 / SHA256 `45222D3C1DC07D98805A37A860F472909E50405426C7E42332E4AB4A57E1123D`，内嵌 `build d1620fc843`（与 tag `v1.3.18-beta` 对得上）。不备份 DLL，游戏未运行，直接覆盖部署，部署后哈希与构建产物一致。
+- **未双机实测**。**下次看**：①`events.txt` 里 `BOSS_HP_WRITE` 的 `after=`——`after=0` 说明一次写死成功（问题消失）；`after=1` 说明游戏在抬回，15 次重试后 `BOSS_STUCK` 会给出 `for=` 秒数；②`1000800` 那一具是否还有 9 秒延迟；③客机侧替身最大血量错配（主机 `1400132` max 5182 / 客机 2591，客机报 `host hp 5182 clamped to 2591 (local body max)` 25 次）**本版未动**；④1.3.16 的两项门诊断仍未验证；⑤3 年前过场重播仍未测。
+
 ## v1.3.17-beta — 2026-12-14（第 108 条）
 
 **日志改造：新增 `events.txt` 毫秒时间线 + 接上 15 个 `EVENT` 调用点。门与 Boss 行为一字未改。** 用户支持"根上改造"——此前每轮只能看到下一个症状，因为诊断太薄。
