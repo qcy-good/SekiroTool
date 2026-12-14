@@ -403,6 +403,18 @@ fn flag_man() -> Option<usize> {
         .filter(|&fm| read::<u8>(fm + FM_BANK).unwrap_or(1) == 0)
 }
 
+/// Diagnostic read for the cutscene logs: one live flag, bank 0 only. `None` = the flag
+/// manager is not readable (title/loading), not "the flag is off".
+pub(crate) fn flag_value(id: u32) -> Option<bool> {
+    flag_man().map(|fm| get_flag(fm, id))
+}
+
+/// Diagnostic read: every live flag that is on in `start..=end` (bank 0 only).
+pub(crate) fn flags_on(start: u32, end: u32) -> Vec<u32> {
+    let Some(fm) = flag_man() else { return Vec::new() };
+    (start..=end).filter(|&id| get_flag(fm, id)).collect()
+}
+
 /// `EV_FLAG` / `EV_TALK_FLAG` payload `b` (PLAN-MULTIPLAYER P4): bit 0 the value, bits 1-3
 /// the slot of the player whose world wrote it (7 = unknown), bits 4-30 the sender's
 /// version. The host is the sequencer: a client's change reaches the other clients as a

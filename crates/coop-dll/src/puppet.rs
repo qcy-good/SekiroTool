@@ -887,6 +887,7 @@ impl Puppet {
         let friend_id = self.peers.first().map(|p| p.id);
         let wants = self.native.wants_for(&self.peers, here, in_world_since.elapsed(), connected);
         self.native.ensure_peers(player, &wants);
+        self.native.watch_remotes(&self.peers);
         self.native.tick(player, in_world_since.elapsed());
         let native_chr = friend_id.and_then(|id| self.native.remote_of_live(id));
         // The set's native remotes as they are now (created / removed just above).
@@ -907,7 +908,7 @@ impl Puppet {
         // The ghost is the fallback for at most one peer, the friend (`peers.first()`, whose
         // snapshots `Net::remote()` reads): only while no native remote stands for it and
         // the native path is off or failing for it.
-        let hide_peers = self.peers.iter().any(|p| p.cutscene);
+        let hide_peers = crate::cutscene::peer_hide() || self.peers.iter().any(|p| p.cutscene);
         let ghost_allowed = native_chr.is_none()
             && !hide_peers
             && (!crate::tuning::native_remote()

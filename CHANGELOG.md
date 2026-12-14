@@ -2,6 +2,19 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.11-beta — 2026-12-14（第 102 条）
+
+在 1.3.6 树上只加**日志已证明生效**的两项修复 + 四项只读诊断，用于一次双机实测定位剩余问题。不含第 99/100 条的 `hold_victory_flag`（实测无效）与 Boss 尸体清理（会污染大字测试）。
+
+- **Boss 房门同步**（`doors.rs`，与 `v1.3.9-beta` 字节一致，SHA256 `C43FD481…5C17`）：14 个已知 `OneLoop` 门纳入门同步，`map_flag` 扩到组 1/2/6。证据：1.3.6 的 20 局里 `the friend opened a door` 为 **0 次**，1.3.9 的 2 局里 **6 次**且全部 `0x6BA910 ok = true`。
+- **我方过场期间隐藏全部 peer + 结束后 2 秒宽限**（`native.rs` / `puppet.rs` / `cutscene.rs`）：`hide = p.cutscene || cutscene::peer_hide()`，`PEER_HIDE_GRACE = 2 s`。1.3.6 只有 `hide = p.cutscene`，日志显示 `native: CREATED` 比 `cutscene: end` 早 1 秒。宽限部分来自 `exp/1.3.10-peer-hide-grace`，此前未双机实测。
+- **诊断 1 · 大字探测器**（`native.rs::watch_remotes` + `log::line_ms`）：peer 的 native remote 创建后 6 秒内每 0.5 秒一行，带毫秒时间戳、remote 年龄/坐标/HP、对方快照动画、我方 `our_cut` / `hide` / `raw` 三态。
+- **诊断 2 · 过场旗标时间线**（`cutscene.rs` + `world.rs` + `ownworld.rs`）：过场 start/end/每秒打 `diag: cutscene`，含 `11105999`/`9302` 等关键旗标 live 值、`11105xxx`/`11005xxx` 全段亮灯、每个 peer 的 `cut/native/snap`；own-world 恢复写完打 `diag: own-world restore live after write`。**只读**，不含 `hold_victory_flag`。
+- **诊断 3 · Boss 半血**（`bossrules.rs`）：血条出现那一刻打 `diag: boss gauge-on`，含 hp/max、lives、persist 记录、击败/胜利旗标、`boss_persist_on_death`。用来区分"一命已被忍杀"与"血量被重置为未缩放值"。
+- **诊断 4 · 崩溃寄存器与栈**（`crash.rs`）：全 16 个寄存器 + 线程号 + 命名栈帧（所有模块，不只 `sekiro.exe`）+ 原始栈字；按 (code, address) 去重，重复每 5 秒最多一行。旧版 `MAX_REPORTS = 10` 让日志在第 10 条后失明——历史日志里"每簇恰好 10 条"是这个上限造成的，不是游戏行为。
+
+已知残留：胜利过场重播的门控旗标未定位（`11105999` 是结果旗标）；大字可能还有第三条路径；KERNEL32 访问违例簇未定性；客机偶发非正常退出。
+
 ## v1.3.6-beta — 2026-12-14（本地重建 = 第 96 条部署基线）
 
 按用户实测“这一版问题相对少”回到部署中的第 96 条构建（`5,130,752` / `BED16650…3BC7`），源码从 `v1.3.9-beta` 按各条 `说明.md` 清单逐条反删重建。

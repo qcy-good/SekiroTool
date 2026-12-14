@@ -15,12 +15,33 @@
 //!   of the world in the same block (`Tracker`). A cutscene that ends in another block moved us
 //!   on purpose and is never undone (1.0.6: tutorial Genichiro -> the temple fell into the void).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::game::{self, Chr, module_base, read, read_ptr};
 use crate::log;
 use crate::peers::PeerSet;
+use crate::world;
+
+/// Last time our own Remo was active, epoch ms. Used to keep peers hidden for a short
+/// grace period after the cutscene stops: the game clears the active bit a few frames before
+/// the animation / animation graph is ready, and a remote recreated on that frame stands in a
+/// default T-pose (host log (15) 1797079372: `native: CREATED` before `cutscene: end`).
+static LAST_ACTIVE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long after a cutscene ends before peers may be recreated. Long enough for the game to
+/// resume animation and for the next peer snapshot to carry an anim id, short enough not to
+/// leave the partner invisible after a normal cutscene.
+pub const PEER_HIDE_GRACE: Duration = Duration::from_millis(2000);
+
+/// True while our own cutscene is active, and for `PEER_HIDE_GRACE` after it stops.
+pub fn peer_hide() -> bool {
+    if active() {
+        return true;
+    }
+    let last = LAST_ACTIVE_MS.load(Ordering::Relaxed);
+    last != 0 && game::now_ms().saturating_sub(last) < PEER_HIDE_GRACE.as_millis() as u64
+}
 
 const REMO_IMP_RVA: usize = 0x3D8DC08;
 const REMO_MAN: usize = 0x8;
@@ -261,6 +282,8 @@ pub struct Cutscene {
     pin_frames: u32,
     pin_to: Option<[f32; 3]>,
     logged_peers: bool,
+    /// Last per-second diagnostic while a cutscene is running (either side) or in the grace.
+    diag_at: Option<Instant>,
 }
 
 /// What the frame task gives `Cutscene::tick`.
@@ -268,6 +291,53 @@ pub struct Frame<'a> {
     pub player: Chr,
     pub peers: &'a PeerSet,
     pub here: Option<i32>,
+}
+
+/// Compact live flag values for the cutscene diagnostics: the victory / boss / memory
+/// candidates first, then every flag that is on in the two blocks around them.
+fn diag_flags() -> String {
+    const KEY: [u32; 10] = [11105999, 9302, 11005800, 11000805, 11000899, 11005899, 11005802, 11005812, 11005641, 1101631];
+    let key = KEY.iter().map(|&id| format!("{id}={:?}", world::flag_value(id))).collect::<Vec<_>>().join(" ");
+    format!("{key} on11105={} on11005={}", diag_range(11105000, 11105999), diag_range(11005000, 11005999))
+}
+
+fn diag_range(start: u32, end: u32) -> String {
+    let on = world::flags_on(start, end);
+    if on.len() > 80 { format!("{:?}...({} on)", &on[..80], on.len()) } else { format!("{on:?}") }
+}
+
+fn diag_pos(p: Option<[f32; 3]>) -> String {
+    p.map(|p| format!("({:.1},{:.1},{:.1})", p[0], p[1], p[2])).unwrap_or_else(|| "-".into())
+}
+
+fn diag_peers(peers: &PeerSet) -> String {
+    peers
+        .iter()
+        .map(|p| {
+            let native = p.native.map(|c| format!("{:#x}", c.0)).unwrap_or_else(|| "-".into());
+            let snap = p
+                .snapshot
+                .map(|s| format!("hp{} b{} a{}", s.hp, s.block, s.anim))
+                .unwrap_or_else(|| "-".into());
+            format!("slot{} cut={} native={native} snap={snap}", p.id.slot(), p.cutscene)
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// One diagnostic line at a cutscene start/end and once per second while either side is in
+/// one. Everything here is a read: it must not change the cutscene's behaviour.
+fn log_cutscene_diag(when: &str, f: &Frame, active: bool, id: Option<i32>, any_peer: bool) {
+    log::line(&format!(
+        "diag: cutscene {when} id={id:?} active={active} peers_in={any_peer} hide={} block={:?} pos={} idol={} restore_age_ms={} flags [{}] peers [{}]",
+        peer_hide(),
+        f.here,
+        diag_pos(f.player.position()),
+        game::last_idol(),
+        crate::ownworld::last_restore_age().map(|d| d.as_millis()).unwrap_or(0),
+        diag_flags(),
+        diag_peers(f.peers)
+    ));
 }
 
 
@@ -293,8 +363,9 @@ impl Cutscene {
         if any_peer != self.logged_peers {
             self.logged_peers = any_peer;
             log::line(&format!(
-                "cutscene: peers in a cutscene: {:?}",
-                f.peers.iter().filter(|p| p.cutscene).map(|p| p.id.slot()).collect::<Vec<_>>()
+                "cutscene: peers in a cutscene: {:?}; diag peers [{}]",
+                f.peers.iter().filter(|p| p.cutscene).map(|p| p.id.slot()).collect::<Vec<_>>(),
+                diag_peers(f.peers)
             ));
         }
         let slot = crate::native::pin_slot(f.peers.me());
@@ -312,6 +383,9 @@ impl Cutscene {
             }
         }
         let active = active();
+        if active {
+            LAST_ACTIVE_MS.store(game::now_ms(), Ordering::Relaxed);
+        }
         let id = (active && !self.tracker.running()).then(remo_id).flatten();
         let peers: Vec<(i32, [f32; 3])> = f.peers.iter().filter_map(|p| p.snapshot.map(|s| (s.block, s.pos))).collect();
         let out = self.tracker.step(&Sample {
@@ -327,9 +401,23 @@ impl Cutscene {
         });
         if let Some(id) = out.started {
             log::line(&format!("cutscene: start id {}", id.map_or("?".to_owned(), |i| i.to_string())));
+            log_cutscene_diag("start", &f, active, id, any_peer);
         }
         if let Some(d) = out.ended {
             log::line(&format!("cutscene: end after {:.1} s", d.as_secs_f32()));
+            log::line(&format!(
+                "cutscene: peer hide grace {:.1} s after the cutscene (T-pose guard)",
+                PEER_HIDE_GRACE.as_secs_f32()
+            ));
+            log_cutscene_diag("end", &f, active, None, any_peer);
+        }
+        // Once per second while either side is in a cutscene, and through the grace window:
+        // this is where a recreated remote stands in a T-pose.
+        if (active || any_peer || peer_hide())
+            && self.diag_at.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+        {
+            self.diag_at = Some(now);
+            log_cutscene_diag("tick", &f, active, None, any_peer);
         }
         if let Some((why, start)) = out.replace {
             let ok = f.player.set_position(start.pos, start.angle);

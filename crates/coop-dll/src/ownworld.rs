@@ -218,6 +218,14 @@ const QUEST_BASE_NO_LOAD: Duration = Duration::from_secs(60);
 
 /// When the last boss defeat was seen (`game::now_ms`), set by `note_defeat`.
 static DEFEAT_MS: AtomicU64 = AtomicU64::new(0);
+/// When the last own-world restore finished (`game::now_ms`), for the cutscene diagnostics.
+static RESTORE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// How long ago the last own-world restore finished (`None` before the first one).
+pub(crate) fn last_restore_age() -> Option<Duration> {
+    let at = RESTORE_MS.load(Ordering::Acquire);
+    (at != 0).then(|| Duration::from_millis(game::now_ms().saturating_sub(at)))
+}
 
 /// A boss fell (ours: bossrules.rs HandleBossDefeat; the friend's: world.rs `EV_BOSS(2)`).
 /// The flags switched on around it are session progress (`Category::BossDefeat`).
@@ -1705,6 +1713,15 @@ impl State {
             *by_cat.entry(name).or_insert(0) += 1;
         }
         log::line(&format!(
+            "diag: own-world restore live after write: 11105999={:?} 9302={:?} 11005800={:?} 11000805={:?} 11000899={:?} 11005899={:?}",
+            world::flag_value(11105999),
+            world::flag_value(9302),
+            world::flag_value(11005800),
+            world::flag_value(11000805),
+            world::flag_value(11000899),
+            world::flag_value(11005899)
+        ));
+        log::line(&format!(
             "own world: RESTORED save slot {}: {written} records written ({missing} not resolvable), {set} progress flags merged {by_cat:?} {:?}, {} quest units ({quest_set} flags on), {} per-player flags kept, {skipped} skipped, {} join snapshots, {:.1} ms",
             a.slot,
             a.progress.iter().take(40).collect::<Vec<_>>(),
@@ -1805,6 +1822,7 @@ impl State {
 
     /// The session's file is used up: delete it and forget the session.
     fn finish_restore(&mut self, slot: i32) {
+        RESTORE_MS.store(game::now_ms(), Ordering::Release);
         let path = path_for(slot);
         match std::fs::remove_file(&path) {
             Ok(()) => log::line(&format!("own world: {} deleted", path.display())),

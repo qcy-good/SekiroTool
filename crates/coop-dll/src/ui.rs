@@ -231,7 +231,12 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// guard, long-throw lock extension up to 12 s) and player-to-player consumable/upgrade item drop & pickup.
 /// 1.3.7-beta: cutscene / final-deathblow T-pose diagnostics, one-shot live re-apply of
 /// `11105999` after an own-world reload, and a version-bump rule for every update.
-pub const MOD_VERSION: &str = "1.3.6-beta";
+/// 1.3.11-beta: back on the 1.3.6 tree plus two fixes the 1.3.9 / 1.3.10 logs proved work
+/// (OneLoop boss doors synced from the friend's flag, all peers hidden while *our* cutscene
+/// runs and for 2 s after it) and four read-only diagnostics (T-pose watch with ms timestamps,
+/// cutscene flag timeline, boss gauge-on HP / lives / persist record, full crash registers and
+/// stack with per-address de-duplication).
+pub const MOD_VERSION: &str = "1.3.11-beta";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.
