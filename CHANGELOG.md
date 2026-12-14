@@ -2,6 +2,31 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.22-beta — 2026-12-14（第 113 条）
+
+**让 Boss 正常被处决、正常死亡消失，不再靠“移走/隐藏尸体”收尾。** 客机处决最后一命时，把主机副本剩余的 HP 放进**同一份处决伤害报告**；主机 `host_apply` 清 lives 后，由游戏自己的 HP setter 当帧把 HP 降到 0，游戏自己播死亡动画并移除。撤回 1.3.20 的“HP 0 替身也清”和 1.3.21 的“旗标一亮立即移走”；**HP 0 是自然死亡，永不碰**。门、过场、events、flaghold/body_up、No23 latch 全部保留；**双倍敌人保持启用**。
+
+- **依据（1.3.17 实测 `build f22b38d581`，2026-12-14 22:20）**：同一局中，只有 `1400131` 的主机处理同时出现 `friend 1 report 1400131: deathblows +1` 和 `friend 1 hit 1400131: hp 1 -> 0`，随后快照 `1400131=0`、`audit: boss / miniboss 1400131 died here`，走的是正常死亡；`1000800` / `1000810` / `1400132` 只收到 deathblow、没带上同一份最终 HP，主机快照一直停在 HP 1，后续 `friend hit ... hp 1 -> 0` 也仍被游戏钳在 1。第一版（17:45，`build 1eb8fa6366`）同场四具都随最终 HP 归 0 消失；后来的 `persist` 跳过 ForceDead、`pending_death`、清理移尸一层层兜底，只是把“最后 HP 没送到”的症状藏起来。
+- **改法**：`BossShared` 增加 `host_hp_seen`，记住主机最近上报的 Boss HP；`shared_boss_client` 检测到**我方处决拿走最后一命**且主机没有同时判死时，计算 `final_deathblow_hp_damage(host_hp_left, local_hp, host_dead)`，把它加进本帧 `dealt_hp`。同一份 `DamageReport` 带 deathblow 和剩余 HP 到主机；主机先清 lives，再用自己的 HP setter 把 HP 打到 0，正常播死亡。**不调用 ForceDead、不冻结、不搬移。**
+- **清理门回退**：`defeated_body_cleanup_wanted` 恢复为 `(击败旗标已亮 || pending_death) && HP > 0`，`BOSS_CLEANUP_DELAY` 恢复为 3 秒；只保留“真的还站着不走”的兜底，正常的 HP 0 死亡（正牌与替身一样）一律不碰。1.3.20 的 `is_stand_in` HP 0 放行和 1.3.21 的 `Duration::ZERO` 均撤回。
+- **保留不改**：`SOFT_FAILS_LATCH = 1`（No23 latch 防双侧 `0x1fcb4f3` 崩溃）、门同步/诊断、过场 peer 隐藏、`events.txt`、`flaghold` / `body_up`。**双倍敌人与快速归佛和双倍敌人修补保持 `enabled = true`**。
+- 验证：`cargo test -p sekiro_coop --lib` **576 passed / 6 failed**（doctor×2 / optmenu / optmenu_model / resync / settings 既有红）；新增 `final_deathblow_report_carries_the_hosts_remaining_hp` 与 HP 0 不清理单测通过；release 编译通过。
+- 交付：`5,053,952` / SHA256 `D3C899F58085F878D4966257EFBE4F1D106419728068AA4C0A778F5EAAAB53F4`，内嵌 `build 00473e4e4b`（对应代码提交 `00473e4`），已部署且哈希一致。
+- **未双机实测**。**下次看**：客机应出现 `boss-share: final deathblow on {id} carries {n} host HP in the same report` 和 `EVENT BOSS_FINAL_HP`；主机同帧应出现 `friend 1 hit {id}: hp 1 -> 0`，然后正常死亡；不应再出现 `defeated boss body ... frozen and moved 1000 m below` / `cleanup candidate`。若主机仍停 HP 1，请保留同秒的 `friend report`、`posture: friend deathblow`、`friend hit` 和 `BOSS_HP_WRITE` 行。
+
+## v1.3.21-beta — 2026-12-14（第 112 条，**被否决的中间构建**）
+
+> **不要使用或打 tag。** 该构建把“击败旗标已亮的所有 HP 0 Boss 身体立即移到地下”，用户明确否决：要 Boss 正常被处决、正常消失，不是用清理代替。1.3.22 已撤回这一方向。
+
+**（错误方向的记录）修 1.3.20 实测仍存在的“Boss 已结束、血条已消失，但正牌分身/双倍敌人替身还站在场上”**：击败旗标一亮，本场所有仍加载且 `lives = 0` 的 Boss 身体立即清走，不再等 3 秒、不再只清替身；1.3.20 的 No23 latch（防双侧 `0x1fcb4f3` 崩溃）和各版已解决的门、过场、日志、9302 判定全部保留。**双倍敌人保持启用**。
+
+- **1.3.20 双机实测（`build dace533b64`，双倍敌人开）**：`log (7).txt` / `events (3).txt` 显示客户端 `1797262277` 离开并恢复自己世界后正常退出（`SESSION_END`），没再出现 `0x1fcb4f3`，说明 1.3.20 的 latch 修复有效。但 `1797262248` 的 `flag 9302 on` 行是 `ring=1000810 hp Some(0) lives Some(0), stand-in 1400131 hp 0, stand-in 1400132 hp 0`；旧的 `defeated_body_cleanup_wanted` 只放行 `is_stand_in` 的 HP 0 替身，正牌 1000810 被“HP 0 = 自然死亡”跳过，替身又要等 `BOSS_CLEANUP_DELAY = 3 s`，所以血条已经没了、截图里还能看到两只站着的 Lady Butterfly。**对照第一版（17:45，`build 1eb8fa6366`）**：同场同样有 1400131/1400132，但它们都正常从 `hp 1 -> 0` 并消失，9302 在全部死后才亮；后来 `persist` 跳过 ForceDead、`body_up`/`pending_death`/延迟清理一层层兜底，才产生这个残留窗口。
+- **改法**：`defeated_body_cleanup_wanted(hp, defeat_flag, pending)`：旗标已亮时，任何仍加载的 `lives == 0` 的 Boss 身体都可清（正牌分身或替身、HP 0 或 HP 1 一视同仁）；旗标未亮时只保留对 `pending_death` 且 HP > 0 的身体的宽限清理。`BOSS_CLEANUP_DELAY = Duration::ZERO`，不再等 3 s。清理动作仍是冻结、`make_puppet`、移到地下 1000 m，不用 ForceDead。
+- **保留不动**：`SOFT_FAILS_LATCH = 1`（No23 首次失败即 latch、防双侧崩溃）、门同步/门诊断、过场 peer 隐藏、`events.txt`、`flaghold`/`body_up`。**双倍敌人与快速归佛和双倍敌人修补保持 `enabled = true`**（用户固定配置，不是 bug）。
+- 验证：`cargo test -p sekiro_coop --lib` **575 passed / 6 failed**（doctor×2 / optmenu / optmenu_model / resync / settings 为既有红，无新增）；新增/替换的清理单测覆盖“旗标亮时 HP 0 正牌身体也可清、开战期间不清、延迟为 0”。release 编译通过。
+- 交付：`5,039,616` 字节 / SHA256 `57734B9F50EC91133C789C5562CA4032A0A33000743F09BCD6A9EC1164BBFCC0`，内嵌 `build d4d14e8b3a`（与代码提交 `d4d14e8` 对得上），已覆盖部署且哈希一致。
+- **未双机实测**。**下次看**：旗标亮起同帧应出现 `cleanup candidate 1000810 / 1400131 / 1400132` 并紧接 `moved 1000 m below`（没有 3 秒间隔）；画面里 Boss 血条消失后不应再看到站着的 Lady Butterfly；若仍有残留，记录它是哪个 entity id 以及是否 `lives > 0`（那就不是清理能碰的身体）。
+
 ## v1.3.20-beta — 2026-12-14（第 111 条）
 
 **1.3.19 双机实测确认 Boss 旗标链路已通，但留下两个收尾问题：击败旗标亮起时两只 `双倍敌人` 替身仍以 HP 0 留在世界内；以及 Boss 过场后原生会话 No23 失败，双方在离场/恢复自己世界时同时崩在 `sekiro.exe+0x1fcb4f3`。本版各修一处，崩溃修复待双机复测。** 门、过场、3 年前、奖励与共享 Boss 血量判定均未改。
