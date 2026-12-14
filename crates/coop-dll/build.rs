@@ -8,6 +8,14 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
+    // Cargo re-runs a build script only when something it was told to watch changes. With no
+    // rerun-if-changed at all it watched the package, and a commit touches nothing under
+    // src/ -- so a build right after `git commit` kept the previous HEAD and the DLL
+    // reported a stale `build <hash>` (the v1.3.17-beta build embedded dbb7b108b7, the
+    // commit before it). Watching .git makes "commit, then build" mean what it says.
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=../../.git");
     let hash = Command::new("git")
         .args(["rev-parse", "--short=10", "HEAD"])
         .output()

@@ -21,11 +21,26 @@ fn path() -> PathBuf {
 /// so an append-only log cannot fill the disk over weeks of play.
 const MAX_LOG_BYTES: u64 = 8 << 20;
 
+fn events_path() -> PathBuf {
+    #[cfg(test)]
+    let base = std::env::temp_dir();
+    #[cfg(not(test))]
+    let base = crate::settings::data_dir();
+    base.join("events.txt")
+}
+
+/// The event timeline is tiny next to the 8 MiB log, so it keeps far more before it rolls.
+/// It is also the file that must not lose the lines a diagnosis depends on: the main log
+/// rotates under noise, this one only ever holds `EVENT` lines.
+const MAX_EVENTS_BYTES: u64 = 32 << 20;
+
 /// The open log (v8.6): opened once, not per line. Open + close per line ran on the game
 /// thread (create_dir_all, CreateFile, the virus scanner's look at every close) for each of
 /// the ~7 lines a second. Unbuffered, so a crash loses nothing; std shares read / write /
 /// delete, so the uploader can copy it while the game runs.
 static FILE: Mutex<Option<File>> = Mutex::new(None);
+/// The event timeline, same "opened once" pattern as the main log.
+static EVENT_FILE: Mutex<Option<File>> = Mutex::new(None);
 
 fn open() -> Option<File> {
     let path = path();
@@ -45,6 +60,39 @@ const CLOCK_EVERY_SECS: u64 = 600;
 
 fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn open_events() -> Option<File> {
+    let path = events_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_EVENTS_BYTES) {
+        let _ = fs::rename(&path, path.with_file_name("events.old.txt"));
+    }
+    OpenOptions::new().create(true).append(true).open(&path).ok()
+}
+
+/// `[{secs}.{millis:03}] {msg}` into events.txt. The main log stays second-resolution on
+/// purpose: `coop-audit`'s parser wants only digits inside the brackets and
+/// `classify_previous` reads the main log's tail. Ordering two things inside one second
+/// (`cutscene: end` vs `native: CREATED`) is exactly what this file is for.
+fn write_event_raw(ms: u64, msg: &str) {
+    let mut buf = String::with_capacity(msg.len() + 32);
+    let _ = writeln!(buf, "[{}.{:03}] {msg}", ms / 1000, ms % 1000);
+    let mut g = EVENT_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.is_none() {
+        *g = open_events();
+    }
+    if let Some(f) = g.as_mut()
+        && f.write_all(buf.as_bytes()).is_err()
+    {
+        *g = None;
+    }
 }
 
 fn write_raw(secs: u64, msg: &str) {
@@ -68,16 +116,24 @@ fn write_raw(secs: u64, msg: &str) {
 /// the other threads already gone, one of them may have died holding the lock) and in the
 /// unhandled-exception filter. Busy lock: the line goes through a handle of its own.
 pub fn line_nowait(msg: &str) {
+    let ms = now_ms();
     let mut buf = String::with_capacity(msg.len() + 24);
-    let _ = writeln!(buf, "[{}] {msg}", now_secs());
+    let _ = writeln!(buf, "[{}] {msg}", ms / 1000);
     if let Ok(mut g) = FILE.try_lock()
         && let Some(f) = g.as_mut()
     {
         let _ = f.write_all(buf.as_bytes());
-        return;
-    }
-    if let Ok(mut f) = OpenOptions::new().append(true).open(path()) {
+    } else if let Ok(mut f) = OpenOptions::new().append(true).open(path()) {
         let _ = f.write_all(buf.as_bytes());
+    }
+    // The exit and crash lines are the last thing a session writes: the timeline has to
+    // survive the process going away, so it gets its own handle here too.
+    if msg.starts_with("EVENT ")
+        && let Ok(mut f) = OpenOptions::new().create(true).append(true).open(events_path())
+    {
+        let mut b = String::with_capacity(msg.len() + 32);
+        let _ = writeln!(b, "[{}.{:03}] {msg}", ms / 1000, ms % 1000);
+        let _ = f.write_all(b.as_bytes());
     }
 }
 
@@ -94,15 +150,20 @@ pub fn line(msg: &str) {
 }
 
 /// `EVENT <kind> <detail>`: the compact timeline for offline analysis. Never rate limited.
-/// Planned kinds (other modules adopt it later): BOSS_START, BOSS_END, DEATH, WIPE, REST, LOAD, RELEASE.
-/// Already used: SESSION_START.
+/// Kinds in use: SESSION_START, SESSION_END, CUTSCENE_START, CUTSCENE_END, NATIVE_CREATED,
+/// NATIVE_REMOVED, DOOR_OPENED, DOOR_TOGGLED, DOOR_REOPEN, BOSS_STANDIN, BOSS_LAST_LIFE,
+/// BOSS_DEFEAT_FLAG, BOSS_BODY_SPARED.
+/// Goes to the main log (second resolution, unchanged format) and to `events.txt`
+/// (millisecond resolution, never mixed with noise).
 pub fn event(kind: &str, detail: &str) {
-    let secs = now_secs();
-    if detail.is_empty() {
-        write_raw(secs, &format!("EVENT {kind}"));
+    let ms = now_ms();
+    let line = if detail.is_empty() {
+        format!("EVENT {kind}")
     } else {
-        write_raw(secs, &format!("EVENT {kind} {detail}"));
-    }
+        format!("EVENT {kind} {detail}")
+    };
+    write_raw(ms / 1000, &line);
+    write_event_raw(ms, &line);
 }
 
 /// Seconds east of UTC of the local time zone now (0 if it cannot be read).

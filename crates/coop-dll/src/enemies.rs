@@ -529,6 +529,7 @@ impl Enemies {
                         self.boss_shared.logs += 1;
                         log::line(&format!("boss-share: our own deathblow took the last life of {id}: reward stays here"));
                     }
+                    log::event("BOSS_LAST_LIFE", &format!("entity={id} who=ours reward=here"));
                 } else {
                     // This life was ours; the next one is open again (double bosses: the
                     // friend may take the other body's last life).
@@ -567,6 +568,7 @@ impl Enemies {
                         "boss-share: friend {} took the last life of {id} (lives {lives_before} -> 0): reward stays there",
                         from.slot()
                     ));
+                    log::event("BOSS_LAST_LIFE", &format!("entity={id} who=friend{} reward=there", from.slot()));
                 }
             } else if db_new > 0 && db_new < lives_before {
                 // The friend took one of several lives; the next life is a new contest,
@@ -683,12 +685,14 @@ impl Enemies {
                         self.boss_shared.logs += 1;
                         log::line(&format!("boss-share: host took the last life of {id}: reward stays there"));
                     }
+                    log::event("BOSS_LAST_LIFE", &format!("entity={id} who=host reward=there"));
                 } else {
                     crate::bossrules::allow_boss_reward(id);
                     if self.boss_shared.logs < 20 {
                         self.boss_shared.logs += 1;
                         log::line(&format!("boss-share: our deathblow took the last life of {id}: reward stays here"));
                     }
+                    log::event("BOSS_LAST_LIFE", &format!("entity={id} who=ours reward=here"));
                 }
             } else if lives_before > lives_after && lives_after > 0 {
                 // Our own non-final life took the phase: open the next life's reward.

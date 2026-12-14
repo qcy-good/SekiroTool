@@ -610,6 +610,7 @@ fn open_if_closed(s: &mut State, d: &Door, why: &str) -> bool {
             d.flag, d.handle, d.slot, d.index, n
         )
     });
+    log::event("DOOR_OPENED", &format!("flag={} why={why} ok={ok} handle={:#x}", d.flag, d.handle));
     ok
 }
 
@@ -657,6 +658,7 @@ pub fn keep_open(id: u32) -> bool {
         s.kept_on += 1;
         let n = s.kept_on;
         note_log(s, || format!("doors: our ObjAct toggled door flag {id} off, but the friend had opened it: kept on ({n} so far)"));
+        log::event("DOOR_TOGGLED", &format!("flag={id} kept_on=true n={n}"));
         // The flag alone is not enough: the toggle's animation already closed the model.
         if s.reopen.len() < 32 && !s.reopen.iter().any(|(f, _, _)| *f == id) {
             s.reopen.push((id, now + REOPEN_FIRST, 0));
@@ -924,6 +926,7 @@ pub fn tick(peer_anims: &[(u8, i32)], in_world_for: Duration) {
                 note_log(s, || {
                     format!("doors: reopen try {}/{} for door flag {f}: {verdict}; before: {b}", tries + 1, REOPEN_MAX)
                 });
+                log::event("DOOR_REOPEN", &format!("flag={f} try={} verdict={verdict} before={b}", tries + 1));
                 if still_closed && tries + 1 < REOPEN_MAX && s.reopen.len() < 32 {
                     s.reopen.push((f, now + REOPEN_EVERY, tries + 1));
                 }

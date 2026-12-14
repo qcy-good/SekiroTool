@@ -349,10 +349,13 @@ impl Cutscene {
             connected: !f.peers.is_empty(),
         });
         if let Some(id) = out.started {
-            log::line(&format!("cutscene: start id {}", id.map_or("?".to_owned(), |i| i.to_string())));
+            let id = id.map_or("?".to_owned(), |i| i.to_string());
+            log::line(&format!("cutscene: start id {id}"));
+            log::event("CUTSCENE_START", &format!("id={id}"));
         }
         if let Some(d) = out.ended {
             log::line(&format!("cutscene: end after {:.1} s", d.as_secs_f32()));
+            log::event("CUTSCENE_END", &format!("after={:.3}", d.as_secs_f32()));
         }
         if let Some((why, start)) = out.replace {
             let ok = f.player.set_position(start.pos, start.angle);

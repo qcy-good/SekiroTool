@@ -723,6 +723,7 @@ fn create(player: Chr) -> Result<Remote, String> {
         "native: CREATED {p:#x} {} (PGD slot {idx} at {pgd:#x}, playerNo {player_no}, CharaInitParam {CHARA_INIT_ROW})",
         class(Some(p))
     ));
+    log::event("NATIVE_CREATED", &format!("pgd={idx} player={player_no}"));
     Ok(Remote { chr, kind: Kind::Loopback, pgd_idx: idx, pgd, player_no, since: Instant::now(), late_logged: false, seen_in_set: false, dress_due: None, peer: None, look: None })
 }
 
@@ -988,6 +989,10 @@ impl Native {
             r.chr.0,
             r.since.elapsed().as_secs_f32()
         ));
+        log::event(
+            "NATIVE_REMOVED",
+            &format!("peer={} why={why} age={:.3}", peer.slot(), r.since.elapsed().as_secs_f32())
+        );
         delete_chr(&r);
     }
 

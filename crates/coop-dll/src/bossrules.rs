@@ -1883,6 +1883,7 @@ impl BossRules {
                     "boss: entity {e} sits on a {} body (same max HP {hp}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
                     enc.name
                 ));
+                log::event("BOSS_STANDIN", &format!("entity={e} enc={} hp={hp}", enc.name));
             }
         }
     }
@@ -3131,8 +3132,10 @@ impl BossRules {
                             log::line(&format!(
                                 "boss: defeat flag {id} on ({by}) but entity {body} is still alive at HP {hp} [{ring}]: a copy's kill, the fight goes on"
                             ));
+                            log::event("BOSS_DEFEAT_FLAG", &format!("flag={id} by={by} body={body} hp={hp} ring={ring} verdict=copy_kill"));
                         } else {
                             let name = enc.map_or("?", |x| x.name);
+                            log::event("BOSS_DEFEAT_FLAG", &format!("flag={id} by={by} entity={e} ring={ring} verdict=defeated"));
                             log::line(&format!("boss: defeat flag {id} on ({name}, entity {e}) [{ring}] ({by})"));
                             self.flag_defeat = Some((e, now));
                             crate::keyitems::note_defeat_flag();

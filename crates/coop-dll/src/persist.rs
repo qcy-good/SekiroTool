@@ -898,6 +898,7 @@ fn scan(st: &mut State, enemies: &Enemies, in_world_for: Duration) {
                     st.log(format!(
                         "dead-set: {id} is a boss body still in its fight: no ForceDead, the boss-share mirror kills it"
                     ));
+                    crate::log::event("BOSS_BODY_SPARED", &format!("entity={id}"));
                 }
                 continue;
             }
