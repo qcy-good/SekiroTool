@@ -414,6 +414,8 @@ struct State {
     /// Doors our own ObjAct toggle closed although the friend had opened them: queued to
     /// be replayed open again `(flag, next try at, tries so far)`.
     reopen: Vec<(u32, Instant, u8)>,
+    /// A synced door's raw ObjAct info was dumped once (looking for its param row id).
+    dumped: bool,
     /// ObjActs currently running on our previous poll `(block slot, index)`.
     running_prev: HashSet<(i32, i32)>,
     /// Locally triggered `(block slot, index)` queued to be sent via `EV_OBJACT`.
@@ -546,6 +548,42 @@ fn looks_open(d: &Door) -> Option<bool> {
     let anim = read::<u32>(obj + OBJ_ANIM)?;
     let flags = read::<u8>(obj + OBJ_ANIM_FLAGS)?;
     Some(anim == req[6] && flags & 4 != 0)
+}
+
+fn hex(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len() * 2);
+    for x in b {
+        out.push_str(&format!("{x:02x}"));
+    }
+    out
+}
+
+/// One-time raw dump of a synced door's ObjAct info and its state object. No field we know
+/// exposes the `OBJ_ACT_PARAM_ST` row id, and without it the qualification fields
+/// (`sp_qualified_*`, which gate the "E" prompt) cannot be reached for one door. The row
+/// id is a small integer somewhere in these bytes: this dump is what finds it.
+fn dump_info_once(s: &mut State, d: &Door) {
+    if s.dumped {
+        return;
+    }
+    s.dumped = true;
+    let mem = &GameMem;
+    let Some(infos) = mem.ptr(d.block + BLOCK_INFOS) else {
+        return;
+    };
+    let at = infos + INFO_STRIDE * d.index.max(0) as usize;
+    let mut buf = [0u8; INFO_STRIDE];
+    if !mem.bytes(at, &mut buf) {
+        return;
+    }
+    log::line(&format!("doors: dump door flag {} info @ {:#x} ({} bytes): {}", d.flag, at, INFO_STRIDE, hex(&buf)));
+    let state = le_ptr(&buf, INFO_STATE);
+    if state >= 0x10000 {
+        let mut sb = [0u8; 0x80];
+        if mem.bytes(state, &mut sb) {
+            log::line(&format!("doors: dump door flag {} state @ {:#x} (0x80 bytes): {}", d.flag, state, hex(&sb)));
+        }
+    }
 }
 
 /// Opens `d` like the game replays a friend's ObjAct, unless it is open or running.
@@ -821,7 +859,8 @@ pub fn tick(peer_anims: &[(u8, i32)], in_world_for: Duration) {
                     continue; // not a walked door, or its block is not loaded here
                 }
                 s.friend_on.insert(f);
-                for d in mine {
+                for d in &mine {
+                    dump_info_once(s, d);
                     open_if_closed(s, d, "the friend opened a door");
                 }
             }
@@ -852,6 +891,21 @@ pub fn tick(peer_anims: &[(u8, i32)], in_world_for: Duration) {
                 if mine.is_empty() {
                     continue; // not a walked door, or its block is not loaded here
                 }
+                // What each door looked like before we touched it: the only place that
+                // answers "did the E press really close it?".
+                let before: Vec<String> = mine
+                    .iter()
+                    .map(|d| {
+                        format!(
+                            "[slot {} idx {} running {} flag_on {} looks_open {:?}]",
+                            d.slot,
+                            d.index,
+                            d.running,
+                            crate::game::event_flag(d.flag).unwrap_or(false),
+                            looks_open(d)
+                        )
+                    })
+                    .collect();
                 let mut opened = false;
                 for d in &mine {
                     opened |= open_if_closed(s, d, "our own ObjAct toggle closed a door the friend had opened");
@@ -859,6 +913,17 @@ pub fn tick(peer_anims: &[(u8, i32)], in_world_for: Duration) {
                 // Retry only while a door still looks closed (the toggle's animation may
                 // still be running); an open or missing object never needs another try.
                 let still_closed = !opened && mine.iter().any(|d| matches!(looks_open(d), Some(false)));
+                let verdict = if opened {
+                    "opened"
+                } else if still_closed {
+                    "still closed, retry"
+                } else {
+                    "nothing to do"
+                };
+                let b = before.join(" ");
+                note_log(s, || {
+                    format!("doors: reopen try {}/{} for door flag {f}: {verdict}; before: {b}", tries + 1, REOPEN_MAX)
+                });
                 if still_closed && tries + 1 < REOPEN_MAX && s.reopen.len() < 32 {
                     s.reopen.push((f, now + REOPEN_EVERY, tries + 1));
                 }
