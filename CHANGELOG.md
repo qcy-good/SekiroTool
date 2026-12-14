@@ -2,6 +2,14 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.6-beta — 2026-12-14（本地重建 = 第 96 条部署基线）
+
+按用户实测“这一版问题相对少”回到部署中的第 96 条构建（`5,130,752` / `BED16650…3BC7`），源码从 `v1.3.9-beta` 按各条 `说明.md` 清单逐条反删重建。
+
+- 删掉：第 97 的 `diag: cutscene` 每秒诊断、`11105999` 重载后补写、`RESTORE_MS`/`last_restore_age`、`world::flag_value`/`flags_on`；第 99 的 `ONELOOP_DOORS`+`one_loop_door`、`map_flag` 组 6、`VICTORY_HOLD` 600 s 保持与 `REAPPLY_VICTORY`、`cleanup_defeated_boss_body`；第 100 的 `own_cutscene` 隐藏与 ghost despawn；第 101 只留 `exp` 分支。
+- 保留：共享 Boss 主流程（第 92 条）、客机处决申领、最后一击方发奖、第 96 的“peer 快照 cutscene 时隐藏原生 remote”。
+- 与部署 DLL 的差异：重建产物 `5,138,432` 字节，比部署 DLL 大 7,680；DLL 字符串双向核对（`diag:`/`cleanup`/`VICTORY_HOLD`/`T-pose`/`one loop` 两版都无，15 条功能串两版都有），差异来自 Rust 内联/布局，非功能代码。部署 DLL 保持不动。
+
 ## v1.3.9-beta — 2026-12-12
 
 共享 Boss 的可用版本，双机实测“各自打倒 boss、各自处决，双方都能看到对方的处决动作、boss 被处决和死亡消失”。
@@ -28,10 +36,10 @@
 - 打包规则取消 zip，联机只交付 DLL。
 - 未单独提交；代码包含在 `v1.3.9-beta` tag 中。
 
-## v1.3.6-beta — 2026-11-21（上游基线）
+## upstream-v1.3.6-beta — 2026-11-21（上游基线）
 
-- 上游 xClouD `CooP-Sekiro` 的原始提交 `6c6b9df`，本地仓库的历史起点。MIT 许可证。
-- 本地在此之上的汉化、菜单/脚本修复、共享 Boss 等改动都从这一版开始累积。
+- 上游 xClouD `CooP-Sekiro` 的原始提交 `6c6b9df`，本地仓库的历史起点（tag 名为 `upstream-v1.3.6-beta`，与本地重建的 `v1.3.6-beta` 区分）。MIT 许可证。
+- 上游原树没有本地的共享 Boss、汉化、菜单修复；这些都在 6c6b9df 之后累积到第 96 条。
 
 ## 实验分支（不进 main）
 
