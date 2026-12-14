@@ -2,6 +2,23 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.16-beta — 2026-12-14（第 107 条）
+
+**两项只读诊断：重开路径每次尝试记一行 + 首个被朋友打开的门做一次性原始字节转储。** 1.3.15 的门行为与 Boss 行为一字未改。
+
+- **1.3.15 双机实测结论（本轮最重要的信息）**：主机 `log.txt` session `1797255976`、客机 `log (3).txt` session `1797255957`，两端都是 `v1.3.15-beta build 88b97eff8d`。
+  - **门同步生效**：主机 4 次 `doors: the friend opened a door: door flag {61000402, 61000701, 61000400, 61100610} … opened (0x6BA910 ok = true, N so far)`（@1797256077 / 1797256080 / 1797256090 / 1797256197）。
+  - **1.3.14 的 `persist` 门验证通过**（这正是 1.3.13 那个"客机先处决替身"的场景）：主机 `1797256127 boss-share: friend 1 took the last life of 1400131` → `1797256127 dead-set: 1400131 is a boss body still in its fight: no ForceDead, the boss-share mirror kills it`；客机 `1797256095 posture: own deathblow 1400131` → `1797256096 dead-set: 1400131 is a boss body still in its fight: no ForceDead`。**没有** `after our ForceDead`。
+  - **Boss 行为干净**：四具（1400131 / 1000800 / 1000810 / 1400132）全部正常死亡，两端 `defeat flag 9302 on` 四具全 `hp 0`，**0 行 `cleanup`**，两端 `EVENT SESSION_END … exiting normally`。
+  - 过场：`native: CREATED` 落在 `cutscene: end` 之后 1–2 秒（主机 1797256120→6121、1797256197→6198；客机 1797256088→6089、1797256164→6166）。
+  - 3 年前过场重播**仍未测**（客机 1797256200 那段 8.8 秒过场后 34 秒就退出了）。
+- **但按 E 那条查不出来**：主机 `1797256110` 确实按了 E（`state: … (anim 700200)`）并触发 `doors: our ObjAct toggled door flag 61000400 off, but the friend had opened it: kept on (1 so far)`，可重开路径**一行日志都没有**。`open_if_closed` 在 `d.running` / 旗标为 off / 已经开着 / 对象找不到时都直接 `return false` 且不记日志，所以从日志分不清"E 其实没关门（问题已消失）"还是"重试 6 次全失败"。
+- 改法一（步骤 1b，每次尝试一行）：`doors: reopen try N/6 for door flag F: <verdict>; before: [slot .. idx .. running .. flag_on .. looks_open ..]`，verdict = `opened` / `still closed, retry` / `nothing to do`；`before` 是**尝试前**的状态，这才是"按 E 到底关没关门"的唯一证据。
+- 改法二（一次性转储）：首个被朋友打开的门转储 ObjAct info 304 字节 + state 对象 0x80 字节（`doors: dump door flag {id} info @ {addr} (304 bytes): <hex>` / `… state @ {addr} (0x80 bytes): <hex>`）。**原因**：`OBJ_ACT_PARAM_ST` 没有任何字段说明"这是门"，但它的 `sp_qualified_pass_event_flag` / `sp_qualified_type` / `sp_qualified_id` 是控制"E 开启"提示是否出现的资格字段；ObjAct info 只暴露 `INFO_INDEX` / `INFO_HANDLE` / `INFO_RUN_STATE` / `INFO_STATE` / `INFO_SUB`，**没有 param row id**，够不到那一行——转储就是用来在原始字节里找这个 row id 的。
+- 验证：`cargo check` 干净；`cargo test -p sekiro_coop --lib` **571 passed / 6 failed**（与基线同 6 条，无新增）。
+- 交付：`5,128,704` 字节 / SHA256 `348F66C91E48EB3C96984F267F65304DB97DF2346C2818DB6A4BBC665864EFDD`，内嵌 `build 989d5690cf`（与 tag `v1.3.16-beta` = 提交 `989d569` 对得上，先提交再编译）。按用户要求不备份 DLL，直接覆盖部署。
+- **未双机实测**。下次看：①按 E 之后应出现 1–6 行 `doors: reopen try N/6 …`，从 `before:` 的 `running` / `flag_on` / `looks_open` 与 `verdict` 判断 E 到底有没有关门；②`doors: dump door flag … info @ …` 与 `… state @ …` 两行十六进制——在 info 的 304 字节里找一个小整数（`OBJ_ACT_PARAM_ST` 的 row id），找到后就能读 `sp_qualified_*`。
+
 ## v1.3.15-beta — 2026-12-14（第 106 条）
 
 **门同步：取回 1.3.9 的 `doors.rs`，并补上"按 E 之后门重新关上"的重开。** Boss 相关六个文件与 `persist.rs` 与 1.3.14 逐字节相同——这一版**不碰 Boss 行为**。
