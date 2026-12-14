@@ -170,6 +170,9 @@ struct BossShared {
     last_lives: HashMap<i32, i32>,
     /// Host: when our own deathblow took a life (a same-frame friend report is then a copy).
     own_deathblow: HashMap<i32, Instant>,
+    /// Client: host's last reported HP per boss body. The final-life deathblow report uses
+    /// it to carry enough HP for the host's own setter to reach 0 and run the normal death.
+    host_hp_seen: HashMap<i32, i32>,
     /// Client: last report sent per boss body (re-send while damage is pending).
     last_report: HashMap<i32, Instant>,
     /// Client: last deathblow total sent, attempts, and when, so a lost report is repeated
@@ -208,16 +211,29 @@ struct PendingDeath {
 
 /// May `cleanup_defeated_boss_body` take this body once its encounter is over?
 ///
-/// Once the defeat flag is on, EVERY body of the encounter that is still loaded with no
-/// life left has to go: live 2026-12-14 23:30, at `flag 9302 on`, the client still had the
-/// real final body `1000810` at HP 0 and both double-enemy copies `1400131/1400132` at
-/// HP 0. The old rule only took learned stand-ins at HP 0 and waited 3 s, so the boss bar
-/// was gone while two Lady Butterfly models still stood in the arena (user screenshots).
-/// Without the flag, only a body the friend's last deathblow left at HP > 0 is ours to
-/// clear (the `pending_death` grace). A body that died naturally while the fight goes on
-/// is left alone. This is pure, for the tests.
+/// Only a body that is still standing at HP > 0 is a leftover for this fallback. A body at
+/// HP 0 has already reached the game's normal death path and must be left alone so its
+/// death animation and removal finish. v1.3.20's HP-0 stand-in cleanup and v1.3.21's
+/// immediate removal were wrong: they hid the symptom instead of making the last HP reach
+/// the host. This pure helper is for the tests.
 fn defeated_body_cleanup_wanted(hp: i32, defeat_flag: bool, pending_death: bool) -> bool {
-    defeat_flag || (pending_death && hp > 0)
+    (defeat_flag || pending_death) && hp > 0
+}
+
+/// HP to add to the friend's final-life report so the host copy dies normally.
+///
+/// The client's final deathblow clears the boss's last life, but its local body can leave
+/// `boss_chrs()` before it reports the final HP drop. The host then has lives 0 / HP 1 and
+/// direct writes are clamped at 1. In the one case that worked (live 2026-12-14 22:20,
+/// 1400131) the deathblow and the last HP arrived in the SAME report, so `host_apply` cleared
+/// lives and the HP step reached 0 before the game's "cannot die" floor. Send the host's
+/// remaining HP in that same report; the host's own setter then runs its normal death. No
+/// corpse move / removal is involved.
+fn final_deathblow_hp_damage(host_hp_left: Option<i32>, local_hp: i32, host_dead: bool) -> i32 {
+    if host_dead {
+        return 0;
+    }
+    host_hp_left.unwrap_or(local_hp).max(0)
 }
 
 /// Shared boss wire rates.
@@ -229,10 +245,9 @@ const BOSS_HP_HOLD: Duration = Duration::from_millis(800);
 const BOSS_RESEND_EVERY: Duration = Duration::from_secs(2);
 /// Host: a friend deathblow report this soon after our own deathblow is the same life.
 const BOSS_OWN_DB_GRACE: Duration = Duration::from_millis(700);
-/// Once the defeat flag is on, leftover bodies must not outlive the boss bar by a frame:
-/// v1.3.20 waited 3 s and the user saw two standing Lady Butterfly copies after the bar
-/// was gone (live 2026-12-14 23:30, double-enemy copies plus the real phase body).
-const BOSS_CLEANUP_DELAY: Duration = Duration::ZERO;
+/// A body still standing at HP > 0 after the encounter is over is only a fallback for the
+/// failed sync path; give the game time to finish a normal death before moving it.
+const BOSS_CLEANUP_DELAY: Duration = Duration::from_secs(3);
 /// Boss-share log budget window: `logs` / `cleanup_logs` restart every window.
 const BOSS_LOG_WINDOW: Duration = Duration::from_secs(10);
 /// Host: a body the friend killed reads HP 1 (the game floors it). Wait this long after the
@@ -494,13 +509,13 @@ impl Enemies {
     /// `stand-in 1400132 hp 1` inside the `defeat flag 9302 on` line). Let the fight's own
     /// presentation run, then freeze that body and move it out of the arena.
     ///
-    /// This is not limited to learned stand-ins any more. Live 2026-12-14 23:30 (build
-    /// 1.3.20), the client's `flag 9302 on` still listed the real final body `1000810` at
-    /// HP 0 next to `stand-in 1400131 hp 0` and `1400132 hp 0`. The old gate skipped HP 0
-    /// table bodies and 3 s after the flag only the stand-ins had been moved, so the boss
-    /// bar could be gone while two Lady Butterfly models still stood there (user
-    /// screenshots). `defeated_body_cleanup_wanted` now takes every body of the defeated
-    /// encounter that still has `lives == 0`, and `BOSS_CLEANUP_DELAY` is zero.
+    /// Only HP > 0 bodies are cleanup candidates: an HP 0 body has reached the game's
+    /// normal death path and must be left to finish its animation and removal. v1.3.20
+    /// and v1.3.21 tried to hide HP 0 leftovers (and v1.3.21 did it immediately), which
+    /// removed the symptom instead of fixing why the last HP never reached the host. The
+    /// real path is `final_deathblow_hp_damage` in `shared_boss_client`: the last-life
+    /// deathblow report carries the host's remaining HP, so `host_apply` clears lives and
+    /// the host's own HP setter takes its copy to 0 in the same report.
     ///
     /// ForceDead is not used: on HP 0 it refuses, and on HP > 0 it only writes HP 0 without
     /// the game's HBD, leaving the body standing. Skipped while our own cutscene uses the
@@ -755,6 +770,10 @@ impl Enemies {
         for s in states {
             if crate::livesync::is_local_boss_body(s.id) {
                 host_hp.insert(s.id, s.hp);
+                // Keep the last authoritative value: the host only sends enemy states at
+                // ~10 Hz, and the client's final deathblow may land on a frame without a
+                // fresh state. The final-HP report needs the host's last known HP.
+                self.boss_shared.host_hp_seen.insert(s.id, s.hp);
             }
         }
         let posture_states = self.from_host(net.take_posture_from());
@@ -806,6 +825,34 @@ impl Enemies {
                         log::line(&format!("boss-share: our deathblow took the last life of {id}: reward stays here"));
                     }
                     log::event("BOSS_LAST_LIFE", &format!("entity={id} who=ours reward=here"));
+                    // 1.3.22: the local body can leave `boss_chrs()` before its last HP reaches
+                    // the host; the host copy then has lives 0 / HP 1 and the game's setter
+                    // clamps direct 0 writes at 1. In the one case that died normally
+                    // (2026-12-14 22:20, 1400131) the deathblow and the final HP arrived in
+                    // the same report. Send the host's remaining HP in this report: host_apply
+                    // clears lives, then the host's own setter drops its copy to 0 and the
+                    // game plays the death. This is not a corpse cleanup.
+                    let host_left = host_hp.get(&id).copied();
+                    let local_hp = chr.hp().unwrap_or(0);
+                    let extra = final_deathblow_hp_damage(host_left, local_hp, host_dead);
+                    if extra > 0 {
+                        *self.boss_shared.dealt_hp.entry(id).or_default() += extra;
+                        self.boss_shared.last_hit.insert(id, now);
+                        if self.boss_shared.logs < 20 {
+                            self.boss_shared.logs += 1;
+                            log::line(&format!(
+                                "boss-share: final deathblow on {id} carries {extra} host HP in the same report (host HP left {}, here {local_hp}) so the host copy dies normally",
+                                host_left.map_or("unknown".to_string(), |v| v.to_string())
+                            ));
+                        }
+                        log::event(
+                            "BOSS_FINAL_HP",
+                            &format!(
+                                "entity={id} host_hp_left={} local_hp={local_hp} added={extra}",
+                                host_left.map_or(-1, |v| v)
+                            ),
+                        );
+                    }
                 }
             } else if lives_before > lives_after && lives_after > 0 {
                 // Our own non-final life took the phase: open the next life's reward.
@@ -2527,21 +2574,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn corpse_cleanup_takes_every_leftover_body_once_the_fight_is_over() {
-        // Live 2026-12-14 23:30 (1.3.20): at `flag 9302 on` the client still had the real
-        // final body 1000810 at HP 0 and both double-enemy copies 1400131/1400132 at HP 0.
-        // The defeat flag now takes every HP, table body and stand-in alike.
-        assert!(defeated_body_cleanup_wanted(0, true, false));
+    fn corpse_cleanup_leaves_normal_hp_zero_deaths_alone() {
+        // HP 0 is the game's normal death path; cleanup must not hide it, at the flag or
+        // before. v1.3.20's stand-in gate and v1.3.21's immediate removal were wrong.
+        assert!(!defeated_body_cleanup_wanted(0, true, false));
+        assert!(!defeated_body_cleanup_wanted(0, false, true));
+        // Only a body left standing at HP > 0 after the fight is the fallback candidate.
         assert!(defeated_body_cleanup_wanted(1, true, false));
         assert!(defeated_body_cleanup_wanted(100, true, false));
-        // Without the flag only a friend's last-life body (pending, still at HP > 0) is ours.
         assert!(defeated_body_cleanup_wanted(1, false, true));
-        assert!(!defeated_body_cleanup_wanted(0, false, true));
-        // No end of fight yet: a body that died during the fight is left alone.
+        // No end of fight yet: an upright body is not touched.
         assert!(!defeated_body_cleanup_wanted(1, false, false));
-        assert!(!defeated_body_cleanup_wanted(0, false, false));
-        // The flag path must not wait: v1.3.20's 3 s delay was itself visible in the arena.
-        assert_eq!(BOSS_CLEANUP_DELAY, Duration::ZERO);
+    }
+
+    #[test]
+    fn final_deathblow_report_carries_the_hosts_remaining_hp() {
+        // The host copy has HP 1 and our own copy is already gone: the report that also
+        // carries the last-life deathblow must bring the host copy to 0 in the same frame.
+        assert_eq!(final_deathblow_hp_damage(Some(1), 0, false), 1);
+        // The host can have a bigger current HP than our copy (max HP mismatch).
+        assert_eq!(final_deathblow_hp_damage(Some(5182), 1, false), 5182);
+        // No host state yet: use the local view's remaining HP.
+        assert_eq!(final_deathblow_hp_damage(None, 37, false), 37);
+        // The host already killed its copy; do not add more damage.
+        assert_eq!(final_deathblow_hp_damage(Some(1), 1, true), 0);
+        // A host copy already at 0 needs no extra.
+        assert_eq!(final_deathblow_hp_damage(Some(0), 0, false), 0);
     }
 
     #[test]
