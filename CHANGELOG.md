@@ -2,6 +2,18 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.14-beta — 2026-12-14（第 105 条）
+
+**修一条既有 bug：共享 Boss 的替身身体被 `persist` 的 dead-set 用 `ForceDead` 删掉（没有死亡动画）。** 1.3.13 的两项改动都不是成因。
+
+- 现象：1.3.13 实测那局，主机看客机处决时 Boss 没有正常消散。取证：主机 `1797253178 boss-share: friend 1 took the last life of 1400131 (lives 1 -> 0)` → `1797253186 dead-set: 1400131 killed on load (died earlier this session; not paid here yet: our own loot once)` → `1797253188 loot: 1400131 died without our kill, gave drops + sen+xp (bits 0xa0, after our ForceDead)`。`ForceDead` 是直接删除，不播死亡动画。
+- 根因：`persist.rs` 的 boss 判据是 `prev.boss || multi_life(lives0) || gauge == Some(id)`。替身 1400131 的 `lives0 = 1`、血条从没在它身上，三条全不成立 → 不算 boss → 掉进 dead-set。二阶段正常是因为 1400132 血条切到过它（`gauge == Some(1400132)`），判据成立 → 跳过 dead-set → 走 HP 镜像正常死亡（`friend 1 hit 1400132: hp 1 -> 0` + `audit: boss / miniboss 1400132 died here`）。
+- 改法（`persist.rs`，+16 行）：dead-set 在 `force_dead_one` 之前加一道门——`bosses::encounter_of(id)` 认得它（表内实体或 `learn_stand_in` 学到的替身）**且**这场遭遇战的击败旗标还没亮，就不 ForceDead，交给 boss-share 的 HP 镜像去杀（游戏正常播死亡动画）。旗标亮了之后 dead-set 照旧，所以身体不会永远站着。新增 `State.boss_spared: HashSet<i32>`，每具身体只记一行 `dead-set: {id} is a boss body still in its fight: no ForceDead, the boss-share mirror kills it`。
+- **不是 1.3.13 引入的**：`persist.rs` 从 1.3.6 到 1.3.13 一个字没改；上一局没触发只是出手顺序不同（上一局 1400131 是主机自己处决的 `our own deathblow`，自己的身体正常死，压根进不了 dead-set）。1.3.13 的 Boss 尸体兜底两端全文 **0 行 `cleanup`**，一次都没触发。
+- 验证：`cargo check` 干净无警告；`cargo test -p sekiro_coop --lib` **571 passed / 6 failed**（与基线同 6 条：doctor×2 / optmenu / optmenu_model / resync / settings，无新增）。
+- 交付：`5,112,832` 字节 / SHA256 `CF0179AAA4B31875194907793AF7F6AB6477BF34C399922C12D11772343CD62D`，内嵌 `build 817e9131fe`（与 tag `v1.3.14-beta` = 提交 `817e913` 对得上，先提交再编译）。
+- **未双机实测**。下次看：①客机先处决替身时，主机应出现 `dead-set: {id} is a boss body still in its fight: no ForceDead, the boss-share mirror kills it`，且**不应**再出现 `dead-set: {id} killed on load`；②随后应出现 `friend 1 hit {id}: hp 1 -> 0` + `audit: boss / miniboss {id} died here`（走完正常死亡）；③四具在 9302 亮起时仍应全是 `hp 0`。
+
 ## v1.3.13-beta — 2026-12-14（第 104 条）
 
 在 1.3.12（= `v1.3.6-beta` 源码基准线）上加两项**行为**改动；1.3.11 的四项只读诊断与门同步**不含**。
