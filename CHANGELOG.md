@@ -2,6 +2,17 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.13-beta — 2026-12-14（第 104 条）
+
+在 1.3.12（= `v1.3.6-beta` 源码基准线）上加两项**行为**改动；1.3.11 的四项只读诊断与门同步**不含**。
+
+- **Boss 尸体兜底，只对"还站着"的身体生效**（`enemies.rs`，移植自第 99 条 / 1.3.9 的 87 行 `cleanup_defeated_boss_body`，**新增 `hp > 0` 的门**）。判据：击败旗标已亮 + lives 0 + **HP > 0** → 等 3 秒（跳过自己的过场）→ `set_freeze_ai(true)` + `make_puppet()` + 移到场景下方 1000 m；不用 `ForceDead`（HP 0 拒绝、HP > 0 只写 HP 0 不跑 HBD）。**HP 0 的身体一律不碰**——它已经正常死亡、播放过死亡动画，搬走会把用户评价为"最正常"的自然死亡变成突兀消失。1.3.9 原版没有这道门，这正是必须改的地方。
+- 起因：1.3.12 实测那一局两端都没有留下站着的 Boss（主机 1797248953 / 客机 1797248921 的 `defeat flag 9302 on` 行里三具全是 `hp 0`），但**共享 Boss 的六个文件与 1.3.11 逐字节相同**，差别只在出手顺序——这一局是客机处决两具本体（1000800 / 1000810）、主机处决两具替身（1400131 / 1400132），最后一杀后 11 秒才亮 9302；1.3.11 是主机先处决三具，客机亮 9302 时 `stand-in 1400132 hp 1` 还站着。所以卡尸体是**潜伏 bug、触发条件是出手顺序**，1.3.12 只是没撞上。
+- **我方过场期间隐藏全部 peer + 结束后 2 秒宽限**（`cutscene.rs` / `native.rs` / `puppet.rs`，与 1.3.11 同款）：`hide = p.cutscene || cutscene::peer_hide()`，`PEER_HIDE_GRACE = 2 s`。1.3.12 的主机日志里 `native: CREATED` 与 `cutscene: end` 落在同一秒（1797248891 / 1797248969），正是这个窗口。
+- **故意不含**：1.3.11 的 `diag: cutscene` / `tpose watch` / `diag: boss gauge-on` / 崩溃命名栈（依赖随基准线回退掉的 `log::line_ms` 与 `ownworld::last_restore_age`，且用户要求日志别再涨）与 `doors.rs` 的 14 个 `OneLoop` 门同步（1.3.11 的"按 E 之后门重新关上"根因——重放只改模型动画与碰撞，没把 ObjAct 交互状态置成已完成——尚未定位到字段，取回等于把问题原样带回）。
+- 验证：`cargo test -p sekiro_coop --lib` **571 passed / 6 failed**（与 1.3.6 基线同 6 条：doctor×2 / optmenu / optmenu_model / resync / settings，无新增）；`cargo check` 干净无警告；`check-version.ps1` OK；`check-all.ps1` 全绿。
+- 交付：`5,121,536` 字节 / SHA256 `1AB61AF330EF2E04E778DA63A273A13C638A8E5A81C15C73EFEB600171792571`，内嵌 `build 352a83987a`（与 tag `v1.3.13-beta` = 提交 `352a839` 对得上，先提交再编译）。
+
 ## v1.3.12-beta — 2026-12-14（第 103 条）
 
 **A/B 基准构建：`crates/` 逐字节回到 `v1.3.6-beta`（1eb8fa6），只改版本串。** 用来实测确认"1.3.6 的 Boss 行为是否真的比 1.3.11 好"。
