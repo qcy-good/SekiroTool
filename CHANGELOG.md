@@ -2,6 +2,18 @@
 
 只狼联机 mod（`sekiro_coop.dll`）的版本变更史。版本身份 = git tag；逐条调试过程另见 `archive\开发记录_第01-101条.md`。
 
+## v1.3.20-beta — 2026-12-14（第 111 条）
+
+**1.3.19 双机实测确认 Boss 旗标链路已通，但留下两个收尾问题：击败旗标亮起时两只 `双倍敌人` 替身仍以 HP 0 留在世界内；以及 Boss 过场后原生会话 No23 失败，双方在离场/恢复自己世界时同时崩在 `sekiro.exe+0x1fcb4f3`。本版各修一处，崩溃修复待双机复测。** 门、过场、3 年前、奖励与共享 Boss 血量判定均未改。
+
+- **实测结论（两端 `build b8f4d7d54a`）**：客机 `log (6).txt` / `events (2).txt`、主机 `natives\联机mod\log.txt` / `events.txt`。
+  - Boss 链路正常：客机无 `flaghold`；`1797260922`（客机）/ `1797260954`（主机）双方 `BOSS_DEFEAT_FLAG flag=9302 ... verdict=defeated`，随后胜利过场、奖励与 `9302` 跨端落地均出现。1.3.19 的 `body_up` 修复有效。
+  - **问题 1（替身收尾）**：旗标行里 `stand-in 1400131 hp 0, stand-in 1400132 hp 0`，两具替身在 HP 0 时仍在世界内。`cleanup_defeated_boss_body` 的旧门规定所有 HP 0 身体一律跳过（本意是不碰自然死亡的正牌 Boss），于是这两具“额外身体”没人收；截图里两只无血条的蝴蝶夫人即对应此时段。**改法一**：新增纯函数 `defeated_body_cleanup_wanted(hp, stand_in, defeat_flag, pending_death)`：战斗已结束（旗标已亮或有 `pending_death` 标记）时，HP > 0 的老路径照旧；HP 0 只有 `bosses::is_stand_in(id)` 的替身才允许清理。清理仍等 `BOSS_CLEANUP_DELAY = 3 s`、过场中不抢，动作仍是 freeze + make_puppet + 移到地下 1000 m，不用 `ForceDead`。**正牌 Boss 的 HP 0 自然死亡仍一律不碰**。
+  - **问题 2（离场/恢复世界时双侧崩溃）**：过场后双方原生会话重新 ENGAGED；`1797260946` 客机报 `nsession: DISENGAGED ... no ownership list (23) within 5 s ... failure 1`，主机 `1797260978` 收 `peer left generation 3 (No23, latch false)`。因 `SOFT_FAILS_LATCH = 3` 且首轮不 latch，主机 `1797260983` 又起第 4 代握手；客机 `1797260948` 用断绝之线离开、`1797260950` 恢复自己世界并传送，`1797260952` 崩在 `sekiro.exe+0x1fcb4f3`（`write of 0x7df300007dfb`，栈含 `sekiro.exe+0x1fcb4f0` 多次）；主机 `1797260988` 停帧，Windows 事件日志 `23:09:48` 记录主机同样 `0xc0000005 @ +0x1fcb4f3`，本机转储 `sekiro.exe.13620.dmp` 的异常地址与栈一致。**改法二**：`SOFT_FAILS_LATCH = 1`（新增纯函数 `no23_latches`）：首次缺失 23 就 latch 本世界 fallback、不再同世界重握手，下一次读档再试原生会话。**未改**任何握手协议/包格式；目标端不会再在客机离场/恢复世界的同时发起第 4 代握手。**是否根治 `0x1fcb4f3` 仍需双机实测**；本机转储的异常线程为渲染线程，调用链中有 `SekiroFPSUnlock.dll` / `me3_mod_host.dll`，游戏侧坏指针的具体来源仍需下一局验证。
+- 验证：`cargo test -p sekiro_coop --lib` **575 passed / 6 failed**（doctor×2 / optmenu / optmenu_model / resync / settings 为既有红，新增两条均过）；`check-version.ps1` `version check OK`；release 编译通过（既有 rc.exe / dead_code 警告）；两处新判定均有纯函数单测。
+- 交付：`5,040,128` 字节 / SHA256 `4569B74810A2D144480532C9DC86072E837526FC46F119D10B8E897960A9D78D`，内嵌 `build dace533b64`（与代码提交 `dace533` 对得上）。已覆盖部署，部署哈希与构建产物一致。
+- **未双机实测**。**下一局看**：①旗标亮起后约 3–4 s，两端应各出现 `boss-share: cleanup candidate 1400131/1400132 ... HP 0` → `defeated boss body ... still in the world at HP 0 ... corpse cleanup`，随后两只替身消失；不应出现对 `1000800/1000810` 的清理行。②客机 No23 失败行应带 `fallback latched: enemies stay local here, our own sync (mode 4) with it for the next world`，主机不应再出现紧接的 `handshake generation 4`；客机离开/回自己世界后两端均应存活。③若 `0x1fcb4f3` 仍复现，下一份转储按“首轮 No23 失败前主机是否已发 23（`types` 的 23 tx 计数）”与“主机是否又起新握手”两列核对。
+
 ## v1.3.19-beta — 2026-12-14（第 110 条）
 
 **Boss 死亡路径的根因：`hp > 0` 把「朋友打死的那具」当成还在打，于是客机扣住自己的 9302 不发、主机永远收不到战斗结束的信号。改成「HP > 1 或还有命」才叫活着。** 门、过场、3 年前一律未动。
