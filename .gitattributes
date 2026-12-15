@@ -1,0 +1,11 @@
+# 本仓库只在 Windows 上用，不做换行归一化，避免首次提交就产生整文件 diff
+* -text
+*.ico binary
+*.png binary
+*.jpg binary
+*.ico binary
+*.dll binary
+*.exe binary
+*.zip binary
+*.7z binary
+*.bundle binary

@@ -1,0 +1,25 @@
+# 白名单式：根目录先全排除，再逐个放行。
+# 这样以后掉进根目录的存档、日志、资产包不会误提交。
+/*
+!/.gitignore
+!/.gitattributes
+!/交接文档.md
+!/经验.md
+!/check-all.ps1
+!/docs/
+!/CooP-Sekiro-src/
+!/SekiroNumbersMod-src/
+!/工具/
+
+# 工具目录只留脚本，第三方程序走官方下载
+/工具/tools/
+/工具/*.exe
+/工具/*.zip
+/工具/*.7z
+
+# 本机运行期产物与隐私
+*.log
+*.bundle
+/备份/
+/测试证据/
+/只狼me3整合/
