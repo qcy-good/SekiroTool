@@ -3,14 +3,14 @@
   "updated": "2026-12-16",
   "repo": "https://github.com/qcy-good/SekiroTool",
   "baseline_tag": "baseline-20261215",
-  "note": "钉住各单元并入容器时的提交与版本；改单元就必须同轮改这里，否则 check-all 第 10 组报红。哈希于 2026-12-16 公开前重写历史后更新。",
+  "note": "钉住各单元并入容器时的提交与版本；改单元就必须同轮改这里，否则 check-all 第 10 组报红。哈希于 2026-12-16 公开前两次重写历史（脱敏、作者邮箱改 noreply）后更新。",
   "units": [
     {
       "id": "coop",
       "path": "CooP-Sekiro-src",
       "kind": "authored",
-      "import_commit": "14f456b9707f21c18b095ef62c7aae13663a1602",
-      "import_merge": "acbdf1e2b0533202bf1e1c92464fcc05e5e92498",
+      "import_commit": "e92cce6749e78b5bd7889ac7ad252d9153507e17",
+      "import_merge": "b3607735e561f35e175c19d78d820c5b9d0e5df6",
       "tag": "v1.3.6.1",
       "version_file": "crates/coop-dll/src/ui.rs",
       "version": "1.3.6.1",
