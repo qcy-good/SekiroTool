@@ -56,9 +56,19 @@ if (-not (Test-Path -LiteralPath $docPath)) {
 $docRaw = Get-Content -LiteralPath $docPath -Encoding UTF8 -Raw
 $docLines = Get-Content -LiteralPath $docPath -Encoding UTF8
 
+# Archive names may live in the entry or in any docs/*.md page (container layout
+# moved detail out of the entry on 2026-12-16), so search the whole doc set.
+$corpus = $docRaw
+$corpusDocs = Join-Path $root 'docs'
+if (Test-Path -LiteralPath $corpusDocs) {
+    foreach ($cf in @(Get-ChildItem -LiteralPath $corpusDocs -File -Filter '*.md')) {
+        $corpus += "`n" + (Get-Content -LiteralPath $cf.FullName -Encoding UTF8 -Raw)
+    }
+}
+
 # ---------- 1. root directory whitelist (8.3 hard rule) ----------
 Head "1. root whitelist"
-$allowExt = @('.md', '.ps1', '.zip', '.7z', '.gitignore', '.gitattributes')
+$allowExt = @('.md', '.ps1', '.zip', '.7z', '.gitignore', '.gitattributes', '.json')
 $badExt = @('.obj', '.o', '.class', '.pdb', '.ilk', '.exp', '.lib', '.res', '.tlog')
 $rootFiles = Get-ChildItem -LiteralPath $root -File
 $rogue = @($rootFiles | Where-Object { $allowExt -notcontains $_.Extension.ToLower() })
@@ -186,7 +196,7 @@ else {
     # sort with an ordinal comparer so pwsh 7 and 5.1 print the same order
     $archItems = @(Get-ChildItem -LiteralPath $arch | Sort-Object -Property @{ Expression = { $_.Name }; Ascending = $true } -CaseSensitive)
     foreach ($it in $archItems) {
-        if ($docRaw.Contains($it.Name)) { Ok ("registered: " + $it.Name) }
+        if ($corpus.Contains($it.Name)) { Ok ("registered: " + $it.Name) }
         else { Bad ("archived but never written into the ledger: " + $it.Name) }
     }
 }
@@ -268,6 +278,51 @@ if (-not (Test-Path -LiteralPath $verScript)) {
     } else {
         Bad "version check failed (CooP-Sekiro-src\check-version.ps1)"
         $verOut | ForEach-Object { Info $_ }
+    }
+}
+
+# ---------- 10. container structure (docs split + lock file) ----------
+Head "10. container structure"
+$entryLines = @(Get-Content -LiteralPath $docPath -Encoding UTF8).Count
+if ($entryLines -le 150) { Ok ("entry doc is {0} lines (limit 150)" -f $entryLines) }
+else { Bad ("entry doc is {0} lines, over the 150-line limit - move detail into docs\" -f $entryLines) }
+
+$DOC_RULES = [string]::Join('', [char[]]@(0x89C4, 0x5219)) + '.md'
+$DOC_PITS  = [string]::Join('', [char[]]@(0x5751)) + '.md'
+$DOC_DATA  = [string]::Join('', [char[]]@(0x6570, 0x636E, 0x6E90)) + '.md'
+$DOC_UI    = [string]::Join('', [char[]]@(0x754C, 0x9762)) + '.md'
+$DOC_PROD  = [string]::Join('', [char[]]@(0x4EA7, 0x7269)) + '.md'
+$docsDir = Join-Path $root 'docs'
+$missingDocs = @()
+foreach ($n in @($DOC_RULES, $DOC_PITS, $DOC_DATA, $DOC_UI, $DOC_PROD)) {
+    if (-not (Test-Path -LiteralPath (Join-Path $docsDir $n))) { $missingDocs += $n }
+}
+if ($missingDocs.Count -eq 0) { Ok "docs five-piece set present" }
+else { Bad ("docs missing: " + ($missingDocs -join ', ')) }
+
+$lockPath = Join-Path $root 'plugins.lock.json'
+if (-not (Test-Path -LiteralPath $lockPath)) { Bad "plugins.lock.json is missing" }
+else {
+    $lock = $null
+    try { $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { Bad "plugins.lock.json does not parse" }
+    if ($lock) {
+        $drift = @()
+        foreach ($u in $lock.units) {
+            if (-not (Test-Path -LiteralPath (Join-Path $root $u.path))) { $drift += ($u.id + " path") }
+            if ($u.version -and $ver -and ($u.version -ne $ver)) { $drift += ($u.id + " version " + $u.version + " != " + $ver) }
+        }
+        if ($drift.Count -eq 0) { Ok ("lock file pins {0} unit(s), versions match" -f @($lock.units).Count) }
+        else { Bad ("lock file drift: " + ($drift -join '; ')) }
+        $gitOk = $true
+        try { git --version | Out-Null } catch { $gitOk = $false }
+        if ($gitOk) {
+            $dirty = @()
+            foreach ($u in $lock.units) { $dirty += @(git -C $root status --porcelain -- $u.path 2>$null) }
+            if ($dirty.Count -eq 0) { Ok "unit paths are clean in the container repo" }
+            else { Bad ("uncommitted changes under unit paths: {0} line(s)" -f $dirty.Count) }
+        }
+        else { Info "git not available, unit cleanliness skipped" }
     }
 }
 

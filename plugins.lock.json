@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "updated": "2026-12-16",
+  "repo": "https://github.com/qcy-good/SekiroTool",
+  "baseline_tag": "baseline-20261215",
+  "note": "钉住各单元并入容器时的提交与版本；改单元就必须同轮改这里，否则 check-all 第 10 组报红。",
+  "units": [
+    {
+      "id": "coop",
+      "path": "CooP-Sekiro-src",
+      "import_commit": "75b2ceba2163eb3be9c664612b589ae4ac12029d",
+      "import_merge": "0aef9b288c84a09d55a9db01a0df388b6ec2c1b4",
+      "tag": "v1.3.6.1",
+      "version_file": "crates/coop-dll/src/ui.rs",
+      "version": "1.3.6.1",
+      "changelog": "CooP-Sekiro-src/CHANGELOG.md",
+      "release_artifact": "只狼me3整合/natives/联机mod/sekiro_coop.dll"
+    },
+    {
+      "id": "numbers",
+      "path": "SekiroNumbersMod-src",
+      "import_commit": "56f213034de150bfe5ecb2c292265f40ebd6e497",
+      "import_merge": "d0e7f1e207b2e78623872527f0382a349de1c910",
+      "changelog": null,
+      "note": "上游 GrigLog 无 LICENSE，只能留在私有库，禁止公开分发"
+    }
+  ]
+}

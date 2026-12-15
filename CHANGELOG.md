@@ -1,0 +1,22 @@
+# CHANGELOG · SekiroTool 容器
+
+只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
+
+## container-2026-12-16 — 文档拆成容器级
+
+- `交接文档.md` 从 240 行压到 135 行，只留状态、约束、索引；规则 / 坑 / 数据源 / 产物 / 界面下沉到 `docs\` 五件套
+- 新增 `plugins.lock.json`：钉住两个源码单元的导入提交、版本与 CHANGELOG 位置
+- `check-all.ps1` 加第 10 组：入口行数 ≤150、`docs` 五件套齐全、锁文件与 `MOD_VERSION` 一致、单元路径干净
+- 根目录白名单放行 `.json`
+
+## container-2026-12-15 — 容器化并上传远端
+
+- 根目录 `git init`，`CooP-Sekiro-src` 与 `SekiroNumbersMod-src` 用 `git subtree` 连历史并入，路径一个没动
+- 远端 GitHub 私有库 `SekiroTool`，基线 tag `baseline-20261215`
+- 白名单 `.gitignore`：`只狼me3整合\`、`备份\`、`target\`、14 个资产 zip、日志、存档、`界面.ini` 全部排除
+- `工具\`、`经验.md` 退出仓库（磁盘保留）
+- 原仓库是浅克隆且上游已无边界父提交，把根提交重写为真根（内容树不变，hash 全变），迁移前的完整历史另存 `备份\_容器迁移_20261215\*.bundle`
+
+## v1.3.6.1 — 2026-12-15
+
+联机 DLL 的版本变更（日志按局分文件）见 `CooP-Sekiro-src\CHANGELOG.md`。

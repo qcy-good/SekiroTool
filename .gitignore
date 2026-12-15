@@ -4,7 +4,9 @@
 !/.gitignore
 !/.gitattributes
 !/交接文档.md
+!/CHANGELOG.md
 !/check-all.ps1
+!/plugins.lock.json
 !/docs/
 !/CooP-Sekiro-src/
 !/SekiroNumbersMod-src/
