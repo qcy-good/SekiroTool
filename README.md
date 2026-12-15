@@ -9,6 +9,7 @@
 | 目录 | 是什么 | 许可证 |
 | --- | --- | --- |
 | `CooP-Sekiro-src/` | 联机 mod 源码（Rust），共享 Boss、汉化、门同步等 | MIT |
+| `SekiroHpNumbers/` | 数字血量/架势数字 mod 源码（C++/MSVC 单 DLL，2026-12-16 从零重写），构建脚本 `build.bat` | MIT（目录内 `LICENSE`） |
 | `只狼存档管理器/` | 存档快照工具（C# WinForms），只放源码与 `build.ps1` | MIT（仓库根） |
 | `只狼模组启动器/` | me3 启动器（C#），只放源码与构建脚本 | MIT（仓库根） |
 | `只狼垫步冲刺分离/` | AutoHotkey 脚本 + 使用说明 | MIT（仓库根） |
@@ -17,7 +18,7 @@
 | `FPSUnlock-src/` | SekiroFPSUnlockAndMoreNative 上游源码快照，GPL-3.0 | 见目录内 `LICENSE` |
 | `docs/` | 规则、坑、数据源、产物、迁移说明与决策记录 | MIT（仓库根） |
 
-不在仓库里的：`只狼me3整合/`（本机发布/安装目录，含 DLL、存档库、日志）、`备份/`、`target/`、`工具/`、`经验.md`、`SekiroNumbersMod-src/`（上游无 LICENSE，只在本机）、根目录 zip 资产包。
+不在仓库里的：`只狼me3整合/`（本机发布/安装目录，含 DLL、存档库、日志）、`备份/`、`target/`、`工具/`、`经验.md`、`SekiroNumbersMod-src/`（旧版留档，上游无 LICENSE，只在本机）、`SekiroHpNumbers/build/`（构建产物）、根目录 zip 资产包。
 
 ## 先读哪份
 
@@ -35,7 +36,7 @@ pwsh -NoProfile -File .\check-all.ps1
 
 ## 许可证
 
-- 仓库自有部分（`docs/`、`check-all.ps1`、自写工具等）采用 **MIT**，见根目录 `LICENSE`。
+- 仓库自有部分（`docs/`、`check-all.ps1`、自写工具、`SekiroHpNumbers/` 等）采用 **MIT**，见根目录 `LICENSE` 与各目录 LICENSE；`SekiroHpNumbers/third_party/` 随附 Dear ImGui / kiero / MinHook 的 MIT / BSD-2-Clause 许可文件
 - `CooP-Sekiro-src/` 沿用上游 **MIT**（Tihvert / xClouD，见目录内 `LICENSE`）；其中 `vendor/sekiro/` 为 fromsoftware-rs 的 **MIT NON-AI / Apache NON-AI**，许可文件已随目录保留（`ship-public/licenses/` 有第三方清单）
 - `me3-src/` 为 **Apache-2.0 / MIT** 双许可；`FPSUnlock-src/` 为 **GPL-3.0**（各自目录内附许可证全文）
 - 游戏资源包与第三方 DLL/exe 不随仓库分发
@@ -45,4 +46,4 @@ pwsh -NoProfile -File .\check-all.ps1
 - CooP-Sekiro（xClouD 维护的 Sekiro Together 分支）与 Sekiro Together（Tihvert）
 - [me3](https://github.com/garyttierney/me3)（garyttierney）
 - [SekiroFPSUnlockAndMoreNative](https://github.com/rootBrz/SekiroFPSUnlockAndMoreNative)（rootBrz）
-- SekiroNumbersMod（GrigLog）—— 源码不在本仓库，仅本地使用
+- SekiroNumbersMod（GrigLog）—— 旧版仅本地留档，不在本仓库；新 `SekiroHpNumbers` 为从零重写

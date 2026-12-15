@@ -2,6 +2,14 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 新增 SekiroHpNumbers（重写数字血量 mod）
+
+- 新建根目录 `SekiroHpNumbers/`（不加 `-src`）：从零重写原 `SekiroNumbersMod-src`，自有 MIT；`src/` 重写数据读取/投影/飘字/设置窗口/输入拦截/字体选择，`third_party/` 随附 Dear ImGui 1.75（MIT）、kiero（MIT）、MinHook（BSD-2-Clause）原许可文件
+- 输出 `build/SekiroHpNumbers.dll`（静态运行时，`build.bat` 经 vswhere 定位 MSVC，产物不入库）；配置仍为 DLL 同目录 `config.txt`，key 与旧版兼容
+- `deploy.ps1` 单元 `numbers` 改为 `hpnumbers`（项目名 `SekiroHpNumbers`，输出 `SekiroHpNumbers.dll` → `natives\血量mod\`）；`.gitignore` 放行新目录；`plugins.lock.json` 登记 hpnumbers
+- `只狼整合.me3` / `只狼整合_主线Boss测试.me3`（本机）native 路径改指 `natives/血量mod/SekiroHpNumbers.dll`
+- `README.md`、`docs\迁移说明.md`、`docs\界面.md`、`交接文档.md`（§2 数值行、§3、§4、§8.2）同步；旧 `SekiroNumbersMod-src/` 仅本地留档
+
 ## container-2026-12-16 — deploy.local.json 改为「项目名 → 打包路径」平铺映射
 
 - `deploy.ps1` 去掉 `me3Dir` / `targets` 结构：`deploy.local.json` 直接写 `{"CooP-Sekiro-src": "...\\natives\\联机mod", ...}`，key 是项目名（也认短别名 `coop` / `numbers` / `fpsunlock` / `savemanager` / `launcher`）

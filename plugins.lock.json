@@ -36,6 +36,15 @@
       "note": "exe 不入库"
     },
     {
+      "id": "hpnumbers",
+      "path": "SekiroHpNumbers",
+      "kind": "authored",
+      "entry": "src/main.cpp",
+      "build": "build.bat",
+      "artifact": "build/SekiroHpNumbers.dll",
+      "note": "2026-12-16 从零重写旧 SekiroNumbersMod-src，命名 SekiroHpNumbers；源码自有 MIT，构建产物不入库"
+    },
+    {
       "id": "dodge-sprint",
       "path": "只狼垫步冲刺分离",
       "kind": "authored",

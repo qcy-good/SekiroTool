@@ -3,13 +3,13 @@
 # (a folder, or a full file path ending in .dll / .exe). Example:
 # {
 #   "CooP-Sekiro-src":       "C:\\path\\to\\natives\\coop mod folder",
-#   "SekiroNumbersMod-src":  "C:\\path\\to\\natives\\hp mod folder",
+#   "SekiroHpNumbers":       "C:\\path\\to\\natives\\hp mod folder",
 #   "FPSUnlock-src":         "C:\\path\\to\\natives\\fps mod folder",
 #   "save manager project":  "C:\\path\\to\\me3 bundle",
 #   "launcher project":      "C:\\path\\to\\me3 bundle"
 # }
 # Short aliases are accepted as keys and as -Unit values:
-#   coop, numbers, fpsunlock, savemanager, launcher
+#   coop, hpnumbers, fpsunlock, savemanager, launcher
 # Usage:
 #   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output
 #   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit
@@ -32,7 +32,7 @@ $CN_LAUNCHER = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x6A21, 0x7EC4, 0x54
 # id -> project (source dir name = default config key), build output, deployed file name
 $units = [ordered]@{
     coop        = @{ Project = 'CooP-Sekiro-src';        Src = 'CooP-Sekiro-src\target\release\sekiro_coop.dll';        Name = 'sekiro_coop.dll' }
-    numbers     = @{ Project = 'SekiroNumbersMod-src';   Src = 'SekiroNumbersMod-src\build\NumbersMod.dll';             Name = 'NumbersMod.dll' }
+    hpnumbers   = @{ Project = 'SekiroHpNumbers';        Src = 'SekiroHpNumbers\build\SekiroHpNumbers.dll';             Name = 'SekiroHpNumbers.dll' }
     fpsunlock   = @{ Project = 'FPSUnlock-src';          Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';                Name = 'SekiroFPSUnlock.dll' }
     savemanager = @{ Project = $CN_SAVE;                 Src = $CN_SAVE + '\' + $CN_SAVE + '.exe';                      Name = $CN_SAVE + '.exe' }
     launcher    = @{ Project = $CN_LAUNCHER;             Src = $CN_LAUNCHER + '\' + $CN_LAUNCHER + '.exe';              Name = $CN_LAUNCHER + '.exe' }
