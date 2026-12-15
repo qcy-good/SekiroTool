@@ -36,13 +36,13 @@ pwsh -NoProfile -File .\check-all.ps1
 ## 许可证
 
 - 仓库自有部分（`docs/`、`check-all.ps1`、自写工具等）采用 **MIT**，见根目录 `LICENSE`。
-- `CooP-Sekiro-src/` 沿用上游 **MIT**（Tihvert / xClouD，见目录内 `LICENSE`）。
-- `me3-src/` 为 **Apache-2.0 / MIT** 双许可；`FPSUnlock-src/` 为 **GPL-3.0**（各自目录内附许可证全文）。
-- 游戏资源包与第三方 DLL/exe 不随仓库分发。
+- `CooP-Sekiro-src/` 沿用上游 **MIT**（Tihvert / xClouD，见目录内 `LICENSE`）；其中 `vendor/sekiro/` 为 fromsoftware-rs 的 **MIT NON-AI / Apache NON-AI**，许可文件已随目录保留（`ship-public/licenses/` 有第三方清单）
+- `me3-src/` 为 **Apache-2.0 / MIT** 双许可；`FPSUnlock-src/` 为 **GPL-3.0**（各自目录内附许可证全文）
+- 游戏资源包与第三方 DLL/exe 不随仓库分发
 
 ## 致谢
 
-- [CooP-Sekiro](https://github.com/xClouDuk)（xClouD）与 Sekiro Together（Tihvert）
+- CooP-Sekiro（xClouD 维护的 Sekiro Together 分支）与 Sekiro Together（Tihvert）
 - [me3](https://github.com/garyttierney/me3)（garyttierney）
 - [SekiroFPSUnlockAndMoreNative](https://github.com/rootBrz/SekiroFPSUnlockAndMoreNative)（rootBrz）
 - SekiroNumbersMod（GrigLog）—— 源码不在本仓库，仅本地使用
