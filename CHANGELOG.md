@@ -2,6 +2,12 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 部署路径本机化
+
+- 新增 `CooP-Sekiro-src/deploy.ps1`：把构建好的 `sekiro_coop.dll` 复制到本机部署目录；目标取 `-DeployDir` > 环境变量 `SEKIRO_DEPLOY_DIR` > 仓库根 `deploy.local.json`（未跟踪），没配置只提示不复制，游戏运行中拒绝
+- 解决各人游戏/me3 目录不同的问题：仓库只认相对路径（产物在 `CooP-Sekiro-src/target/release/sekiro_coop.dll`），本机部署路径不进库
+- `docs\迁移说明.md` 补「本机部署路径」一节并修正旧脚本名（`build.ps1` → `build.cmd`）；`交接文档.md` §8.2 同步
+
 ## container-2026-12-16 — 公开前清理（历史重写）
 
 - 决定公开仓库（见 `docs\adr\0002-仓库公开.md`）；新增根 `README.md`、`LICENSE`（自有部分 MIT；第三方目录沿用各自 LICENSE）
