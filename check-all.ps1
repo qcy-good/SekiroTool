@@ -58,7 +58,7 @@ $docLines = Get-Content -LiteralPath $docPath -Encoding UTF8
 
 # ---------- 1. root directory whitelist (8.3 hard rule) ----------
 Head "1. root whitelist"
-$allowExt = @('.md', '.ps1', '.zip', '.7z')
+$allowExt = @('.md', '.ps1', '.zip', '.7z', '.gitignore', '.gitattributes')
 $badExt = @('.obj', '.o', '.class', '.pdb', '.ilk', '.exp', '.lib', '.res', '.tlog')
 $rootFiles = Get-ChildItem -LiteralPath $root -File
 $rogue = @($rootFiles | Where-Object { $allowExt -notcontains $_.Extension.ToLower() })
