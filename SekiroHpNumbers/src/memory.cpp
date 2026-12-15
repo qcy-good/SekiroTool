@@ -17,25 +17,23 @@ constexpr int AREA_COUNT = 19;
 constexpr size_t MAP_AREAS_ARRAY_OFF = 0x518;
 constexpr int AREA_MAX_ENTITIES = 4096;
 
-bool IsReadable(uintptr_t address, size_t size) {
-    if (address == 0 || size == 0) return false;
-    MEMORY_BASIC_INFORMATION info{};
-    if (VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) == 0) return false;
-    if (info.State != MEM_COMMIT) return false;
-    DWORD protect = info.Protect & 0xFF;
-    if (protect == PAGE_NOACCESS || protect == 0) return false;
-    if ((info.Protect & PAGE_GUARD) != 0) return false;
-    uintptr_t regionEnd = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
-    uintptr_t end = address + size;
-    if (end < address) return false;
-    return end <= regionEnd;
+// Fast exception-guarded read. VirtualQuery per field was far too slow
+// (tens of thousands of syscalls per frame while the world is loading).
+__declspec(noinline) bool SafeCopyMemory(void* destination, const void* source, size_t size) {
+    __try {
+        std::memcpy(destination, source, size);
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
+                    ? EXCEPTION_EXECUTE_HANDLER
+                    : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
 }
 
 template <typename T>
 bool ReadValue(uintptr_t address, T& value) {
-    if (!IsReadable(address, sizeof(T))) return false;
-    std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(T));
-    return true;
+    if (address == 0) return false;
+    return SafeCopyMemory(&value, reinterpret_cast<const void*>(address), sizeof(T));
 }
 
 uintptr_t ReadPointer(uintptr_t address) {
@@ -48,12 +46,7 @@ int ReadInt(uintptr_t address) {
     return ReadValue(address, value) ? value : 0;
 }
 
-float ReadFloat(uintptr_t address) {
-    float value = 0.0f;
-    return ReadValue(address, value) ? value : 0.0f;
-}
-
-uintptr_t ResolveChain(uintptr_t start, std::initializer_list<uintptr_t> offsets) {
+uintptr_t ResolveChain(std::initializer_list<uintptr_t> offsets) {
     uintptr_t current = 0;
     for (uintptr_t offset : offsets) {
         uintptr_t next = ReadPointer(current + offset);
@@ -103,13 +96,13 @@ bool ReadPlayerState(PlayerState& out) {
     out.hpDamage = BaseHpDamageForAttackPower(attackPower);
     out.postureDamage = out.hpDamage * 0.375f;
 
-    uintptr_t position = ResolveChain(base, {RVA_POS_CHAIN_0, 0x10, 0x5E8, 0xD8});
+    uintptr_t position = ResolveChain({RVA_POS_CHAIN_0, 0x10, 0x5E8, 0xD8});
     if (position) ReadVec3At(position, 0x40, 0x44, 0x48, out.position);
 
-    uintptr_t camera = ResolveChain(base, {RVA_CAMERA_CHAIN, 0x18});
+    uintptr_t camera = ResolveChain({RVA_CAMERA_CHAIN, 0x18});
     if (camera) ReadVec3At(camera, 0x30, 0x34, 0x38, out.camera);
 
-    uintptr_t lockPoint = ResolveChain(base, {
+    uintptr_t lockPoint = ResolveChain({
         RVA_LOCK_CHAIN_0, 0x8, 0x0, 0x28, 0x0, 0x28, 0x1FF8, 0x108, 0x60
     });
     if (lockPoint) ReadVec3At(lockPoint, 0x13C, 0x14C, 0x15C, out.lockPoint);
