@@ -80,7 +80,11 @@ $residue = @(Get-ChildItem -LiteralPath $root -Recurse -File -Depth 0 |
 if ($residue.Count -eq 0) { Ok "no compiler residue in root" }
 else { $residue | ForEach-Object { Bad ("compiler residue in root: " + $_.Name) } }
 
-# ---------- 2. section 2 deliverable table: exists / size / SHA256 ----------
+# The deployment tree (me3 dir, save manager) is outside git on purpose, so a fresh
+# clone has none of it. Gate on it: release machine runs everything, a clone runs the
+# portable groups and reports one skip line instead of a wall of red.
+$hasDeploy = Test-Path -LiteralPath (Join-Path $root $ME3_DIR)
+if ($hasDeploy) {
 Head "2. deliverables (exists + size + SHA256)"
 $rowRe = [regex]'^\|\s*`(?<p>[^`]+)`\s*\|(?<c>[^|]*)\|\s*(?<s>[\d,]+)\s*\|\s*`(?<h>[0-9A-Fa-f]{64})`\s*\|'
 # Loose probe: a row that LOOKS like a deliverable row but whose hash is not exactly
@@ -149,6 +153,13 @@ else {
     $enabledCount = [regex]::Matches($me3Text, 'enabled\s*=\s*(true|false)').Count
     if ($enabledCount -eq $pathMatches.Count) { Ok ("{0} entries all carry an enabled flag" -f $enabledCount) }
     else { Bad ("enabled count ({0}) != path count ({1}) - the launcher may not read every entry" -f $enabledCount, $pathMatches.Count) }
+}
+}
+else {
+    Head "2. deliverables (exists + size + SHA256)"
+    Info "fresh clone: no deployment tree under the root - groups 2 and 3 skipped"
+    Head "3. me3 profile"
+    Info "skipped together with group 2 (run this gate on the release machine)"
 }
 
 # ---------- 4. version history source (G level: CHANGELOG + optional S ledger) ----------
