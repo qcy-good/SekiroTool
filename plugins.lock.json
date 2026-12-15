@@ -8,6 +8,7 @@
     {
       "id": "coop",
       "path": "CooP-Sekiro-src",
+      "kind": "authored",
       "import_commit": "75b2ceba2163eb3be9c664612b589ae4ac12029d",
       "import_merge": "0aef9b288c84a09d55a9db01a0df388b6ec2c1b4",
       "tag": "v1.3.6.1",
@@ -19,10 +20,63 @@
     {
       "id": "numbers",
       "path": "SekiroNumbersMod-src",
+      "kind": "authored",
       "import_commit": "56f213034de150bfe5ecb2c292265f40ebd6e497",
       "import_merge": "d0e7f1e207b2e78623872527f0382a349de1c910",
       "changelog": null,
       "note": "上游 GrigLog 无 LICENSE，只能留在私有库，禁止公开分发"
+    },
+    {
+      "id": "savemanager",
+      "path": "只狼存档管理器",
+      "kind": "authored",
+      "entry": "SaveManager.cs",
+      "build": "build.ps1",
+      "artifact": "只狼存档管理器.exe",
+      "note": "exe 与 界面.ini 不入库，按 build.ps1 重编"
+    },
+    {
+      "id": "launcher",
+      "path": "只狼模组启动器",
+      "kind": "authored",
+      "entry": "Launcher.cs",
+      "build": "build.ps1",
+      "artifact": "只狼模组启动器.exe",
+      "note": "exe 不入库"
+    },
+    {
+      "id": "dodge-sprint",
+      "path": "只狼垫步冲刺分离",
+      "kind": "authored",
+      "entry": "垫步冲刺分离.ahk",
+      "note": "AutoHotkey 脚本，无构建"
+    },
+    {
+      "id": "me3",
+      "path": "me3-src",
+      "kind": "vendored",
+      "upstream": "https://github.com/garyttierney/me3",
+      "upstream_commit": "5f4fa47fad537b915fa9dbc01a9fb91b8a081bb5",
+      "upstream_date": "2026-10-13",
+      "license": "Apache-2.0",
+      "note": "depth-1 快照，未并入上游历史；本地开发以快照为准"
+    },
+    {
+      "id": "fpsunlock",
+      "path": "FPSUnlock-src",
+      "kind": "vendored",
+      "upstream": "https://github.com/rootBrz/SekiroFPSUnlockAndMoreNative",
+      "upstream_commit": "3e01c7f176c3c3a1c2df48f1892accaf0f50e579",
+      "upstream_date": "2026-12-02",
+      "license": "GPL-3.0",
+      "note": "depth-1 快照；GPL 代码只留在私有库，不对外分发"
+    },
+    {
+      "id": "ghost-hide-notes",
+      "path": "只狼残影隐藏",
+      "kind": "docs",
+      "entry": "标定操作指引.txt",
+      "note": "只有标定说明进库，下载/ 是第三方安装包"
     }
   ]
 }

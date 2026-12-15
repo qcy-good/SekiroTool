@@ -1,0 +1,26 @@
+name: Upload translation sources to Crowdin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: read-all
+
+jobs:
+  synchronize-with-crowdin:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: crowdin action
+        uses: crowdin/github-action@b4b468cffefb50bdd99dd83e5d2eaeb63c880380 # v2.14.0
+        with:
+          upload_sources: true
+          config: crowdin.yml
+        env:
+          CROWDIN_PROJECT_ID: 805966
+          CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
