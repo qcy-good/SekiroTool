@@ -249,7 +249,7 @@ impl TestSync {
             return;
         }
         self.last_log = Some(Instant::now());
-        let path = base_dir().join("log.txt");
+        let path = log::current_path();
         let Ok(bytes) = fs::read(&path) else { return };
         let off = match self.log_off {
             Some(o) => o as usize,

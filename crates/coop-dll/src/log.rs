@@ -1,25 +1,118 @@
 //! Minimal append-only file log; no dependencies so Phase 0 stays tiny.
+//!
+//! One file per game session, named after its local start time (`log-20261215-190030.txt`).
+//! A leftover `log.txt` from an older build is renamed to a stamped archive name at start,
+//! so every run keeps its own file and old sessions are never mixed or overwritten.
 
 use std::fs::{self, File, OpenOptions};
 use std::fmt::Write as _;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn path() -> PathBuf {
+fn base_dir() -> PathBuf {
     // Unit tests log to temp: in the real log their lines read as live spectate/warp events.
     #[cfg(test)]
     let base = std::env::temp_dir();
     #[cfg(not(test))]
     let base = crate::settings::data_dir();
-    base.join("log.txt")
+    base
 }
 
-/// Above this the log is moved to log.old.txt (checked once per game start),
-/// so an append-only log cannot fill the disk over weeks of play.
-const MAX_LOG_BYTES: u64 = 8 << 20;
+/// This game session's log file, decided once by `session_header`; the old fixed name
+/// until then, so a line written during startup still lands somewhere.
+static CURRENT: OnceLock<PathBuf> = OnceLock::new();
+
+fn path() -> PathBuf {
+    CURRENT.get().cloned().unwrap_or_else(|| base_dir().join("log.txt"))
+}
+
+/// The file this game session writes to, for the test-sync log streamer.
+#[cfg(any(test, feature = "testsync"))]
+pub fn current_path() -> PathBuf {
+    path()
+}
+
+/// Local time `yyyyMMdd-HHmmss` of a unix time in a zone `offset` seconds east of UTC.
+/// Pure, for the tests.
+fn stamp_epoch(epoch: u64, offset: i64) -> String {
+    let local = epoch as i64 + offset;
+    let days = local.div_euclid(86_400);
+    let sec = local.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", sec / 3600, sec / 60 % 60, sec % 60)
+}
+
+/// Proleptic Gregorian date of a day number since 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
+}
+
+fn log_name(stamp: &str, n: u32) -> String {
+    if n <= 1 { format!("log-{stamp}.txt") } else { format!("log-{stamp}-{n}.txt") }
+}
+
+/// A free stamped name in `dir` (`-2`, `-3` … when this second already has a log).
+fn unique_path(dir: &Path, stamp: &str) -> PathBuf {
+    let mut n = 1;
+    loop {
+        let p = dir.join(log_name(stamp, n));
+        if !p.exists() {
+            return p;
+        }
+        n += 1;
+    }
+}
+
+/// Epoch of the first `[secs] ==== sekiro-coop session start ====` line of a file, if any.
+fn first_session_epoch(p: &Path) -> Option<u64> {
+    let mut buf = [0u8; 256];
+    let mut f = File::open(p).ok()?;
+    let n = f.read(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let line = text.lines().next()?;
+    let inner = line.strip_prefix('[')?;
+    let (num, rest) = inner.split_once(']')?;
+    rest.contains("==== sekiro-coop session start ====").then(|| num.parse().ok()).flatten()
+}
+
+/// Local stamp of a file's modification time, for archiving a `log.txt` with no header.
+fn mtime_stamp(p: &Path, offset: i64) -> Option<String> {
+    let t = fs::metadata(p).ok()?.modified().ok()?;
+    Some(stamp_epoch(t.duration_since(UNIX_EPOCH).ok()?.as_secs(), offset))
+}
+
+/// The most recently modified `log-*.txt` in `base`: the previous session, for `previous_end`.
+fn previous_log_file(base: &Path) -> Option<PathBuf> {
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+    for e in fs::read_dir(base).ok()?.flatten() {
+        let name = e.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !(name.starts_with("log-") && name.ends_with(".txt")) {
+            continue;
+        }
+        let Ok(m) = e.metadata() else { continue };
+        if !m.is_file() {
+            continue;
+        }
+        let t = m.modified().unwrap_or(UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(bt, _)| t >= *bt) {
+            best = Some((t, e.path()));
+        }
+    }
+    best.map(|(_, p)| p)
+}
 
 /// The open log (v8.6): opened once, not per line. Open + close per line ran on the game
 /// thread (create_dir_all, CreateFile, the virus scanner's look at every close) for each of
@@ -31,9 +124,6 @@ fn open() -> Option<File> {
     let path = path();
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
-    }
-    if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let _ = fs::rename(&path, path.with_file_name("log.old.txt"));
     }
     OpenOptions::new().create(true).append(true).open(&path).ok()
 }
@@ -163,7 +253,7 @@ fn clock_line(secs: u64) {
     muted_summary(secs);
 }
 
-/// How the previous run ended: read from the tail of log.txt before this run writes anything.
+/// How the previous run ended: read from the tail of the previous log before this run writes anything.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PrevEnd {
     /// No earlier log to read.
@@ -185,9 +275,9 @@ pub fn previous_end() -> PrevEnd {
 }
 
 /// The last 64 KB of the log as text (empty when there is no log).
-fn read_tail() -> String {
+fn read_tail(path: &Path) -> String {
     const TAIL_BYTES: u64 = 64 << 10;
-    let Ok(mut f) = File::open(path()) else {
+    let Ok(mut f) = File::open(path) else {
         return String::new();
     };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -224,9 +314,23 @@ pub fn session_header() {
     let secs = now_secs();
     let built: u64 = env!("COOP_BUILD_EPOCH").parse().unwrap_or(0);
     let off = local_utc_offset_secs();
-    // Before the first write: it opens the file and may move it to log.old.txt.
-    let prev = classify_previous(&read_tail());
+    let base = base_dir();
+    let _ = fs::create_dir_all(&base);
+    // A `log.txt` from an older build holds several sessions appended together: archive it
+    // under its first session's start (or its mtime), never delete it.
+    let legacy = base.join("log.txt");
+    if legacy.is_file() {
+        let stamp = first_session_epoch(&legacy)
+            .map(|e| stamp_epoch(e, off))
+            .or_else(|| mtime_stamp(&legacy, off))
+            .unwrap_or_else(|| stamp_epoch(secs, off));
+        let dst = unique_path(&base, &stamp);
+        let _ = fs::rename(&legacy, &dst);
+    }
+    // The newest stamped file is the previous session; read how it ended before writing ours.
+    let prev = classify_previous(&previous_log_file(&base).map(|p| read_tail(&p)).unwrap_or_default());
     let _ = PREV_END.set(prev);
+    let _ = CURRENT.set(unique_path(&base, &stamp_epoch(secs, off)));
     write_raw(secs, "==== sekiro-coop session start ====");
     write_raw(
         secs,
@@ -308,6 +412,43 @@ mod tests {
     #[test]
     fn tail_without_a_session_start() {
         assert_eq!(classify_previous("[9] EVENT SESSION_END exit: the game process is exiting normally (ExitProcess)\n"), PrevEnd::Clean);
+    }
+
+    #[test]
+    fn log_file_names_carry_the_local_start_time() {
+        // 2026-12-15 19:00:30 +08:00 = 1797332430.
+        assert_eq!(stamp_epoch(1_797_332_430, 8 * 3600), "20261215-190030");
+        // Zone and leap day edge: epoch 0 is 1970-01-01 00:00 UTC.
+        assert_eq!(stamp_epoch(0, 0), "19700101-000000");
+        assert_eq!(stamp_epoch(0, 8 * 3600), "19700101-080000");
+        // 2024-02-29 12:00:00 UTC = 1_709_208_000.
+        assert_eq!(stamp_epoch(1_709_208_000, 0), "20240229-120000");
+        // Late evening in a negative zone stays on the same local day.
+        assert_eq!(stamp_epoch(1_797_332_430, -5 * 3600), "20261215-060030");
+    }
+
+    #[test]
+    fn a_second_log_in_the_same_second_gets_a_suffix() {
+        let dir = std::env::temp_dir().join(format!("coop-log-name-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let first = unique_path(&dir, "20261215-190030");
+        assert_eq!(first.file_name().unwrap().to_string_lossy(), "log-20261215-190030.txt");
+        fs::write(&first, b"").unwrap();
+        let second = unique_path(&dir, "20261215-190030");
+        assert_eq!(second.file_name().unwrap().to_string_lossy(), "log-20261215-190030-2.txt");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_first_session_epoch_is_read_from_a_legacy_log() {
+        let dir = std::env::temp_dir().join(format!("coop-log-epoch-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p = dir.join("log.txt");
+        fs::write(&p, "[1797332430] ==== sekiro-coop session start ====\n[1797332430] version: x\n").unwrap();
+        assert_eq!(first_session_epoch(&p), Some(1_797_332_430));
+        fs::write(&p, "no header\n").unwrap();
+        assert_eq!(first_session_epoch(&p), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

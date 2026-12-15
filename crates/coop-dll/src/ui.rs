@@ -231,7 +231,8 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// guard, long-throw lock extension up to 12 s) and player-to-player consumable/upgrade item drop & pickup.
 /// 1.3.7-beta: cutscene / final-deathblow T-pose diagnostics, one-shot live re-apply of
 /// `11105999` after an own-world reload, and a version-bump rule for every update.
-pub const MOD_VERSION: &str = "1.3.6-beta";
+/// 1.3.6.1: per-session log files (`log-<yyyyMMdd-HHmmss>.txt`), old `log.txt` archived at start.
+pub const MOD_VERSION: &str = "1.3.6.1";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

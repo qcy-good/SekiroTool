@@ -193,12 +193,12 @@ fn init(hmodule: usize) {
     // Shown in the overlay once in the world; it does not wrap, hence the line breaks.
     match log::previous_end() {
         log::PrevEnd::NoExitLine => bossrules::notice(
-            "上次游戏未正常关闭。\n停止方法：先用断绝之线，再退出游戏。\n卡死或崩溃？请发送 log.txt 和 log.old.txt。"
+            "上次游戏未正常关闭。\n停止方法：先用断绝之线，再退出游戏。\n卡死或崩溃？请发送 DLL 目录里最新的 log-*.txt（每次启动一份，旧的也都留着）。"
                 .to_string(),
             30,
         ),
         log::PrevEnd::Crash => bossrules::notice(
-            format!("游戏上次发生崩溃。\n请发送以下目录中的 log.txt 和 log.old.txt\n{}", platform::data_folder_hint()),
+            format!("游戏上次发生崩溃。\n请发送以下目录里最新的 log-*.txt（每次启动一份，旧的也都留着）\n{}", platform::data_folder_hint()),
             30,
         ),
         // A clean exit, or no log to read: nothing to report.
