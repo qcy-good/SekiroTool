@@ -2,6 +2,14 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 部署脚本统一到根 deploy.ps1（多单元）
+
+- 上一笔的 `CooP-Sekiro-src/deploy.ps1` 只覆盖联机 DLL；改为仓库根 `deploy.ps1`，按 `-Unit coop|numbers|fpsunlock|savemanager|launcher|all`（默认 `all`）部署 5 个构建单元
+- 本机路径进未跟踪 `deploy.local.json`：`me3Dir`（整合包根，各单元按默认相对位置落盘）+ 可选 `targets.<unit>` 按单元覆盖；支持 `-Me3Dir` / 单单元 `-DeployDir` / `-DryRun` / `-Force`
+- 删除 `CooP-Sekiro-src/deploy.ps1`；`.gitignore` 放行根 `deploy.ps1`
+- `只狼模组启动器/build.ps1` 去掉写死的 `D:\Games\Sekiro\mods\...` 路径与旧部署提示，改为指向根 `deploy.ps1`
+- `docs\迁移说明.md` 补「单元 / 构建命令 / 构建产物 / 部署位置」对照表，`交接文档.md` §8.2 同步
+
 ## container-2026-12-16 — 部署路径本机化
 
 - 新增 `CooP-Sekiro-src/deploy.ps1`：把构建好的 `sekiro_coop.dll` 复制到本机部署目录；目标取 `-DeployDir` > 环境变量 `SEKIRO_DEPLOY_DIR` > 仓库根 `deploy.local.json`（未跟踪），没配置只提示不复制，游戏运行中拒绝

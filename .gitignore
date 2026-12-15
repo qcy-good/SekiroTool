@@ -8,6 +8,7 @@
 !/交接文档.md
 !/CHANGELOG.md
 !/check-all.ps1
+!/deploy.ps1
 !/plugins.lock.json
 !/docs/
 !/CooP-Sekiro-src/
