@@ -1,22 +1,23 @@
-# Deploy built artifacts from this repo to this machine's me3 bundle.
-# Every machine has its own game path, so deployment targets live in an untracked
-# <repo>/deploy.local.json (or are passed on the command line):
-#   {"me3Dir": "C:\\path\\to\\<me3 bundle dir>"}
-#   optional per-unit overrides: {"targets": {"coop": "D:\\...\\natives\\coop dir"}}
-# If me3Dir is set, each unit lands at its usual place under it:
-#   coop        -> natives\<coop mod>\sekiro_coop.dll
-#   numbers     -> natives\<hp mod>\NumbersMod.dll
-#   fpsunlock   -> natives\FPS<unlock>mod\SekiroFPSUnlock.dll
-#   savemanager -> <me3 root>\<save manager>.exe
-#   launcher    -> <me3 root>\<launcher>.exe
+# Deploy built artifacts from this repo to this machine's destinations.
+# <repo>/deploy.local.json is a flat map: key = project name, value = target path
+# (a folder, or a full file path ending in .dll / .exe). Example:
+# {
+#   "CooP-Sekiro-src":       "C:\\path\\to\\natives\\coop mod folder",
+#   "SekiroNumbersMod-src":  "C:\\path\\to\\natives\\hp mod folder",
+#   "FPSUnlock-src":         "C:\\path\\to\\natives\\fps mod folder",
+#   "save manager project":  "C:\\path\\to\\me3 bundle",
+#   "launcher project":      "C:\\path\\to\\me3 bundle"
+# }
+# Short aliases are accepted as keys and as -Unit values:
+#   coop, numbers, fpsunlock, savemanager, launcher
 # Usage:
 #   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output
 #   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit
 #   pwsh -NoProfile -File .\deploy.ps1 -DryRun         # print what would be copied
+#   pwsh -NoProfile -File .\deploy.ps1 -Unit coop -DeployDir <folder or file>  # one-off target
 param(
     [string[]]$Unit = @('all'),
     [string]$DeployDir = '',
-    [string]$Me3Dir = '',
     [switch]$Force,
     [switch]$DryRun
 )
@@ -27,16 +28,14 @@ $root = $PSScriptRoot
 # (Windows PowerShell 5.1 reads BOM-less scripts as ANSI).
 $CN_SAVE     = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x5B58, 0x6863, 0x7BA1, 0x7406, 0x5668))
 $CN_LAUNCHER = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x6A21, 0x7EC4, 0x542F, 0x52A8, 0x5668))
-$CN_COOP     = [string]::Join('', [char[]]@(0x8054, 0x673A))
-$CN_HP       = [string]::Join('', [char[]]@(0x8840, 0x91CF))
-$CN_UNLOCK   = [string]::Join('', [char[]]@(0x89E3, 0x9501))
 
+# id -> project (source dir name = default config key), build output, deployed file name
 $units = [ordered]@{
-    coop        = @{ Src = 'CooP-Sekiro-src\target\release\sekiro_coop.dll'; RelDir = 'natives\' + $CN_COOP + 'mod'; Name = 'sekiro_coop.dll' }
-    numbers     = @{ Src = 'SekiroNumbersMod-src\build\NumbersMod.dll';      RelDir = 'natives\' + $CN_HP + 'mod';   Name = 'NumbersMod.dll' }
-    fpsunlock   = @{ Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';        RelDir = 'natives\FPS' + $CN_UNLOCK + 'mod'; Name = 'SekiroFPSUnlock.dll' }
-    savemanager = @{ Src = $CN_SAVE + '\' + $CN_SAVE + '.exe';              RelDir = ''; Name = $CN_SAVE + '.exe' }
-    launcher    = @{ Src = $CN_LAUNCHER + '\' + $CN_LAUNCHER + '.exe';      RelDir = ''; Name = $CN_LAUNCHER + '.exe' }
+    coop        = @{ Project = 'CooP-Sekiro-src';        Src = 'CooP-Sekiro-src\target\release\sekiro_coop.dll';        Name = 'sekiro_coop.dll' }
+    numbers     = @{ Project = 'SekiroNumbersMod-src';   Src = 'SekiroNumbersMod-src\build\NumbersMod.dll';             Name = 'NumbersMod.dll' }
+    fpsunlock   = @{ Project = 'FPSUnlock-src';          Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';                Name = 'SekiroFPSUnlock.dll' }
+    savemanager = @{ Project = $CN_SAVE;                 Src = $CN_SAVE + '\' + $CN_SAVE + '.exe';                      Name = $CN_SAVE + '.exe' }
+    launcher    = @{ Project = $CN_LAUNCHER;             Src = $CN_LAUNCHER + '\' + $CN_LAUNCHER + '.exe';              Name = $CN_LAUNCHER + '.exe' }
 }
 $allIds = @($units.Keys)
 
@@ -47,17 +46,29 @@ foreach ($arg in $Unit) {
         if ($p) { $wanted += $p }
     }
 }
+$selected = @()
 if ($wanted.Count -eq 0 -or ($wanted -contains 'all')) {
-    $wanted = $allIds
+    $selected = $allIds
 } else {
     foreach ($w in $wanted) {
-        if (-not $units.Contains($w)) {
-            Write-Host ("unknown unit: {0}  (valid: all, {1})" -f $w, ($allIds -join ', '))
+        $hit = ''
+        if ($units.Contains($w)) {
+            $hit = $w
+        } else {
+            foreach ($id in $allIds) {
+                if ($units[$id].Project -eq $w) { $hit = $id; break }
+            }
+        }
+        if (-not $hit) {
+            $names = @()
+            foreach ($id in $allIds) { $names += ($id + ' / ' + $units[$id].Project) }
+            Write-Host ("unknown unit: {0}  (valid: all, {1})" -f $w, ($names -join ', '))
             exit 1
         }
+        if ($selected -notcontains $hit) { $selected += $hit }
     }
 }
-if ($DeployDir -and $wanted.Count -ne 1) {
+if ($DeployDir -and $selected.Count -ne 1) {
     Write-Host "-DeployDir only works with a single -Unit"
     exit 1
 }
@@ -72,12 +83,9 @@ if (Test-Path -LiteralPath $cfgPath) {
         exit 2
     }
 }
-$me3 = ''
-if ($Me3Dir) { $me3 = $Me3Dir }
-elseif ($cfg -and $cfg.PSObject.Properties['me3Dir'] -and $cfg.me3Dir) { $me3 = [string]$cfg.me3Dir }
 
 $deployed = 0; $same = 0; $skipped = 0; $would = 0; $failed = 0
-foreach ($id in $wanted) {
+foreach ($id in $selected) {
     $u = $units[$id]
     $src = Join-Path $root $u.Src
     if (-not (Test-Path -LiteralPath $src)) {
@@ -86,33 +94,36 @@ foreach ($id in $wanted) {
         continue
     }
 
-    $td = ''
+    $target = ''
     if ($DeployDir) {
-        $td = $DeployDir
-    } else {
-        if ($cfg -and $cfg.PSObject.Properties['targets'] -and $cfg.targets) {
-            $pp = $cfg.targets.PSObject.Properties[$id]
-            if ($pp -and $pp.Value) { $td = [string]$pp.Value }
-        }
-        if (-not $td -and $id -eq 'coop' -and $cfg -and $cfg.PSObject.Properties['deployDir'] -and $cfg.deployDir) {
-            $td = [string]$cfg.deployDir
-        }
-        if (-not $td -and $me3) {
-            if ($u.RelDir) { $td = Join-Path $me3 $u.RelDir } else { $td = $me3 }
+        $target = $DeployDir
+    } elseif ($cfg) {
+        foreach ($k in @($id, $u.Project)) {
+            $pp = $cfg.PSObject.Properties[$k]
+            if ($pp -and $pp.Value) { $target = [string]$pp.Value; break }
         }
     }
-    if (-not $td) {
-        Write-Host ("[{0}] skip: no target (set me3Dir or targets.{0} in deploy.local.json)" -f $id)
+    if (-not $target) {
+        Write-Host ("[{0}] skip: no deploy path in deploy.local.json (key: {1})" -f $id, $u.Project)
         $skipped++
         continue
     }
-    if (-not (Test-Path -LiteralPath $td)) {
+    $target = $target.Trim().Trim('"')
+
+    $leaf = Split-Path $target -Leaf
+    if ($leaf -match '\.(dll|exe)$') {
+        $dst = $target
+        $td = Split-Path $target -Parent
+    } else {
+        $td = $target
+        $dst = Join-Path $td $u.Name
+    }
+    if (-not $td -or -not (Test-Path -LiteralPath $td)) {
         Write-Host ("[{0}] skip: target dir not found: {1}" -f $id, $td)
         $skipped++
         continue
     }
 
-    $dst = Join-Path $td $u.Name
     $srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
     $dstHash = ''
     if (Test-Path -LiteralPath $dst) { $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash }

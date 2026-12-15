@@ -2,6 +2,13 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — deploy.local.json 改为「项目名 → 打包路径」平铺映射
+
+- `deploy.ps1` 去掉 `me3Dir` / `targets` 结构：`deploy.local.json` 直接写 `{"CooP-Sekiro-src": "...\\natives\\联机mod", ...}`，key 是项目名（也认短别名 `coop` / `numbers` / `fpsunlock` / `savemanager` / `launcher`）
+- value 是打包路径：填目录按单元标准文件名落盘，填到文件名（`.dll` / `.exe` 结尾）则按该完整路径复制
+- `-Unit` 同时接受项目名与短别名；去掉 `-Me3Dir`；保留单单元 `-DeployDir` / `-DryRun` / `-Force`
+- `docs\迁移说明.md`、`交接文档.md` §8.2 同步
+
 ## container-2026-12-16 — 部署脚本统一到根 deploy.ps1（多单元）
 
 - 上一笔的 `CooP-Sekiro-src/deploy.ps1` 只覆盖联机 DLL；改为仓库根 `deploy.ps1`，按 `-Unit coop|numbers|fpsunlock|savemanager|launcher|all`（默认 `all`）部署 5 个构建单元
