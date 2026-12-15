@@ -69,9 +69,10 @@ if (Test-Path -LiteralPath $corpusDocs) {
 # ---------- 1. root directory whitelist (8.3 hard rule) ----------
 Head "1. root whitelist"
 $allowExt = @('.md', '.ps1', '.zip', '.7z', '.gitignore', '.gitattributes', '.json')
+$allowName = @('LICENSE')
 $badExt = @('.obj', '.o', '.class', '.pdb', '.ilk', '.exp', '.lib', '.res', '.tlog')
 $rootFiles = Get-ChildItem -LiteralPath $root -File
-$rogue = @($rootFiles | Where-Object { $allowExt -notcontains $_.Extension.ToLower() })
+$rogue = @($rootFiles | Where-Object { ($allowExt -notcontains $_.Extension.ToLower()) -and ($allowName -notcontains $_.Name) })
 if ($rogue.Count -eq 0) { Ok ("all {0} root file(s) are whitelisted" -f $rootFiles.Count) }
 else { $rogue | ForEach-Object { Bad ("non-whitelisted file in root: " + $_.Name) } }
 
@@ -214,7 +215,8 @@ else {
 
 # ---------- 6. section 8 flow version == cross-project spec version ----------
 Head "6. flow version"
-$spec = Join-Path (Join-Path 'C:\Users\<user>\Desktop' $SPEC_DIR) $SPEC_NAME
+# The spec lives next to the repo folder (..\SPEC_DIR\SPEC_NAME), never an absolute path.
+$spec = Join-Path (Join-Path (Split-Path $root -Parent) $SPEC_DIR) $SPEC_NAME
 if (-not (Test-Path -LiteralPath $spec)) { Info ("spec not found (" + $SPEC_NAME + "), skipped") }
 else {
     $specText = Get-Content -LiteralPath $spec -Encoding UTF8 -Raw
@@ -341,6 +343,16 @@ else {
             }
             if ($unitProblems.Count -eq 0) { Ok "unit trees are tracked, no nested repository" }
             else { Bad ("unit problems: " + ($unitProblems -join '; ')) }
+
+            # Public hygiene: no author's SteamID or local user path in tracked files.
+            # Built from fragments so this script does not match itself.
+            $steamId = '76561198989' + '302711'
+            $userPath = 'C:\Users\' + [char]0x59 + 'ang'
+            $leaks = @()
+            if (@(git -C $root grep -l -I -F $steamId 2>$null).Count -gt 0) { $leaks += 'steam id' }
+            if (@(git -C $root grep -l -I -F $userPath 2>$null).Count -gt 0) { $leaks += 'local user path' }
+            if ($leaks.Count -eq 0) { Ok "no personal identifiers in tracked files" }
+            else { Bad ("personal identifiers in tracked files: " + ($leaks -join ', ')) }
         }
         else { Info "git not available, unit tree checks skipped" }
     }

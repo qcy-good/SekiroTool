@@ -42,9 +42,9 @@
 
 ## upstream-v1.3.6-beta — 2026-11-21（上游基线）
 
-- 上游 xClouD `CooP-Sekiro` 的原始提交 `6c6b9df`，本地仓库的历史起点（tag 名为 `upstream-v1.3.6-beta`，与本地重建的 `v1.3.6-beta` 区分）。MIT 许可证。
-- 上游原树没有本地的共享 Boss、汉化、菜单修复；这些都在 6c6b9df 之后累积到第 96 条。
+- 上游 xClouD `CooP-Sekiro` 的起点，本地仓库的历史起点（tag 名为 `upstream-v1.3.6-beta`，与本地重建的 `v1.3.6-beta` 区分）。MIT 许可证。
+- 上游原树没有本地的共享 Boss、汉化、菜单修复；这些都在上游基线之后累积到第 96 条。
 
 ## 实验分支（不进 main）
 
-- `exp/1.3.10-peer-hide-grace`（2026-12-12，提交 `c93b25b`）：过场结束后保持隐藏 2 秒再重建 peer（`cutscene::peer_hide()` / `PEER_HIDE_GRACE`），针对“过场结束同秒重建 remote 的 T-pose”。未双机实测，用户要求主线回 1.3.9 后保留为实验分支。
+- `exp/1.3.10-peer-hide-grace`（2026-12-12）：过场结束后保持隐藏 2 秒再重建 peer（`cutscene::peer_hide()` / `PEER_HIDE_GRACE`），针对“过场结束同秒重建 remote 的 T-pose”。未双机实测，用户要求主线回 1.3.9 后保留为实验分支（只在本地，未推送）。

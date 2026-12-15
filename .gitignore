@@ -1,6 +1,8 @@
 # 白名单式：根目录先全排除，再逐个放行。
 # 这样以后掉进根目录的存档、日志、资产包不会误提交。
 /*
+!/README.md
+!/LICENSE
 !/.gitignore
 !/.gitattributes
 !/交接文档.md
@@ -9,7 +11,6 @@
 !/plugins.lock.json
 !/docs/
 !/CooP-Sekiro-src/
-!/SekiroNumbersMod-src/
 !/只狼存档管理器/
 !/只狼模组启动器/
 !/只狼残影隐藏/
@@ -28,6 +29,10 @@
 # 工具脚本与排查笔记只在本地，不上传
 /工具/
 /经验.md
+
+# 伤害数字 mod 源码上游 GrigLog/SekiroNumbersMod 没有 LICENSE，不能公开再分发；
+# 2026-12-16 已从仓库与历史移除，只留本机磁盘
+/SekiroNumbersMod-src/
 
 # 本机运行期产物与隐私
 *.log

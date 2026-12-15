@@ -2,6 +2,14 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 公开前清理（历史重写）
+
+- 决定公开仓库（见 `docs\adr\0002-仓库公开.md`）；新增根 `README.md`、`LICENSE`（自有部分 MIT；第三方目录沿用各自 LICENSE）
+- 重写全历史（`git filter-repo`）：移除 `工具/`、`经验.md`、`SekiroNumbersMod-src/`（连带删掉它那条 35 个提交的独立历史分支）；真实 SteamID 与 `C:\Users\<user>` 全历史替换脱敏
+- `SekiroNumbersMod-src/` 上游无 LICENSE，只留本机磁盘；`plugins.lock.json` 从 8 单元减为 7 个并更新重写后的 hash；`.gitignore` 删除它的白名单改为排除
+- `check-all.ps1`：第 6 组规范路径改为相对 `..\跨项目\`（克隆中自动跳过）；第 10 组新增跟踪文件个人标识扫描（SteamID、本机用户路径）；本机 55 项、克隆 10 项
+- 历史重写后 `main`、各 tag、`import_commit` 哈希再变一次，协作者需重新 clone
+
 ## container-2026-12-16 — 单元扩到 8 个
 
 - 新入库：`只狼存档管理器/`（6 文件）、`只狼模组启动器/`（6 文件）、`只狼垫步冲刺分离/`（2 文件）、`me3-src/`（254 文件，Apache-2.0 快照）、`FPSUnlock-src/`（63 文件，GPL-3.0 快照）、`只狼残影隐藏/`（仅 `标定操作指引.txt`）

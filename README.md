@@ -1,0 +1,48 @@
+# SekiroTool
+
+《只狼：影逝二度》联机 mod **CooP-Sekiro** 的中文整合工程：联机共享 Boss 版本、me3 统一加载、存档管理器、模组启动器等自写工具的源码，以及 me3 / FPSUnlock 上游源码的快照。
+
+本仓库是一个容器（monorepo）：各单元保留自己的目录与许可证，根目录只放文档、自检脚本与锁文件。**可发布产物（DLL、exe、整合包）不在仓库里**，由源码重编后拷到本机 `只狼me3整合\` 目录。
+
+## 目录一览
+
+| 目录 | 是什么 | 许可证 |
+| --- | --- | --- |
+| `CooP-Sekiro-src/` | 联机 mod 源码（Rust），共享 Boss、汉化、门同步等 | MIT |
+| `只狼存档管理器/` | 存档快照工具（C# WinForms），只放源码与 `build.ps1` | MIT（仓库根） |
+| `只狼模组启动器/` | me3 启动器（C#），只放源码与构建脚本 | MIT（仓库根） |
+| `只狼垫步冲刺分离/` | AutoHotkey 脚本 + 使用说明 | MIT（仓库根） |
+| `只狼残影隐藏/` | 标定操作指引（第三方安装包不入库） | MIT（仓库根） |
+| `me3-src/` | me3 上游源码快照（无上游历史），Apache-2.0 / MIT | 见目录内 `LICENSE-*` |
+| `FPSUnlock-src/` | SekiroFPSUnlockAndMoreNative 上游源码快照，GPL-3.0 | 见目录内 `LICENSE` |
+| `docs/` | 规则、坑、数据源、产物、迁移说明与决策记录 | MIT（仓库根） |
+
+不在仓库里的：`只狼me3整合/`（本机发布/安装目录，含 DLL、存档库、日志）、`备份/`、`target/`、`工具/`、`经验.md`、`SekiroNumbersMod-src/`（上游无 LICENSE，只在本机）、根目录 zip 资产包。
+
+## 先读哪份
+
+1. `交接文档.md` —— 容器入口：当前版本、约束、索引（≤150 行）
+2. `docs/` —— 五件套：`界面.md` / `数据源.md` / `规则.md` / `产物.md` / `坑.md`，外加 `迁移说明.md` 与 `adr/`
+3. `CHANGELOG.md`（容器级）与 `CooP-Sekiro-src/CHANGELOG.md`（联机 DLL 版本史）
+
+## 自检
+
+```powershell
+pwsh -NoProfile -File .\check-all.ps1
+```
+
+退出码 0 = 全绿。克隆里没有本机部署目录，脚本会自动把第 2、3 组降级为跳过、跑 10 项可移植检查；在发布机上完整跑 55 项。
+
+## 许可证
+
+- 仓库自有部分（`docs/`、`check-all.ps1`、自写工具等）采用 **MIT**，见根目录 `LICENSE`。
+- `CooP-Sekiro-src/` 沿用上游 **MIT**（Tihvert / xClouD，见目录内 `LICENSE`）。
+- `me3-src/` 为 **Apache-2.0 / MIT** 双许可；`FPSUnlock-src/` 为 **GPL-3.0**（各自目录内附许可证全文）。
+- 游戏资源包与第三方 DLL/exe 不随仓库分发。
+
+## 致谢
+
+- [CooP-Sekiro](https://github.com/xClouDuk)（xClouD）与 Sekiro Together（Tihvert）
+- [me3](https://github.com/garyttierney/me3)（garyttierney）
+- [SekiroFPSUnlockAndMoreNative](https://github.com/rootBrz/SekiroFPSUnlockAndMoreNative)（rootBrz）
+- SekiroNumbersMod（GrigLog）—— 源码不在本仓库，仅本地使用
