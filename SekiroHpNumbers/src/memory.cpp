@@ -96,14 +96,14 @@ bool ReadPlayerState(PlayerState& out) {
     out.hpDamage = BaseHpDamageForAttackPower(attackPower);
     out.postureDamage = out.hpDamage * 0.375f;
 
-    uintptr_t position = ResolveChain({RVA_POS_CHAIN_0, 0x10, 0x5E8, 0xD8});
+    uintptr_t position = ResolveChain({base + RVA_POS_CHAIN_0, 0x10, 0x5E8, 0xD8});
     if (position) ReadVec3At(position, 0x40, 0x44, 0x48, out.position);
 
-    uintptr_t camera = ResolveChain({RVA_CAMERA_CHAIN, 0x18});
+    uintptr_t camera = ResolveChain({base + RVA_CAMERA_CHAIN, 0x18});
     if (camera) ReadVec3At(camera, 0x30, 0x34, 0x38, out.camera);
 
     uintptr_t lockPoint = ResolveChain({
-        RVA_LOCK_CHAIN_0, 0x8, 0x0, 0x28, 0x0, 0x28, 0x1FF8, 0x108, 0x60
+        base + RVA_LOCK_CHAIN_0, 0x8, 0x0, 0x28, 0x0, 0x28, 0x1FF8, 0x108, 0x60
     });
     if (lockPoint) ReadVec3At(lockPoint, 0x13C, 0x14C, 0x15C, out.lockPoint);
 

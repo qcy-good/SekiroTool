@@ -10,6 +10,7 @@
 - `只狼整合.me3` / `只狼整合_主线Boss测试.me3`（本机）native 路径改指 `natives/血量mod/SekiroHpNumbers.dll`
 - `README.md`、`docs\迁移说明.md`、`docs\界面.md`、`交接文档.md`（§2 数值行、§3、§4、§8.2）同步；旧 `SekiroNumbersMod-src/` 仅本地留档
 - 修复首测加载画面卡住：`memory.cpp` 每字段 `VirtualQuery`（每帧数万次内核查询）改为 SEH 保护的 `memcpy` 快速读取；DLL 哈希同步
+- 修复战斗内敌人血量/架势与飘字不显示：`memory.cpp` 的 position / camera / lockPoint 三条指针链首偏移漏加模块基址，世界坐标与相机全读成 0，导致投影和目标锁定失效；现已与旧版 `data.h` 的 `MODULE_BASE +` 对齐；DLL 哈希同步
 
 ## container-2026-12-16 — deploy.local.json 改为「项目名 → 打包路径」平铺映射
 
