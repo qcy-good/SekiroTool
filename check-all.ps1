@@ -328,12 +328,21 @@ else {
         $gitOk = $true
         try { git --version | Out-Null } catch { $gitOk = $false }
         if ($gitOk) {
-            $dirty = @()
-            foreach ($u in $lock.units) { $dirty += @(git -C $root status --porcelain -- $u.path 2>$null) }
-            if ($dirty.Count -eq 0) { Ok "unit paths are clean in the container repo" }
-            else { Bad ("uncommitted changes under unit paths: {0} line(s)" -f $dirty.Count) }
+            # Not "must be clean": a dirty unit is the normal state while you edit.
+            # What actually breaks a container is a nested .git (parent repo stops
+            # tracking it) or a unit whose files never made it in.
+            $unitProblems = @()
+            foreach ($u in $lock.units) {
+                $unitDir = Join-Path $root $u.path
+                $nested = @(Get-ChildItem -LiteralPath $unitDir -Directory -Force -Filter '.git' -ErrorAction SilentlyContinue)
+                if ($nested.Count -gt 0) { $unitProblems += ($u.id + " has a nested .git") }
+                $tracked = @(git -C $root ls-files -- $u.path 2>$null).Count
+                if ($tracked -eq 0) { $unitProblems += ($u.id + " has no tracked file") }
+            }
+            if ($unitProblems.Count -eq 0) { Ok "unit trees are tracked, no nested repository" }
+            else { Bad ("unit problems: " + ($unitProblems -join '; ')) }
         }
-        else { Info "git not available, unit cleanliness skipped" }
+        else { Info "git not available, unit tree checks skipped" }
     }
 }
 
