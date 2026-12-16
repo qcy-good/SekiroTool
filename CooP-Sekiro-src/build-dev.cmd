@@ -1,5 +1,5 @@
 @echo off
-rem Dev build WITH the experimental native remote player (target\release, used by profiles\sekiro-coop.me3).
+rem Dev/test build: native remote player + testsync test tools (target\release, used by profiles\sekiro-coop.me3).
 setlocal
 set "BUILD_DIR=%~dp0"
 if "%BUILD_DIR:~-1%"=="\" set "BUILD_DIR=%BUILD_DIR:~0,-1%"
@@ -21,7 +21,7 @@ if not defined VCVARS if defined VSROOT if exist "%VSROOT%\VC\Auxiliary\Build\vc
 if not defined VCVARS (echo Visual Studio C++ vcvars64.bat not found & popd & pause & exit /b 1)
 call "%VCVARS%" >nul || (popd & pause & exit /b 1)
 set "CARGO_TARGET_DIR=%BUILD_DIR%\target"
-cargo build --manifest-path "%ROOT%\Cargo.toml" --release -p sekiro_coop --features dev-native
+cargo build --manifest-path "%ROOT%\Cargo.toml" --release -p sekiro_coop --no-default-features --features dev-native,testsync
 set "RC=%ERRORLEVEL%"
 popd
 
