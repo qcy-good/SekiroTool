@@ -3,7 +3,7 @@
   "updated": "2026-12-16",
   "repo": "https://github.com/qcy-good/SekiroTool",
   "baseline_tag": "baseline-20261215",
-  "note": "钉住各单元路径、版本与变更记录入口；改单元版本用 release.ps1 同步这里，否则 check-all 的锁文件检查报红。哈希于 2026-12-16 公开前两次重写历史（脱敏、作者邮箱改 noreply）后更新。",
+  "note": "钉住各单元路径、版本与变更记录入口；改单元版本用 land.ps1 -Release 同步这里，否则 check-all 的锁文件检查报红。哈希于 2026-12-16 公开前两次重写历史（脱敏、作者邮箱改 noreply）后更新。",
   "units": [
     {
       "id": "coop",

@@ -8,7 +8,7 @@
 !/交接文档.md
 !/check-all.ps1
 !/check-all说明.md
-!/release.ps1
+!/land.ps1
 !/make-recent.ps1
 !/deploy.ps1
 !/plugins.lock.json

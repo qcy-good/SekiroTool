@@ -1,0 +1,231 @@
+﻿#requires -Version 5.1
+<#
+land.ps1 - finish one update in one command (local only, never pushes).
+
+What it does:
+  1. validate arguments and unit;
+  2. for -Release: write unit CHANGELOG top section and update plugins.lock.json
+     (coop must already have MOD_VERSION bumped, and the tag must not exist);
+  3. run check-all.ps1 (on failure restore release file edits);
+  4. stage all non-ignored changes and commit locally with Why / Verified;
+  5. run make-recent.ps1, amend the generated recent block and change index
+     into that commit, and verify with make-recent.ps1 -Check;
+  6. for -Release: create a local annotated tag (coop: v<version>;
+     others: <unit>/v<version>).
+
+Unit values: a releaseable unit id from plugins.lock.json, or "docs" for
+container/documentation-only changes. It does not compile, deploy, or push.
+
+Usage:
+  pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type fix -Summary "..." -Why "..." -Verified "..."
+  pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type feat -Summary "..." -Why "..." -Verified "..." -Release -Version 0.2.0
+  pwsh -NoProfile -File .\land.ps1 -Unit docs -Type docs -Summary "..." -Why "..." -Verified "..."
+  ... -DryRun
+#>
+
+param(
+    [Parameter(Mandatory = $true)][string]$Unit,
+    [ValidateSet('feat', 'fix', 'docs', 'chore', 'refactor', 'test', 'perf')]
+    [string]$Type = 'feat',
+    [Parameter(Mandatory = $true)][string]$Summary,
+    [Parameter(Mandatory = $true)][string]$Why,
+    [Parameter(Mandatory = $true)][string]$Verified,
+    [string]$Version = '',
+    [switch]$Release,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+function Read-Text([string]$path) { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) }
+function Write-Text([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, $utf8NoBom) }
+
+function Invoke-Gate([string]$phase) {
+    & (Join-Path $root 'check-all.ps1') *> $null
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        & (Join-Path $root 'check-all.ps1') | Out-Host
+        throw ("check-all.ps1 failed " + $phase)
+    }
+}
+
+foreach ($pair in @(@('Summary', $Summary), @('Why', $Why), @('Verified', $Verified))) {
+    $name = $pair[0]
+    $val = [string]$pair[1]
+    if ($val.Trim() -eq '') { throw "$name must not be empty" }
+    if ($val.Contains("`n") -or $val.Contains("`r")) { throw "$name must be a single line" }
+}
+$Summary = $Summary.Trim()
+$Why = $Why.Trim()
+$Verified = $Verified.Trim()
+if ($Summary.Contains('|')) { throw 'Summary must not contain a pipe character' }
+
+$lockPath = Join-Path $root 'plugins.lock.json'
+$lockText = Read-Text $lockPath
+$lock = $lockText | ConvertFrom-Json
+
+$u = $null
+if ($Unit -ne 'docs') {
+    $hits = @($lock.units | Where-Object { $_.id -eq $Unit })
+    if ($hits.Count -eq 0) {
+        $valid = @('docs') + @($lock.units | Where-Object { $_.kind -eq 'authored' -or $_.kind -eq 'assets' } | ForEach-Object { $_.id })
+        throw ("unknown unit '{0}'; expected one of: {1}" -f $Unit, ($valid -join ', '))
+    }
+    $u = $hits[0]
+}
+if ($Unit -eq 'docs' -and $Release) {
+    throw 'unit docs cannot be released; use a releaseable unit id'
+}
+if ($Release -and $u.kind -ne 'authored' -and $u.kind -ne 'assets') {
+    throw ("unit '{0}' has kind '{1}'; vendored/docs units keep their own changelog" -f $Unit, $u.kind)
+}
+$scope = if ($Unit -eq 'docs') { 'container' } else { $Unit }
+
+$changelogPath = $null
+$changelogText = $null
+$changelogRel = ''
+$heading = ''
+$tag = ''
+$newChangelogText = $null
+$newLockText = $null
+
+if ($Release) {
+    if ($Version -eq '') { throw 'Version is required with -Release' }
+    if ($Version -notmatch '^\d+(\.\d+){1,3}(-[0-9A-Za-z][0-9A-Za-z.]*)?$') {
+        throw "invalid version '$Version' (expected e.g. 0.2.0 or 1.3.7-beta)"
+    }
+    $unitDir = Join-Path $root $u.path
+    $changelogPath = Join-Path $unitDir 'CHANGELOG.md'
+    if (-not (Test-Path -LiteralPath $changelogPath)) {
+        throw "missing changelog: $($u.path)\CHANGELOG.md"
+    }
+    $changelogText = Read-Text $changelogPath
+    $changelogRel = $u.path + '/CHANGELOG.md'
+
+    if ($Unit -eq 'coop') {
+        $uiPath = Join-Path $unitDir 'crates\coop-dll\src\ui.rs'
+        $uiText = Read-Text $uiPath
+        $vm = [regex]::Match($uiText, 'MOD_VERSION:\s*&str\s*=\s*"([^"]+)"')
+        if (-not $vm.Success) { throw 'cannot read MOD_VERSION from crates\coop-dll\src\ui.rs' }
+        if ($vm.Groups[1].Value -ne $Version) {
+            throw ("MOD_VERSION is {0}, passed Version is {1}; bump MOD_VERSION first" -f $vm.Groups[1].Value, $Version)
+        }
+    }
+
+    $tag = if ($Unit -eq 'coop') { 'v' + $Version } else { $Unit + '/v' + $Version }
+    & git -C $root rev-parse --verify --quiet ("refs/tags/" + $tag) *> $null
+    if ($LASTEXITCODE -eq 0) { throw "tag already exists: $tag" }
+
+    $sectionPattern = '(?m)^##\s+v' + [regex]::Escape($Version) + '(?=\s|[\(\uFF08]|$)'
+    if ($changelogText -match $sectionPattern) {
+        throw "CHANGELOG already has a v$Version section: $changelogRel"
+    }
+
+    $today = Get-Date -Format 'yyyy-MM-dd'
+    $open = [char]0xFF08
+    $close = [char]0xFF09
+    $heading = "## v$Version$open$today$close"
+
+    $nl = if ($changelogText.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lines = @($changelogText -split "`r?`n")
+    $idx = 0
+    if ($lines.Count -gt 0 -and $lines[0] -match '^#\s') {
+        $idx = 1
+        while ($idx -lt $lines.Count -and $lines[$idx].Trim() -eq '') { $idx++ }
+    }
+    $head = if ($idx -gt 0) { @($lines[0..($idx - 1)]) } else { @() }
+    $tail = if ($idx -lt $lines.Count) { @($lines[$idx..($lines.Count - 1)]) } else { @() }
+    $newChangelogText = (@($head + @($heading, '', ('- ' + $Summary), '') + $tail) -join $nl)
+
+    $lockNl = if ($lockText.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $lockLines = @($lockText -split "`r?`n")
+    $inBlock = $false
+    $versionUpdated = $false
+    for ($i = 0; $i -lt $lockLines.Count; $i++) {
+        $line = $lockLines[$i]
+        if (-not $inBlock -and $line -match ('^\s*"id"\s*:\s*"' + [regex]::Escape($Unit) + '"\s*,?\s*$')) {
+            $inBlock = $true
+            continue
+        }
+        if ($inBlock) {
+            if ($line -match '^(\s*"version"\s*:\s*")[^"]*("(?:,)?\s*)$') {
+                $lockLines[$i] = $Matches[1] + $Version + $Matches[2]
+                $versionUpdated = $true
+                break
+            }
+            if ($line -match '^\s*\}\s*,?\s*$') { break }
+        }
+    }
+    if (-not $versionUpdated) { throw "unit '$Unit' has no version field in plugins.lock.json" }
+    $newLockText = ($lockLines -join $lockNl)
+}
+
+if ($Release) {
+    $subject = "release($Unit): v$Version - $Summary"
+} else {
+    $subject = "$Type($scope): $Summary"
+}
+$commitMsg = $subject + "`n`n" + "Why: $Why" + "`n" + "Verified: $Verified"
+
+if ($DryRun) {
+    Write-Host ("dry run: unit={0} subject={1}" -f $Unit, $subject)
+    if ($Release) {
+        Write-Host ("  changelog: {0} -> {1}" -f $changelogRel, $heading)
+        Write-Host ("  lock: {0} version -> {1}" -f $Unit, $Version)
+        Write-Host ("  tag: {0}" -f $tag)
+    }
+    Write-Host 'dry run: no files changed, no commit, no tag'
+    exit 0
+}
+
+if (-not $Release) {
+    $pre = @(& git -C $root status --porcelain 2>$null)
+    if ($pre.Count -eq 0) { throw 'nothing to commit' }
+}
+
+if ($Release) {
+    Write-Text $changelogPath $newChangelogText
+    Write-Text $lockPath $newLockText
+}
+try {
+    Invoke-Gate 'before commit'
+} catch {
+    if ($Release) {
+        Write-Text $changelogPath $changelogText
+        Write-Text $lockPath $lockText
+    }
+    throw
+}
+
+& git -C $root add -A | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'git add failed' }
+$staged = @(& git -C $root diff --cached --name-only 2>$null)
+if ($staged.Count -eq 0) { throw 'nothing to commit' }
+
+& git -C $root commit -m $commitMsg | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'git commit failed (commit hook or config?)' }
+
+& (Join-Path $root 'make-recent.ps1') | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make-recent.ps1 failed after commit' }
+$derived = @('docs/变更索引.md', '交接文档.md')
+$derivedDirty = @(& git -C $root status --porcelain -- $derived 2>$null)
+if ($derivedDirty.Count -gt 0) {
+    & git -C $root add -- $derived | Out-Null
+    & git -C $root commit --amend --no-edit | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'failed to fold recent block and change index into the commit' }
+}
+& (Join-Path $root 'make-recent.ps1') -Check | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'make-recent.ps1 -Check failed after amend' }
+Invoke-Gate 'after amending generated docs'
+
+if ($Release) {
+    & git -C $root tag -a $tag -m $tag
+    if ($LASTEXITCODE -ne 0) { throw "git tag failed: $tag (commit exists; tag missing)" }
+    Write-Host ("landed {0} v{1}; local commit + tag {2} (not pushed)" -f $Unit, $Version, $tag)
+    Write-Host ("push when ready: git -C `"$root`" push origin main --tags")
+} else {
+    Write-Host ("landed {0} ({1}); local commit only (not pushed)" -f $Unit, $subject)
+    Write-Host ("push when ready: git -C `"$root`" push origin main")
+}

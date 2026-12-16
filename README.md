@@ -26,7 +26,7 @@
 1. `交接文档.md` —— 容器入口：容器里有什么、约束、索引与自动生成的最近变更（≤150 行）
 2. `docs/` —— 五件套：`界面.md` / `数据源.md` / `规则.md` / `产物.md` / `坑.md`，外加 `迁移说明.md`、`变更索引.md`、`adr/` 与 `handover/<单元>/交接文档.md`
 3. `CooP-Sekiro-src/CHANGELOG.md` 等单元版本史；旧的容器级记录已归档到 `docs/archive/container-changelog.md`
-4. `docs/脚本说明.md` —— 根目录 4 个脚本（check-all / deploy / release / make-recent）的简单用法
+4. `docs/脚本说明.md` —— 根目录 4 个脚本（check-all / deploy / land / make-recent）的简单用法
 
 ## 自检
 
@@ -45,10 +45,16 @@ pwsh -NoProfile -File .\check-all.ps1 -WriteDoc
 ## 发布与变更
 
 - 每个自有/资源单元目录下各带一份 `CHANGELOG.md`；`FPSUnlock-src`、`me3-src` 保留上游 changelog，`只狼残影隐藏` 只有说明不单设。
-- 发一个单元版本用根目录 `release.ps1`（会写该单元 `CHANGELOG.md` 顶部小节、更新 `plugins.lock.json`、跑 `check-all.ps1`、本地提交并打本地 tag，不推送）：
+- 改完代码或文档用根目录 `land.ps1` 收尾：一键跑 `check-all.ps1`、本地提交并刷新自动生成的变更记录（不推送）：
 
 ```powershell
-pwsh -NoProfile -File .\release.ps1 -Unit hpnumbers -Version 0.2.0 -Summary "这一版改了什么"
+pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type fix -Summary "修复战斗内不显示" -Why "坐标指针链缺少模块基址" -Verified "游戏内实测正常"
+```
+
+- 发一个单元版本用同一个脚本加 `-Release -Version <版本>`（会写该单元 `CHANGELOG.md` 顶部小节、更新 `plugins.lock.json`、自检、本地提交并打本地 tag，不推送）：
+
+```powershell
+pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type feat -Summary "这一版改了什么" -Why "原因" -Verified "验证结果" -Release -Version 0.2.0
 ```
 
 - `交接文档.md` 第 8 节的「最近变更」块与 `docs\变更索引.md` 由 `make-recent.ps1` 从 git log 自动生成，不要手改；旧的容器级变更记录冻结在 `docs\archive\container-changelog.md`。

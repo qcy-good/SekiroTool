@@ -9,7 +9,7 @@
 #   1. the "recent changes" block inside 交接文档.md (last N entries);
 #   2. docs\变更索引.md (full list, continuously accumulating).
 #
-# Timestamps use the AUTHOR date so an amend by release.ps1 does not change them.
+# Timestamps use the AUTHOR date so an amend by land.ps1 does not change them.
 # Usage:
 #   pwsh -NoProfile -File .\make-recent.ps1
 #   pwsh -NoProfile -File .\make-recent.ps1 -Check
@@ -42,12 +42,17 @@ foreach ($row in $log) {
     $parts = $row -split "`t", 2
     $ts = $parts[0]
     $subject = $parts[1]
-    if ($subject -match '^docs\(release\):\s*(\S+)\s+(v\S+)\s+-\s+(.+)$') {
+    if ($subject -match '^release\(([^)]+)\):\s*(v\S+)\s+-\s+(.+)$') {
         $entries += ('- {0} | {1} {2} | {3}' -f $ts, $matches[1], $matches[2], $matches[3])
+    } elseif ($subject -match '^docs\(release\):\s*(\S+)\s+(v\S+)\s+-\s+(.+)$') {
+        $entries += ('- {0} | {1} {2} | {3}' -f $ts, $matches[1], $matches[2], $matches[3])
+    } elseif ($subject -match '^[a-z]+\(([^)]+)\):\s*(.+)$') {
+        $cat = if ($matches[1] -eq 'container') { 'container' } else { $matches[1] }
+        $entries += ('- {0} | {1} | {2}' -f $ts, $cat, $matches[2])
+    } elseif ($subject -match '^[a-z]+:\s*(.+)$') {
+        $entries += ('- {0} | container | {1}' -f $ts, $matches[1])
     } else {
-        $plain = $subject
-        if ($plain -match '^[a-z]+\([^)]*\):\s*(.+)$') { $plain = $matches[1] }
-        $entries += ('- {0} | container | {1}' -f $ts, $plain)
+        $entries += ('- {0} | container | {1}' -f $ts, $subject)
     }
 }
 
@@ -57,7 +62,7 @@ $block = $begin + $nl + ($blockEntries -join $nl) + $nl + $end
 $indexLines = @(
     '# 变更索引（自动生成，勿手改）',
     '',
-    '> 由 `make-recent.ps1` 从 `git log` 生成：每次 `release.ps1` 一条（单元 / 版本 / 摘要），容器级改动一条。',
+    '> 由 `make-recent.ps1` 从 `git log` 生成：每次 `land.ps1 -Release` 一条（单元 / 版本 / 摘要），普通改动一条。',
     '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。',
     '> 各单元每版说明见各自 `CHANGELOG.md`；2026-12-16 前的容器记录已冻结到 `docs\archive\container-changelog.md`。',
     '',
