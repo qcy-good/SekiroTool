@@ -232,7 +232,10 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.7-beta: cutscene / final-deathblow T-pose diagnostics, one-shot live re-apply of
 /// `11105999` after an own-world reload, and a version-bump rule for every update.
 /// 1.3.6.1: per-session log files (`log-<yyyyMMdd-HHmmss>.txt`), old `log.txt` archived at start.
-pub const MOD_VERSION: &str = "1.3.6.1";
+/// 1.3.6.2: shared boss rewards forwarded to both players (Genichiro lot 2080 / Bloodsmoke),
+/// status line moved below the performance overlay, and host frame cost cut (boss body cache,
+/// native-session known refresh, throttled host candidate settlement, avg profile line).
+pub const MOD_VERSION: &str = "1.3.6.2";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.
@@ -1679,7 +1682,7 @@ impl ImguiRenderLoop for Overlay {
             return;
         }
         ui.window("##coop-status")
-            .position([10.0, 10.0], Condition::Always)
+            .position([10.0, 40.0], Condition::Always)
             .no_decoration()
             .always_auto_resize(true)
             .bg_alpha(0.35)

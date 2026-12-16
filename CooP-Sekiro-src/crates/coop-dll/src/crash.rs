@@ -31,10 +31,12 @@ struct Prof {
     last: Option<(std::time::Instant, &'static str)>,
     /// (label, longest single span) since the last `prof_take`.
     max: Vec<(&'static str, std::time::Duration)>,
+    /// (label, total time, calls) since the last `prof_take` (per-frame average breakdown).
+    sum: Vec<(&'static str, std::time::Duration, u32)>,
 }
 
 thread_local! {
-    static PROF: std::cell::RefCell<Prof> = const { std::cell::RefCell::new(Prof { on: false, last: None, max: Vec::new() }) };
+    static PROF: std::cell::RefCell<Prof> = const { std::cell::RefCell::new(Prof { on: false, last: None, max: Vec::new(), sum: Vec::new() }) };
 }
 
 fn prof_mark(label: &'static str) {
@@ -45,7 +47,9 @@ fn prof_mark(label: &'static str) {
         }
         let now = std::time::Instant::now();
         if let Some((t, l)) = p.last.replace((now, label)) {
-            prof_record(&mut p.max, l, now.duration_since(t));
+            let d = now.duration_since(t);
+            prof_record(&mut p.max, l, d);
+            prof_sum(&mut p.sum, l, d);
         }
     });
 }
@@ -54,6 +58,16 @@ fn prof_record(max: &mut Vec<(&'static str, std::time::Duration)>, label: &'stat
     match max.iter_mut().find(|(l, _)| *l == label) {
         Some((_, m)) => *m = (*m).max(d),
         None => max.push((label, d)),
+    }
+}
+
+fn prof_sum(sum: &mut Vec<(&'static str, std::time::Duration, u32)>, label: &'static str, d: std::time::Duration) {
+    match sum.iter_mut().find(|(l, ..)| *l == label) {
+        Some((_, total, n)) => {
+            *total += d;
+            *n += 1;
+        }
+        None => sum.push((label, d, 1)),
     }
 }
 
@@ -74,15 +88,18 @@ pub fn prof_frame_end() {
             if let Some((t, l)) = p.last.take() {
                 let d = t.elapsed();
                 prof_record(&mut p.max, l, d);
+                prof_sum(&mut p.sum, l, d);
             }
             p.on = false;
         }
     });
 }
 
-/// Frame task, with the tick line: the slowest spans since the last call (reset).
-pub fn prof_take() -> Vec<(&'static str, std::time::Duration)> {
-    PROF.try_with(|p| p.try_borrow_mut().map(|mut p| std::mem::take(&mut p.max)).unwrap_or_default()).unwrap_or_default()
+/// Frame task, with the tick line: the slowest spans and the per-label totals since the
+/// last call (reset).
+pub fn prof_take() -> (Vec<(&'static str, std::time::Duration)>, Vec<(&'static str, std::time::Duration, u32)>) {
+    PROF.try_with(|p| p.try_borrow_mut().map(|mut p| (std::mem::take(&mut p.max), std::mem::take(&mut p.sum))).unwrap_or_default())
+        .unwrap_or_default()
 }
 
 /// "; slowest parts (longest single span): a 12.3 ms, b 4.0 ms" (top `n`), "" if none.
@@ -90,6 +107,19 @@ pub fn prof_line(mut spans: Vec<(&'static str, std::time::Duration)>, n: usize) 
     spans.sort_by_key(|a| std::cmp::Reverse(a.1));
     let parts: Vec<String> = spans.iter().take(n).map(|(l, d)| format!("{l} {:.1} ms", d.as_secs_f64() * 1000.0)).collect();
     if parts.is_empty() { String::new() } else { format!("; slowest parts (longest single span): {}", parts.join(", ")) }
+}
+
+/// "; avg parts (per frame): a 0.42 ms, b 0.10 ms": each label's total time over `frames`
+/// divided by `frames` (top `n`), so a slow per-frame hotspot is named even when no single
+/// frame goes over 5 ms.
+pub fn prof_avg_line(mut sums: Vec<(&'static str, std::time::Duration, u32)>, frames: u64, n: usize) -> String {
+    if frames == 0 || sums.is_empty() {
+        return String::new();
+    }
+    sums.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let per = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / frames as f64;
+    let parts: Vec<String> = sums.iter().take(n).map(|(l, total, _)| format!("{l} {:.2} ms", per(*total))).collect();
+    format!("; avg parts (per frame): {}", parts.join(", "))
 }
 
 fn last_breadcrumb() -> &'static str {
@@ -237,14 +267,30 @@ mod prof_tests {
         let _ = prof_take();
         breadcrumb("outside");
         breadcrumb("outside again");
-        assert!(prof_take().is_empty(), "no frame started: nothing charged");
+        assert!(prof_take().0.is_empty(), "no frame started: nothing charged");
         prof_frame_start();
         breadcrumb("a");
         breadcrumb("b");
         prof_frame_end();
         breadcrumb("between frames");
-        let labels: Vec<&str> = prof_take().into_iter().map(|(l, _)| l).collect();
+        let (max, sums) = prof_take();
+        let labels: Vec<&str> = max.into_iter().map(|(l, _)| l).collect();
         assert!(labels.contains(&"a") && labels.contains(&"b"), "{labels:?}");
         assert!(!labels.contains(&"between frames"), "{labels:?}");
+        let sum_labels: Vec<&str> = sums.into_iter().map(|(l, ..)| l).collect();
+        assert!(sum_labels.contains(&"a") && sum_labels.contains(&"b"), "{sum_labels:?}");
+        assert!(!sum_labels.contains(&"between frames"), "{sum_labels:?}");
+    }
+
+    #[test]
+    fn avg_line_is_total_over_frames_longest_first() {
+        let ms = Duration::from_millis;
+        let mut sums = Vec::new();
+        prof_sum(&mut sums, "livesync", ms(2));
+        prof_sum(&mut sums, "livesync", ms(4));
+        prof_sum(&mut sums, "persist", ms(10));
+        assert_eq!(sums.len(), 2);
+        assert_eq!(prof_avg_line(sums, 2, 2), "; avg parts (per frame): persist 5.00 ms, livesync 3.00 ms");
+        assert_eq!(prof_avg_line(Vec::new(), 2, 2), "");
     }
 }

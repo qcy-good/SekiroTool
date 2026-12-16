@@ -184,6 +184,8 @@ struct BossShared {
 
 /// Shared boss wire rates.
 const BOSS_SEND_EVERY: Duration = Duration::from_millis(100);
+/// Shared boss body list cache (was re-scanned from every loaded chr each call).
+const BOSS_BODIES_TTL: Duration = Duration::from_millis(300);
 /// Client: an upward host HP write is held this long after our own hit (the host has not
 /// applied our report yet).
 const BOSS_HP_HOLD: Duration = Duration::from_millis(800);
@@ -264,6 +266,11 @@ pub struct Enemies {
     posture: crate::posture::Posture,
     /// 第 89 条: shared boss (entity-id HP / posture / lives channel).
     boss_shared: BossShared,
+    /// Loaded boss bodies for the shared boss channel, refreshed at most every
+    /// `BOSS_BODIES_TTL`: `enemy_chrs()` walks every loaded character with
+    /// ReadProcessMemory, and calling it twice per frame was the main mod-frame cost.
+    boss_bodies: Vec<(i32, Chr)>,
+    boss_bodies_at: Option<Instant>,
     /// Client, rest window (restsync.rs): enemies alive here and dead on the host that
     /// were left alive, and how many such lines were logged.
     rest_held: HashSet<i32>,
@@ -389,8 +396,11 @@ impl Enemies {
             let _ = net.take_posture_from();
             return;
         }
+        // One cached list for both the own-deathblow check and the state send (was two
+        // full `enemy_chrs()` scans per frame: host mod avg ~2.2 ms live 2026-12-16).
+        let list = self.boss_chrs();
         if !self.boss_shared.list_logged {
-            let ids: Vec<i32> = self.boss_chrs().into_iter().map(|(id, _)| id).collect();
+            let ids: Vec<i32> = list.iter().map(|(id, _)| *id).collect();
             if !ids.is_empty() {
                 self.boss_shared.list_logged = true;
                 log::line(&format!(
@@ -399,29 +409,35 @@ impl Enemies {
             }
         }
         if net.is_host() {
-            self.shared_boss_host(net);
+            self.shared_boss_host(net, &list);
         } else {
-            self.shared_boss_client(net);
+            self.shared_boss_client(net, &list);
         }
     }
 
     /// The loaded boss bodies (encounter members and doubled-enemy copies), by entity id.
-    fn boss_chrs(&self) -> Vec<(i32, Chr)> {
+    /// Cached for `BOSS_BODIES_TTL`; the set only changes on area load / reset.
+    fn boss_chrs(&mut self) -> Vec<(i32, Chr)> {
+        if self.boss_bodies_at.is_some_and(|t| t.elapsed() < BOSS_BODIES_TTL) {
+            return self.boss_bodies.clone();
+        }
+        self.boss_bodies_at = Some(Instant::now());
         let mut seen = HashSet::new();
-        crate::nsession::enemy_chrs()
+        self.boss_bodies = crate::nsession::enemy_chrs()
             .into_iter()
             .filter_map(|c| {
                 let id = c.entity_id()?;
                 (crate::livesync::is_local_boss_body(id) && seen.insert(id)).then_some((id, c))
             })
-            .collect()
+            .collect();
+        self.boss_bodies.clone()
     }
 
-    fn shared_boss_host(&mut self, net: &mut Net) {
+    fn shared_boss_host(&mut self, net: &mut Net, list: &[(i32, Chr)]) {
         let now = Instant::now();
         // Our own game may already have taken a life this frame. Detect it before the
         // friend's report is applied, so that report's same-life deathblow is skipped.
-        for (id, chr) in self.boss_chrs() {
+        for &(id, chr) in list {
             let lives = crate::posture::lives(chr).unwrap_or(0);
             if let Some(prev) = self.boss_shared.last_lives.insert(id, lives)
                 && prev > lives
@@ -508,9 +524,8 @@ impl Enemies {
             }
         }
 
-        let list = self.boss_chrs();
         let mut states = Vec::with_capacity(list.len());
-        for &(id, chr) in &list {
+        for &(id, chr) in list {
             // A friend report above may have lowered the lives; record the final value
             // without treating it as our own deathblow.
             self.boss_shared.last_lives.insert(id, crate::posture::lives(chr).unwrap_or(0));
@@ -533,10 +548,10 @@ impl Enemies {
             }
         }
         // Posture / max / lives at 10 Hz through the existing posture states.
-        self.posture.host_send(net, &list, now);
+        self.posture.host_send(net, list, now);
     }
 
-    fn shared_boss_client(&mut self, net: &mut Net) {
+    fn shared_boss_client(&mut self, net: &mut Net, list: &[(i32, Chr)]) {
         let now = Instant::now();
         let states = self.from_host(net.take_enemy_states_from());
         let mut host_hp: HashMap<i32, i32> = HashMap::new();
@@ -551,7 +566,7 @@ impl Enemies {
         let host_lives: HashMap<i32, i32> = posture_states.iter().map(|s| (s.id, s.lives as i32)).collect();
         self.posture.receive(posture_states, now);
 
-        for (id, chr) in self.boss_chrs() {
+        for &(id, chr) in list {
             let lives_before = crate::posture::lives(chr).unwrap_or(0);
             let prev = self.boss_shared.last_lives.get(&id).copied().unwrap_or(lives_before);
             let host_lives_here = host_lives.get(&id).copied();
@@ -726,6 +741,8 @@ impl Enemies {
             self.dealt_total.clear();
             self.posture.new_session();
             self.boss_shared = BossShared::default();
+            self.boss_bodies_at = None;
+            self.boss_bodies.clear();
         } else {
             for &id in &joins.joined {
                 self.applied_damage.forget_peer(id);
@@ -739,8 +756,10 @@ impl Enemies {
         if native_owns_enemies() {
             self.release_all();
             let _ = net.take_netai_from();
-            self.scan_step(player);
-            self.seed_loaded_from_world(player);
+            // Native session: the engine already knows every loaded enemy. Rebuilding
+            // `known` from its loaded list here replaces `scan_step` (250 native
+            // `GetChrInsByEntityID` calls every frame) and the append-only seed.
+            self.refresh_known_from_world(player);
             // 第 89 条: in shared mode the boss channel replaces the game's netId HP /
             // posture / lives paths; in local mode it only drains them.
             self.shared_boss_frame(net);
@@ -816,6 +835,23 @@ impl Enemies {
             self.known = std::mem::take(&mut self.scanning);
             log::line(&format!("enemies: scan found {} characters", self.known.len()));
         }
+    }
+
+    fn refresh_known_from_world(&mut self, player: Chr) {
+        let now = Instant::now();
+        if self.last_world_seed.is_some_and(|t| now.duration_since(t) < Duration::from_millis(250)) {
+            return;
+        }
+        self.last_world_seed = Some(now);
+        let mut seen = HashSet::new();
+        self.known = crate::nsession::enemy_chrs()
+            .into_iter()
+            .filter(|&c| c != player)
+            .filter_map(|c| {
+                let id = c.entity_id().filter(|&id| id > 0)?;
+                seen.insert(id).then_some((id, c))
+            })
+            .collect();
     }
 
     fn seed_loaded_from_world(&mut self, player: Chr) {

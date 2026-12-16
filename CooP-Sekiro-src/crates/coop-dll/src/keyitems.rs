@@ -1626,14 +1626,14 @@ impl KeyItems {
         let captured = CAPTURED.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
         for c in captured {
             let shown: Vec<String> = c.entries.iter().map(describe).collect();
-            // 第 89 条: shared boss. A boss lot belongs to the last hitter's own game; never
-            // pass it through the generic script-lot sharing (the non-hitter suppresses its
-            // local award and the lot must not arrive from the peer either).
+            // 第 89 条: shared boss. A boss lot goes through bossrules (`reward_step` forwards
+            // the last hitter's collected lots to the other machine); never pass it through the
+            // generic script-lot sharing as well.
             if c.boss_window && (!crate::nsession::dblock::boss_local() || tuning::boss_reward()) {
                 log::line(&format!(
                     "reward: lot {} {shown:?} is a boss reward ({})",
                     c.lot,
-                    if crate::nsession::dblock::boss_local() { "boss rules send it" } else { "shared boss: last hitter only" }
+                    if crate::nsession::dblock::boss_local() { "boss rules send it" } else { "shared boss: boss rules forward it to both" }
                 ));
                 continue;
             }

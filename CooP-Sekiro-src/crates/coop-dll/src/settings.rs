@@ -876,7 +876,8 @@ dup_probe = 0
 ; 1 (default) = one shared fight: the host's bodies are authoritative, the friend's
 ; copies are NetAI mirrors of the same bodies (same position, HP, posture and lives);
 ; either player's damage/deathblow is applied on the owner, and both bodies (original +
-; doubled-enemy copy) are shared. Only the player who takes the last life gets the boss lot.
+; doubled-enemy copy) are shared. Both players get the boss lot: the last hitter's game
+; awards it locally and forwards the collected lots to the other machine.
 ; This overrides an old boss_local = 1 left in a settings file, so updating only the DLL
 ; is enough for both machines to use the shared fight.
 boss_shared = 1

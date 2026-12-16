@@ -279,12 +279,16 @@ fn init(hmodule: usize) {
                 last_frames = frames;
                 // Our own per-frame cost, to tell mod overhead from game-side cost.
                 let n = (frames - last_frames_ms).max(1) as f64;
-                // v8.61: name the slowest parts when a mod frame went over 5 ms.
-                let spans = crash::prof_take();
-                let parts = if mod_max > Duration::from_millis(5) { crash::prof_line(spans, 3) } else { String::new() };
+                // v8.61: name the slowest parts when a mod frame went over 5 ms; also name the
+                // per-frame average contributors when the mod frame costs over 0.3 ms.
+                let (spans, sums) = crash::prof_take();
+                let mod_avg = mod_total.as_secs_f64() * 1000.0 / n;
+                let mut parts = if mod_max > Duration::from_millis(5) { crash::prof_line(spans, 3) } else { String::new() };
+                if mod_avg > 0.3 {
+                    parts += &crash::prof_avg_line(sums, (frames - last_frames_ms).max(1), 5);
+                }
                 log::line(&format!(
-                    "coop: tick {frames} fps {fps:.0} mod avg {:.2} ms max {:.2} ms{}{parts}",
-                    mod_total.as_secs_f64() * 1000.0 / n,
+                    "coop: tick {frames} fps {fps:.0} mod avg {mod_avg:.2} ms max {:.2} ms{}{parts}",
                     mod_max.as_secs_f64() * 1000.0,
                     hitch.take()
                 ));

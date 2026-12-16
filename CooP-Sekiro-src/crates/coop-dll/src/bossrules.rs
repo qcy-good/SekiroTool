@@ -136,8 +136,9 @@ static DEFEAT_AT_MS: AtomicU64 = AtomicU64::new(0);
 /// Our own `AwardItemLot` call (a friend's reward): not recorded again.
 static REWARD_APPLYING: AtomicBool = AtomicBool::new(false);
 /// Shared boss (第 89 条): when the final life was taken by the friend, our own game must not
-/// also pay the boss lot here. 0 = allowed; else `game::now_ms` of the denial (the award
-/// window is only 15 s, so the flag expires by itself before the next boss).
+/// pay the boss lot here as well — the friend's machine forwards the collected lots in its
+/// `reward_step`, and `apply_reward` pays them here once. 0 = allowed; else `game::now_ms` of
+/// the denial (the award window is only 15 s, so the flag expires by itself before the next boss).
 /// Per entity: the doubled-enemy fight has two bosses, and the host may take one while the
 /// client takes the other; a global deny would swallow the client's own last hit.
 static REWARD_DENIED: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
@@ -848,12 +849,13 @@ extern "C" fn award_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
     let boss_window = (at != 0 && game::now_ms().saturating_sub(at) < REWARD_WINDOW_MS)
         || crate::keyitems::defeat_flag_window();
     // 第 89 条: shared boss. The friend took the last life; our copy only spectates the
-    // defeat, so our game must not pay the boss lot here as well (only the last hitter gets it).
+    // defeat, so our game must not pay the boss lot here too. The last hitter's machine
+    // forwards its collected lots in `reward_step`, and `apply_reward` pays them here.
     if boss_window && !applying && !boss_reward_allowed(DEFEAT_ENTITY.load(Ordering::Acquire)) {
         let n = REWARD_SUPPRESS_LOGS.fetch_add(1, Ordering::Relaxed);
         if n < 12 {
             log::line(&format!(
-                "reward: shared boss lot {b} not paid here: the friend took the last life (last hitter only)"
+                "reward: shared boss lot {b} not paid locally here: the friend took the last life (its boss reward bulk will pay it here)"
             ));
         }
         return 0;
@@ -2936,18 +2938,15 @@ impl BossRules {
             self.defeat = None;
             let lots = COLLECTED.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
             if connected && tuning::boss_reward() {
-                if !crate::nsession::dblock::boss_local() {
-                    // 第 89 条: shared boss. Each machine's own game pays its own kill;
-                    // forwarding the host's lots would pay the non-last-hitter too.
-                    log::line(&format!(
-                        "reward: shared boss {boss}: {} lots stay with the last hitter (not forwarded)",
-                        lots.len()
-                    ));
-                } else if lots.is_empty() {
+                if lots.is_empty() {
                     log::line(&format!("reward: no lots collected for boss {boss}"));
                 } else if let Some(n) = net.as_deref_mut() {
                     let ok = n.send_bulk(world::BULK_BOSS_REWARD, &encode_reward(boss, &lots));
-                    log::line(&format!("reward: sent {} lots for boss {boss} (ok = {ok})", lots.len()));
+                    log::line(&format!(
+                        "reward: sent {} lots for boss {boss} (ok = {ok}){}",
+                        lots.len(),
+                        if crate::nsession::dblock::boss_local() { "" } else { " [shared boss: both players get the boss rewards]" }
+                    ));
                     for (lot, _) in &lots {
                         crate::audit::reward_sent(crate::audit::Pipe::BossReward, crate::audit::key2(boss, *lot), *lot);
                     }

@@ -6114,6 +6114,12 @@ impl Engine {
                 None => bump(&DROP, T_CAND as u32),
             }
         }
+        // Nothing new from any client and the 100 ms contest re-check isn't due yet: keep
+        // the settled winners/blocked lists. The settlement below scans all loaded enemies
+        // for `client_claimed`; doing that every frame was wasted host frame time.
+        if fresh.is_empty() && !grew && self.contest_at.is_some_and(|t| t.elapsed() < CONTEST_EVERY) {
+            return;
+        }
         let (ours, boss_forced) = if crate::bossrules::spectating() {
             (Vec::new(), Vec::new())
         } else {
