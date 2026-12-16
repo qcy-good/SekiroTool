@@ -132,7 +132,7 @@ $checks = @(
         Group = '2. container structure'
         DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
         Title = U('\u9501\u6587\u4ef6\u767b\u8bb0\u4e0e\u7248\u672c')
-        Desc = U('plugins.lock.json \u5fc5\u987b\u53ef\u89e3\u6790\uff1b\u6bcf\u4e2a\u767b\u8bb0\u5355\u5143\u7684\u8def\u5f84\u5b58\u5728\uff0c\u5e26 version \u7684\u5355\u5143\u7248\u672c\u4e0e\u5f53\u524d MOD_VERSION \u4e00\u81f4\u3002')
+        Desc = U('plugins.lock.json \u5fc5\u987b\u53ef\u89e3\u6790\uff1b\u6bcf\u4e2a\u767b\u8bb0\u5355\u5143\u7684\u8def\u5f84\u4e0e changelog\uff08\u82e5\u6709\uff09\u5b58\u5728\uff0c\u5e26 version_file \u7684\u5355\u5143\u7248\u672c\u4e0e\u5f53\u524d\u6e90\u7801 MOD_VERSION \u4e00\u81f4\u3002')
         Run = {
             param($ctx)
             $lockPath = Join-Path $ctx.Root 'plugins.lock.json'
@@ -143,9 +143,10 @@ $checks = @(
             $drift = @()
             foreach ($u in $lock.units) {
                 if (-not (Test-Path -LiteralPath (Join-Path $ctx.Root $u.path))) { $drift += ($u.id + ' path') }
-                if ($u.version -and $ctx.Version -and ($u.version -ne $ctx.Version)) { $drift += ($u.id + ' version ' + $u.version + ' != ' + $ctx.Version) }
+                if ($u.changelog -and -not (Test-Path -LiteralPath (Join-Path $ctx.Root $u.changelog))) { $drift += ($u.id + ' changelog') }
+                if ($u.version_file -and $u.version -and $ctx.Version -and ($u.version -ne $ctx.Version)) { $drift += ($u.id + ' version ' + $u.version + ' != ' + $ctx.Version) }
             }
-            if ($drift.Count -eq 0) { return @{ Ok = $true; Msg = ("lock file pins {0} unit(s), paths and versions match" -f @($lock.units).Count) } }
+            if ($drift.Count -eq 0) { return @{ Ok = $true; Msg = ("lock file pins {0} unit(s), paths and source versions match" -f @($lock.units).Count) } }
             return @{ Ok = $false; Msg = ('lock file drift: ' + ($drift -join '; ')) }
         }
     },

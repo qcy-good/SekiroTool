@@ -1,6 +1,14 @@
 # CHANGELOG · SekiroTool 容器
 
-只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
+只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`，其余单元看各自目录的 `CHANGELOG.md`。
+
+## container-2026-12-16 — 各单元独立 CHANGELOG 与半自动发布脚本
+
+- 5 个自有/资源单元补齐 `CHANGELOG.md` 初始节：`SekiroHpNumbers`、`只狼存档管理器`、`只狼模组启动器`、`主线Boss双倍`、`只狼垫步冲刺分离`；`CooP-Sekiro-src` 已有，`FPSUnlock-src`/`me3-src` 保留上游，`只狼残影隐藏` 不单设
+- `plugins.lock.json` 给 6 个自有/资源单元补 `version` 与 `changelog` 字段；`check-all` 第 2.3 项改为核对 changelog 路径存在、只对带 `version_file` 的单元（coop）比对源码 `MOD_VERSION`
+- 新增根目录 `release.ps1`：写单元 `CHANGELOG.md` 顶部小节、更新 `plugins.lock.json`、跑 `check-all.ps1`、本地提交、刷新变更索引并打本地 tag（coop 用 `v<version>`，其余 `<id>/v<version>`；不推送）
+- 新增根目录 `make-recent.ps1`：从 git log 自动生成 `docs\变更索引.md`（支持 `-Check`/`-DryRun`，禁止手改）；根 `CHANGELOG.md` 只记容器级变更
+- 初始本地 tag：`SekiroHpNumbers/v0.1.0`、`只狼存档管理器/v0.1.0`、`只狼模组启动器/v0.1.0`、`主线Boss双倍/v0.2.0`、`只狼垫步冲刺分离/v0.1.0`
 
 ## container-2026-12-16 — check-all 元数据化并自动生成脚本说明
 

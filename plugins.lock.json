@@ -3,7 +3,7 @@
   "updated": "2026-12-16",
   "repo": "https://github.com/qcy-good/SekiroTool",
   "baseline_tag": "baseline-20261215",
-  "note": "钉住各单元并入容器时的提交与版本；改单元就必须同轮改这里，否则 check-all 的锁文件检查报红。哈希于 2026-12-16 公开前两次重写历史（脱敏、作者邮箱改 noreply）后更新。",
+  "note": "钉住各单元路径、版本与变更记录入口；改单元版本用 release.ps1 同步这里，否则 check-all 的锁文件检查报红。哈希于 2026-12-16 公开前两次重写历史（脱敏、作者邮箱改 noreply）后更新。",
   "units": [
     {
       "id": "coop",
@@ -24,6 +24,8 @@
       "entry": "SaveManager.cs",
       "build": "build.ps1",
       "artifact": "只狼存档管理器.exe",
+      "version": "0.1.0",
+      "changelog": "只狼存档管理器/CHANGELOG.md",
       "note": "exe 与 界面.ini 不入库，按 build.ps1 重编"
     },
     {
@@ -33,6 +35,8 @@
       "entry": "Launcher.cs",
       "build": "build.ps1",
       "artifact": "只狼模组启动器.exe",
+      "version": "0.1.0",
+      "changelog": "只狼模组启动器/CHANGELOG.md",
       "note": "exe 不入库"
     },
     {
@@ -42,6 +46,8 @@
       "entry": "src/main.cpp",
       "build": "build.bat",
       "artifact": "build/SekiroHpNumbers.dll",
+      "version": "0.1.0",
+      "changelog": "SekiroHpNumbers/CHANGELOG.md",
       "note": "2026-12-16 从零重写旧 SekiroNumbersMod-src，命名 SekiroHpNumbers；源码自有 MIT，构建产物不入库"
     },
     {
@@ -49,6 +55,8 @@
       "path": "主线Boss双倍",
       "kind": "assets",
       "entry": "README.txt",
+      "version": "0.2.0",
+      "changelog": "主线Boss双倍/CHANGELOG.md",
       "note": "主线 Boss 双倍 me3 资源包（event/map/param），无构建；由 deploy.ps1 目录型单元同步到 packages 目录"
     },
     {
@@ -56,6 +64,8 @@
       "path": "只狼垫步冲刺分离",
       "kind": "authored",
       "entry": "垫步冲刺分离.ahk",
+      "version": "0.1.0",
+      "changelog": "只狼垫步冲刺分离/CHANGELOG.md",
       "note": "AutoHotkey 脚本，无构建"
     },
     {

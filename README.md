@@ -41,6 +41,18 @@ pwsh -NoProfile -File .\check-all.ps1
 pwsh -NoProfile -File .\check-all.ps1 -WriteDoc
 ```
 
+## 发布与变更
+
+- 每个自有/资源单元目录下各带一份 `CHANGELOG.md`；`FPSUnlock-src`、`me3-src` 保留上游 changelog，`只狼残影隐藏` 只有说明不单设。
+- 发一个单元版本用根目录 `release.ps1`（会写该单元 `CHANGELOG.md` 顶部小节、更新 `plugins.lock.json`、跑 `check-all.ps1`、本地提交并打本地 tag，不推送）：
+
+```powershell
+pwsh -NoProfile -File .\release.ps1 -Unit hpnumbers -Version 0.2.0 -Summary "这一版改了什么"
+```
+
+- 根目录 `CHANGELOG.md` 只记容器级变更；全仓提交索引由 `make-recent.ps1` 从 git log 自动生成到 `docs\变更索引.md`，不要手改。
+- tag 约定：`CooP-Sekiro-src` 沿用 `v<version>`；其他单元用 `<id>/v<version>`（如 `hpnumbers/v0.2.0`）。
+
 ## 许可证
 
 - 仓库自有部分（`docs/`、`check-all.ps1`、自写工具、`SekiroHpNumbers/` 等）采用 **MIT**，见根目录 `LICENSE` 与各目录 LICENSE；`SekiroHpNumbers/third_party/` 随附 Dear ImGui / kiero / MinHook 的 MIT / BSD-2-Clause 许可文件

@@ -13,6 +13,6 @@
 ### 2. 容器结构
 3. **入口文档行数**: 交接文档.md 不超过 150 行；超长时把细节移到 docs\ 子文档。
 4. **docs 五件套**: docs\ 下必须存在规则.md、坑.md、数据源.md、界面.md、产物.md 五个文件。
-5. **锁文件登记与版本**: plugins.lock.json 必须可解析；每个登记单元的路径存在，带 version 的单元版本与当前 MOD_VERSION 一致。
+5. **锁文件登记与版本**: plugins.lock.json 必须可解析；每个登记单元的路径与 changelog（若有）存在，带 version_file 的单元版本与当前源码 MOD_VERSION 一致。
 6. **单元树已跟踪且无嵌套仓库**: plugins.lock.json 登记的每个单元目录不得有嵌套 .git，且至少有一个文件被 git 跟踪。
 7. **跟踪文件无个人标识**: git 跟踪文件中不得出现作者 SteamID 或本机用户路径等个人标识。
