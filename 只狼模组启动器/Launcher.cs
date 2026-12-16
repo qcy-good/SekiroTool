@@ -79,6 +79,149 @@ namespace SekiroLauncher
         }
     }
 
+    // 右键菜单图标：用 GDI+ 画 16x16 小图，不依赖外部资源，换电脑也能用
+    static class MenuIcons
+    {
+        static Bitmap New()
+        {
+            Bitmap b = new Bitmap(16, 16);
+            b.SetResolution(96, 96);
+            return b;
+        }
+
+        public static Image Rename()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Color c = Color.FromArgb(70, 74, 82);
+                using (Pen p = new Pen(c, 1.5f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawLine(p, 4f, 12f, 10.5f, 5.5f);      // 笔杆
+                    g.DrawLine(p, 10.5f, 5.5f, 13f, 3f);      // 笔尾
+                    g.DrawLine(p, 4f, 12f, 2.5f, 13.5f);      // 笔尖
+                    g.DrawLine(p, 2.5f, 13.5f, 4.5f, 13.2f);
+                }
+            }
+            return b;
+        }
+
+        public static Image Open()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PointF[] pts = new PointF[] {
+                    new PointF(1.5f, 4f), new PointF(5.8f, 4f), new PointF(7.3f, 5.5f),
+                    new PointF(14f, 5.5f), new PointF(14f, 12.5f), new PointF(1.5f, 12.5f)
+                };
+                using (GraphicsPath path = new GraphicsPath())
+                {
+                    path.AddPolygon(pts);
+                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(247, 195, 86)))
+                        g.FillPath(fill, path);
+                    using (Pen p = new Pen(Color.FromArgb(196, 148, 44), 1.1f))
+                        g.DrawPath(p, path);
+                }
+            }
+            return b;
+        }
+
+        public static Image Delete()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Color c = Color.FromArgb(200, 56, 52);
+                using (Pen p = new Pen(c, 1.4f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawLine(p, 3f, 4.5f, 13f, 4.5f);        // 桶盖
+                    g.DrawLine(p, 6f, 4.5f, 6f, 3f);           // 提手
+                    g.DrawLine(p, 6f, 3f, 10f, 3f);
+                    g.DrawLine(p, 10f, 3f, 10f, 4.5f);
+                    g.DrawLine(p, 4f, 4.5f, 4.6f, 13f);        // 桶身
+                    g.DrawLine(p, 12f, 4.5f, 11.4f, 13f);
+                    g.DrawLine(p, 4.6f, 13f, 11.4f, 13f);
+                    g.DrawLine(p, 6.6f, 6.8f, 6.8f, 11f);      // 竖纹
+                    g.DrawLine(p, 9.4f, 6.8f, 9.2f, 11f);
+                }
+            }
+            return b;
+        }
+
+        public static Image Restore()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                Color c = Color.FromArgb(0, 140, 170);
+                using (Pen p = new Pen(c, 1.6f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawArc(p, 3.5f, 4.5f, 9f, 9f, 210, 240);
+                    g.DrawLine(p, 4.1f, 6.8f, 2.2f, 4.4f);
+                    g.DrawLine(p, 4.1f, 6.8f, 6.7f, 5.9f);
+                }
+            }
+            return b;
+        }
+    }
+
+    // 右键菜单的轻量渲染：白底、浅青色圆角高亮，跟主界面配色一致
+    class MenuRenderer : ToolStripProfessionalRenderer
+    {
+        public MenuRenderer() : base(new MenuColorTable()) { RoundedEdges = false; }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            Rectangle r = new Rectangle(2, 1, e.Item.Width - 4, e.Item.Height - 2);
+            using (GraphicsPath p = Ui.Round(r, 4))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(230, 246, 250)))
+                e.Graphics.FillPath(b, p);
+        }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(170, 174, 180);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using (Pen p = new Pen(Color.FromArgb(226, 229, 234)))
+                e.Graphics.DrawLine(p, 8, y, e.Item.Width - 8, y);
+        }
+
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            using (Pen pen = new Pen(Color.FromArgb(208, 213, 220)))
+                e.Graphics.DrawPath(pen, p);
+        }
+    }
+
+    class MenuColorTable : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Color.White; } }
+        public override Color MenuBorder { get { return Color.FromArgb(208, 213, 220); } }
+        public override Color ImageMarginGradientBegin { get { return Color.White; } }
+        public override Color ImageMarginGradientMiddle { get { return Color.White; } }
+        public override Color ImageMarginGradientEnd { get { return Color.White; } }
+        public override Color MenuItemBorder { get { return Color.Transparent; } }
+        public override Color SeparatorDark { get { return Color.FromArgb(226, 229, 234); } }
+        public override Color SeparatorLight { get { return Color.White; } }
+    }
+
     // 一块画布把整个列表画完：双缓冲一次成图，拖动/缩放都不会出现残影。
     // 拖动交互按主流列表做法：源行留虚线占位 → 目标处画插入线 → 光标下跟一张浮动卡片。
     public class ModList : ScrollableControl
@@ -115,6 +258,8 @@ namespace SekiroLauncher
         private int _dragDy;
         private int _dropAt = -1;
         private int _dropAtRaw = -1;
+        private ContextMenuStrip _menu;   // 整个列表复用同一个右键菜单，随控件释放
+        private int _menuIdx = -1;        // 当前菜单对应的条目下标
 
         public ModList()
         {
@@ -821,12 +966,71 @@ namespace SekiroLauncher
             }
         }
 
-        // 右键菜单：打开位置 / 改名 / 删除 / 还原 / 打开回收站。事件带回被点的条目索引，具体操作由 MainForm 做。
+        // 右键菜单：修改名称 / 打开位置 / 删除模组 / 还原删除。事件带回被点的条目索引，具体操作由 MainForm 做。
         public event Action<int> RenameRequested;
         public event Action<int> DeleteRequested;
         public event Action<int> RevealRequested;
         public event EventHandler RestoreLastRequested;
-        public event EventHandler RecycleBinRequested;
+
+        private static ToolStripMenuItem MenuItem(string text, Image icon, Color fore)
+        {
+            ToolStripMenuItem mi = new ToolStripMenuItem(text);
+            mi.Image = icon;
+            mi.ImageScaling = ToolStripItemImageScaling.None;
+            mi.ForeColor = fore;
+            mi.Padding = new Padding(2, 4, 10, 4);   // 四项同高、同宽，标题对齐
+            return mi;
+        }
+
+        // 右键菜单只建一次，之后重复使用；不放在 Closed 里 Dispose（WinForms 还在收尾时会崩）
+        private ContextMenuStrip EnsureMenu()
+        {
+            if (_menu != null) return _menu;
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.Font = new Font("Microsoft YaHei UI", 9f);
+            menu.Renderer = new MenuRenderer();
+            menu.BackColor = Color.White;
+            menu.ShowCheckMargin = false;
+            menu.ShowImageMargin = true;
+            menu.ImageScalingSize = new Size(16, 16);
+            menu.Padding = new Padding(4, 4, 4, 4);
+            menu.Opened += delegate
+            {
+                if (menu.Region == null && menu.Width > 0 && menu.Height > 0)
+                {
+                    using (GraphicsPath p = Ui.Round(new Rectangle(0, 0, menu.Width, menu.Height), 8))
+                        menu.Region = new Region(p);
+                }
+            };
+            // 四项都用自绘小图标 + 颜色区分：改名/打开用中性色，删除红色，还原青色
+            ToolStripMenuItem miRename = MenuItem("修改名称", MenuIcons.Rename(), Color.FromArgb(48, 52, 60));
+            // 第二项：直接在资源管理器里定位这个 mod 在磁盘上的位置（packages 下是目录本身，
+            // natives 下是那个 dll，用 /select, 帮它选中）
+            ToolStripMenuItem miReveal = MenuItem("打开位置", MenuIcons.Open(), Color.FromArgb(48, 52, 60));
+            ToolStripMenuItem miDelete = MenuItem("删除模组", MenuIcons.Delete(), Color.FromArgb(196, 58, 54));
+            ToolStripMenuItem miRestore = MenuItem("还原删除", MenuIcons.Restore(), Color.FromArgb(0, 132, 160));
+            miRename.Click += delegate { Action<int> h = RenameRequested; if (h != null) h(_menuIdx); };
+            miReveal.Click += delegate { Action<int> h = RevealRequested; if (h != null) h(_menuIdx); };
+            miDelete.Click += delegate { Action<int> h = DeleteRequested; if (h != null) h(_menuIdx); };
+            miRestore.Click += delegate { EventHandler h = RestoreLastRequested; if (h != null) h(this, EventArgs.Empty); };
+            menu.Items.Add(miRename);
+            menu.Items.Add(miReveal);
+            menu.Items.Add(new ToolStripSeparator());   // 改/看 与 删/还原 分开
+            menu.Items.Add(miDelete);
+            menu.Items.Add(miRestore);
+            _menu = menu;
+            return menu;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _menu != null)
+            {
+                _menu.Dispose();
+                _menu = null;
+            }
+            base.Dispose(disposing);
+        }
 
         protected override void OnMouseUp(MouseEventArgs e)
         {
@@ -837,30 +1041,10 @@ namespace SekiroLauncher
                 int idx = RowAt(ContentY(e.Location));
                 if (idx < 0) return;
                 _hover = idx;
+                _menuIdx = idx;
                 Invalidate();
 
-                ContextMenuStrip menu = new ContextMenuStrip();
-                menu.Font = new Font("Microsoft YaHei UI", 9f);
-                ToolStripMenuItem miRename = new ToolStripMenuItem("改名 / 改 id / 改文件夹…");
-                // 第二项：直接在资源管理器里定位这个 mod 在磁盘上的位置（packages 下是目录本身，
-                // natives 下是那个 dll，用 /select, 帮它选中）
-                ToolStripMenuItem miReveal = new ToolStripMenuItem("打开文件位置…");
-                ToolStripMenuItem miDelete = new ToolStripMenuItem("删除这个 mod（进回收站）…");
-                ToolStripMenuItem miRestore = new ToolStripMenuItem("还原上次删除的 mod…");
-                ToolStripMenuItem miBin = new ToolStripMenuItem("打开回收站…");
-                int captured = idx;
-                miRename.Click += delegate { Action<int> h = RenameRequested; if (h != null) h(captured); };
-                miReveal.Click += delegate { Action<int> h = RevealRequested; if (h != null) h(captured); };
-                miDelete.Click += delegate { Action<int> h = DeleteRequested; if (h != null) h(captured); };
-                miRestore.Click += delegate { EventHandler h = RestoreLastRequested; if (h != null) h(this, EventArgs.Empty); };
-                miBin.Click += delegate { EventHandler h = RecycleBinRequested; if (h != null) h(this, EventArgs.Empty); };
-                menu.Items.Add(miRename);
-                menu.Items.Add(miReveal);
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(miDelete);
-                menu.Items.Add(miRestore);
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(miBin);
+                ContextMenuStrip menu = EnsureMenu();
                 menu.Show(this, e.Location);
                 return;
             }
@@ -989,6 +1173,7 @@ namespace SekiroLauncher
     {
         private bool _hover;
         private bool _down;
+        public Color BaseColor = Color.FromArgb(196, 58, 54);   // 默认跟「启动游戏」一致；对话框按语义换色
         public AccentButton()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
@@ -999,13 +1184,21 @@ namespace SekiroLauncher
         protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+        static Color Shift(Color c, int d)
+        {
+            int r = c.R + d, g = c.G + d, b = c.B + d;
+            if (r < 0) r = 0; if (r > 255) r = 255;
+            if (g < 0) g = 0; if (g > 255) g = 255;
+            if (b < 0) b = 0; if (b > 255) b = 255;
+            return Color.FromArgb(r, g, b);
+        }
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            Color baseColor = Color.FromArgb(196, 58, 54);
-            if (_hover) baseColor = Color.FromArgb(214, 68, 62);
-            if (_down) baseColor = Color.FromArgb(170, 44, 42);
+            Color baseColor = BaseColor;
+            if (_hover) baseColor = Shift(baseColor, 18);
+            if (_down) baseColor = Shift(baseColor, -22);
             Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
             using (GraphicsPath p = Ui.Round(r, 8))
             using (SolidBrush b = new SolidBrush(baseColor))
@@ -1036,6 +1229,263 @@ namespace SekiroLauncher
         }
     }
 
+    // 描边圆角次按钮（取消等），跟主界面的 AccentButton / 卡片同一套圆角风格
+    public class SecondaryButton : Control
+    {
+        private bool _hover, _down;
+        public SecondaryButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Ui.Page;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color fill = _down ? Color.FromArgb(236, 238, 242) : (_hover ? Color.FromArgb(248, 250, 252) : Color.White);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            {
+                using (SolidBrush b = new SolidBrush(fill))
+                    g.FillPath(b, p);
+                using (Pen pen = new Pen(_hover ? Ui.Accent : Color.FromArgb(208, 213, 220), 1f))
+                    g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, r, _hover ? Ui.Accent : Ui.TextMain,
+                TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
+
+    // 轻量圆角输入框：搜索框和改名弹窗的输入框共用，内部只有一个无边框 TextBox
+    public class UiInput : Control
+    {
+        private TextBox _box;
+        private bool _focus, _inputEnabled = true, _search;
+        private string _cue = "";
+        public new event EventHandler TextChanged;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+        private const int EM_SETCUEBANNER = 0x1501;
+
+        public UiInput()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Page;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            Cursor = Cursors.IBeam;
+            _box = new TextBox();
+            _box.BorderStyle = BorderStyle.None;
+            _box.Font = Font;
+            _box.ForeColor = Ui.TextMain;
+            _box.BackColor = Color.White;
+            _box.GotFocus += delegate { _focus = true; Invalidate(); };
+            _box.LostFocus += delegate { _focus = false; Invalidate(); };
+            _box.TextChanged += delegate
+            {
+                EventHandler h = TextChanged;
+                if (h != null) h(this, EventArgs.Empty);
+            };
+            Controls.Add(_box);
+            Height = 30;
+        }
+
+        public new string Text
+        {
+            get { return _box.Text; }
+            set { _box.Text = value == null ? "" : value; }
+        }
+        public string Cue
+        {
+            get { return _cue; }
+            set { _cue = value == null ? "" : value; ApplyCue(); }
+        }
+        public bool SearchIcon
+        {
+            get { return _search; }
+            set { _search = value; LayoutBox(); Invalidate(); }
+        }
+        public bool InputEnabled
+        {
+            get { return _inputEnabled; }
+            set
+            {
+                _inputEnabled = value;
+                _box.Enabled = value;
+                _box.BackColor = value ? Color.White : Color.FromArgb(240, 241, 244);
+                Invalidate();
+            }
+        }
+        public void FocusInput() { _box.Focus(); }
+        public void SelectAllText() { _box.SelectAll(); }
+
+        private void ApplyCue()
+        {
+            if (_box == null) return;
+            SendMessage(_box.Handle, EM_SETCUEBANNER, new IntPtr(1), _cue);
+        }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            LayoutBox();
+            ApplyCue();
+        }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutBox();
+        }
+        private void LayoutBox()
+        {
+            if (_box == null) return;
+            int left = _search ? 28 : 10;
+            _box.Location = new Point(left, Math.Max(2, (Height - _box.Height) / 2));
+            _box.Width = Math.Max(20, Width - left - 10);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (_inputEnabled) _box.Focus();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            {
+                using (SolidBrush b = new SolidBrush(_inputEnabled ? Color.White : Color.FromArgb(240, 241, 244)))
+                    e.Graphics.FillPath(b, p);
+                using (Pen pen = new Pen(!_inputEnabled ? Color.FromArgb(224, 227, 232)
+                    : (_focus ? Ui.Accent : Color.FromArgb(208, 213, 220)), _focus && _inputEnabled ? 1.6f : 1f))
+                    e.Graphics.DrawPath(pen, p);
+            }
+            if (_search)
+            {
+                using (Pen pen = new Pen(Color.FromArgb(150, 155, 163), 1.4f))
+                {
+                    pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+                    e.Graphics.DrawEllipse(pen, 10f, 8f, 7f, 7f);
+                    e.Graphics.DrawLine(pen, 16f, 14f, 19f, 17f);
+                }
+            }
+        }
+    }
+
+    // 统一提示/确认窗：浅灰底 + 粗体标题 + 灰正文 + 圆角按钮
+    public class UiDialogForm : Form
+    {
+        public UiDialogForm(string header, string message, string okText, string cancelText, bool danger)
+        {
+            Text = "只狼模组启动器";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            BackColor = Ui.Page;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            int pad = 20, w = 430;
+            Label head = new Label();
+            head.Text = header ?? "";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = false;
+            head.Location = new Point(pad, 16);
+            head.Size = new Size(w - pad * 2, 26);
+            Controls.Add(head);
+
+            Label body = new Label();
+            body.Text = message ?? "";
+            body.ForeColor = Color.FromArgb(72, 76, 84);
+            body.AutoSize = false;
+            body.Location = new Point(pad, 48);
+            int bodyH = 0;
+            string[] lines = body.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            foreach (string ln in lines)
+            {
+                if (ln.Length == 0) { bodyH += 10; continue; }
+                Size ls = TextRenderer.MeasureText(ln, body.Font, new Size(w - pad * 2, 2000),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                bodyH += Math.Max(20, ls.Height);
+            }
+            body.Size = new Size(w - pad * 2, Math.Max(24, bodyH + 8));
+            Controls.Add(body);
+
+            int btnW = 92, btnH = 34;
+            int y = 48 + body.Size.Height + 18;
+            bool hasCancel = !string.IsNullOrEmpty(cancelText);
+            int x = w - pad - btnW;
+
+            AccentButton ok = new AccentButton();
+            ok.Text = string.IsNullOrEmpty(okText) ? "确定" : okText;
+            ok.BaseColor = danger ? Color.FromArgb(196, 58, 54) : Ui.Accent;
+            ok.SetBounds(hasCancel ? x - btnW - 10 : x, y, btnW, btnH);
+            ok.Click += delegate { DialogResult = DialogResult.OK; Close(); };
+            Controls.Add(ok);
+
+            if (hasCancel)
+            {
+                SecondaryButton cancel = new SecondaryButton();
+                cancel.Text = cancelText;
+                cancel.SetBounds(x, y, btnW, btnH);
+                cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+                Controls.Add(cancel);
+            }
+
+            ClientSize = new Size(w, y + btnH + 18);
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    DialogResult = hasCancel ? DialogResult.Cancel : DialogResult.OK;
+                    Close();
+                }
+                else if (e.KeyCode == Keys.Enter)
+                {
+                    DialogResult = DialogResult.OK;
+                    Close();
+                }
+            };
+        }
+    }
+
+    static class UiDialog
+    {
+        public static void Info(IWin32Window owner, string header, string message)
+        {
+            Info(owner, header, message, "确定");
+        }
+        public static void Info(IWin32Window owner, string header, string message, string okText)
+        {
+            using (UiDialogForm d = new UiDialogForm(header, message, okText ?? "确定", null, false))
+                d.ShowDialog(owner);
+        }
+        public static void Error(IWin32Window owner, string header, string message)
+        {
+            using (UiDialogForm d = new UiDialogForm(header, message, "确定", null, true))
+                d.ShowDialog(owner);
+        }
+        public static bool Confirm(IWin32Window owner, string header, string message)
+        {
+            return Confirm(owner, header, message, "确定", false);
+        }
+        public static bool Confirm(IWin32Window owner, string header, string message, string okText, bool danger)
+        {
+            using (UiDialogForm d = new UiDialogForm(header, message, okText ?? "确定", "取消", danger))
+                return d.ShowDialog(owner) == DialogResult.OK;
+        }
+    }
+
     public class MainForm : Form
     {
         private string _profilePath;
@@ -1046,15 +1496,14 @@ namespace SekiroLauncher
         private ModList _list;
         private Label _status;
         private Label _summary;
-        private TextBox _search;
-        private Label _searchHint;
+        private UiInput _search;
         private Timer _flash;
 
         public MainForm()
         {
             MigrateStateFiles();  // 旧版状态文件 → %LOCALAPPDATA%\SekiroTool\模组启动\（只搬一次）
             LoadGhostAlpha();     // 先读透明度设置（exe 旁 透明度.txt，可选）
-            Text = "只狼 Mod 启动器";
+            Text = "只狼模组启动器";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             ClientSize = new Size(470, 540);
             MinimumSize = new Size(430, 430);
@@ -1069,13 +1518,13 @@ namespace SekiroLauncher
             _profilePath = FindProfile();
             if (_profilePath == null)
             {
-                MessageBox.Show("这个目录里没找到 .me3 清单文件。\n把启动器放在只狼me3整合目录下再运行。", "只狼 Mod 启动器");
+                UiDialog.Info(null, "没找到 .me3 清单", "请把启动器放到整合包根目录再运行。");
                 Environment.Exit(1);
             }
             LoadProfile();
 
             Label title = new Label();
-            title.Text = "只狼 Mod 启动器";
+            title.Text = "只狼模组启动器";
             title.Font = new Font("Microsoft YaHei UI", 15f, FontStyle.Bold);
             title.ForeColor = Color.FromArgb(28, 30, 34);
             title.AutoSize = true;
@@ -1098,33 +1547,19 @@ namespace SekiroLauncher
             Controls.Add(_summary);
 
             // 搜索框：23 个 mod 逐个找太慢，按标题 / 路径 / id 过滤（空格分隔多个词，全中才显示）
-            _search = new TextBox();
-            _search.BorderStyle = BorderStyle.FixedSingle;
-            _search.Font = new Font("Microsoft YaHei UI", 9f);
+            _search = new UiInput();
+            _search.SearchIcon = true;
+            _search.Cue = "搜索 mod（标题 / 路径）";
             _search.Location = new Point(22, 86);
-            _search.Size = new Size(ClientSize.Width - 44, 24);
-            _search.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            _search.Size = new Size((ClientSize.Width - 44) / 2, 30);
+            _search.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             Controls.Add(_search);
-
-            _searchHint = new Label();
-            _searchHint.Text = "搜索 mod（标题 / 路径），留空显示全部";
-            _searchHint.Font = new Font("Microsoft YaHei UI", 8.5f);
-            _searchHint.ForeColor = Color.FromArgb(150, 154, 160);
-            _searchHint.AutoSize = true;
-            _searchHint.BackColor = Ui.Page;
-            _searchHint.Location = new Point(26, 90);
-            _searchHint.Cursor = Cursors.IBeam;
-            _searchHint.Click += delegate { _search.Focus(); };
-            Controls.Add(_searchHint);
-            _searchHint.BringToFront();
 
             _search.TextChanged += delegate
             {
                 _list.Filter = _search.Text;
-                RefreshSearchHint();
                 RefreshSummary();
             };
-            RefreshSearchHint();
 
             _list = new ModList();
             _list.Dock = DockStyle.Fill;
@@ -1150,7 +1585,6 @@ namespace SekiroLauncher
             _list.RevealRequested += delegate(int idx) { RevealEntry(idx); };
             _list.DeleteRequested += delegate(int idx) { DeleteEntry(idx); };
             _list.RestoreLastRequested += delegate { RestoreLastDeleted(); };
-            _list.RecycleBinRequested += delegate { OpenRecycleBin(); };
 
             // 拖到标题/底部按钮这些非列表区域也接住，统一当"放到区段末尾"
             AllowDrop = true;
@@ -1607,9 +2041,7 @@ namespace SekiroLauncher
                         if (o == e || string.IsNullOrEmpty(o.Id)) continue;
                         if (string.Equals(o.Id.Trim(), newId, StringComparison.OrdinalIgnoreCase))
                         {
-                            MessageBox.Show("id「" + newId + "」已经被另一个条目用了。\r\n\r\n" +
-                                "me3 要求 id 全局唯一，重复的话两条都会加载不出来。换一个。",
-                                "id 重复", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            UiDialog.Info(this, "id 重复", "id「" + newId + "」已被其他条目占用，换一个。");
                             return;
                         }
                     }
@@ -1621,8 +2053,7 @@ namespace SekiroLauncher
                 {
                     if (full == null || !Directory.Exists(full))
                     {
-                        MessageBox.Show("磁盘上找不到这个文件夹，无法重命名：\r\n" + rel,
-                            "改文件夹名", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        UiDialog.Info(this, "改文件夹名", "找不到文件夹：" + rel);
                         return;
                     }
                     try
@@ -1631,8 +2062,7 @@ namespace SekiroLauncher
                         string dst = System.IO.Path.Combine(parent, newFolder);
                         if (Directory.Exists(dst) || File.Exists(dst))
                         {
-                            MessageBox.Show("目标文件夹已存在：\r\n" + dst + "\r\n\r\n换个名字。",
-                                "改文件夹名", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            UiDialog.Info(this, "改文件夹名", "目标文件夹已存在：" + dst + "\n换个名字。");
                             return;
                         }
                         Directory.Move(full, dst);
@@ -1642,9 +2072,7 @@ namespace SekiroLauncher
                     }
                     catch (Exception ex)
                     {
-                        MessageBox.Show("清单没有改动。\r\n\r\n重命名文件夹失败：" + ex.Message +
-                            "\r\n\r\n（多半是游戏或资源管理器正占用这个目录）",
-                            "改文件夹名失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        UiDialog.Error(this, "重命名失败", "重命名失败，清单未改动：" + ex.Message);
                         return;
                     }
                 }
@@ -1702,16 +2130,11 @@ namespace SekiroLauncher
             string full = rel.Length == 0 ? null : System.IO.Path.GetFullPath(System.IO.Path.Combine(baseDir, rel));
             bool onDisk = full != null && (Directory.Exists(full) || File.Exists(full));
 
-            string extra = onDisk
-                         ? "\r\n\r\n磁盘上的 " + rel + " 会被删到回收站，可以在回收站里还原。"
-                         : "\r\n\r\n磁盘上找不到 " + rel + "，只会从清单里摘掉。";
-
-            DialogResult r = MessageBox.Show(
-                "删除「" + title + "」？" + extra +
-                "\r\n\r\n清单里的整块（含标题注释）也会被移除。\r\n" +
-                "（删错了：文件从回收站还原后，重新把文件夹拖进来即可）",
-                "删除 mod", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            if (r != DialogResult.OK) { ShowStatus("已取消删除"); return; }
+            string msg = onDisk
+                ? "删除「" + title + "」？\n\n文件会移到回收站，清单条目一并移除。"
+                : "删除「" + title + "」？\n\n磁盘上没有这个文件，只从清单移除。";
+            if (!UiDialog.Confirm(this, "删除模组", msg, "删除", true))
+            { ShowStatus("已取消删除"); return; }
 
             // 1) 先删到回收站。失败就不改清单，保证两边一致。
             if (onDisk)
@@ -1720,16 +2143,13 @@ namespace SekiroLauncher
                 {
                     if (!Native.Recycle(full))
                     {
-                        MessageBox.Show("清单没有改动。\r\n\r\n删到回收站失败。\r\n\r\n" +
-                            "（多半是游戏或资源管理器正占用这个目录，关掉再试）",
-                            "删除失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        UiDialog.Error(this, "删除失败", "删到回收站失败，清单未改动。\n请先关闭占用它的程序。");
                         return;
                     }
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("清单没有改动。\r\n\r\n删到回收站时出错：" + ex.Message,
-                        "删除失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    UiDialog.Error(this, "删除失败", "删到回收站出错：" + ex.Message);
                     return;
                 }
             }
@@ -1752,18 +2172,8 @@ namespace SekiroLauncher
             Rebind();
             RefreshSummary();
             ShowStatus(onDisk
-                ? "已删除：" + title + "（右键可「还原上次删除」）"
+                ? "已删除：" + title + "（右键可「还原删除」）"
                 : "已从清单移除：" + title);
-        }
-
-        // 打开回收站，方便用户还原刚删掉的东西
-        private void OpenRecycleBin()
-        {
-            try
-            {
-                System.Diagnostics.Process.Start("explorer.exe", "shell:RecycleBinFolder");
-            }
-            catch (Exception ex) { ShowStatus("打开回收站失败：" + ex.Message); }
         }
 
         // ---------- 删除记录 / 还原 ----------
@@ -1891,18 +2301,14 @@ namespace SekiroLauncher
                 string section = p[1], rel = p[2], full = p[3], title = p[4];
                 if (File.Exists(full) || Directory.Exists(full)) continue;   // 已还原
 
-                DialogResult r = MessageBox.Show(
-                    "把最近删除的「" + title + "」还原回来？\r\n\r\n" + rel +
-                    "\r\n\r\n会从回收站还原文件，并重新加回清单。",
-                    "还原上次删除", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
-                if (r != DialogResult.OK) { ShowStatus("已取消还原"); return; }
+                if (!UiDialog.Confirm(this, "还原删除",
+                    "还原「" + title + "」？\n\n" + rel +
+                    "\n会从回收站还原并重新加入清单。", "还原", false))
+                { ShowStatus("已取消还原"); return; }
 
                 if (!Native.RestoreFromRecycleBin(full))
                 {
-                    MessageBox.Show("还原失败。\r\n\r\n" +
-                        "可能原因：回收站已被清空、或那一项被别的程序占用。\r\n" +
-                        "可以自己去回收站手动还原，原路径是：\r\n" + full,
-                        "还原失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    UiDialog.Error(this, "还原失败", "可能回收站已清空或文件被占用。\n原路径：\n" + full);
                     return;
                 }
 
@@ -1993,7 +2399,7 @@ namespace SekiroLauncher
                 int ch = WindowState == FormWindowState.Normal ? ClientSize.Height : _lastNormalClient.Height;
                 Rectangle rb = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
                 StringBuilder sb = new StringBuilder();
-                sb.AppendLine("; 只狼启动器 窗口习惯，删掉本文件即恢复默认 470x540");
+                sb.AppendLine("; 只狼模组启动器 窗口习惯，删掉本文件即恢复默认 470x540");
                 sb.AppendLine("; 宽高是客户区尺寸；最大化=1 表示下次也最大化打开");
                 sb.AppendLine("宽=" + cw);
                 sb.AppendLine("高=" + ch);
@@ -2295,14 +2701,14 @@ namespace SekiroLauncher
                         }
                         else
                         {
-                            MessageBox.Show("拖进来的这个文件认不出：" + Path.GetFileName(p) +
-                                "\n\n能拖的东西：mod 文件夹、.zip 压缩包、单个 .dll。", "添加 Mod");
+                            UiDialog.Info(this, "添加 Mod", "认不出这个文件：" + Path.GetFileName(p) +
+                                "\n支持 mod 文件夹、.zip、单个 .dll。");
                             continue;
                         }
                     }
                     if (!Directory.Exists(src))
                     {
-                        MessageBox.Show("找不到这个路径：" + p, "添加 Mod");
+                        UiDialog.Info(this, "添加 Mod", "找不到路径：" + p);
                         continue;
                     }
 
@@ -2311,9 +2717,8 @@ namespace SekiroLauncher
                     label = zipLabel != null ? zipLabel : Path.GetFileName(src.TrimEnd('\\'));
                     if (kind == DropKind.Unknown)
                     {
-                        MessageBox.Show("认不出这是哪种 mod：" + label +
-                            "\n\n里面既没有 param / chr / parts / event / map / msg 这类资源目录，也没有 .dll。\n" +
-                            "如果压缩包里还套了一层文件夹，把里面那层拖进来看。", "添加 Mod");
+                        UiDialog.Info(this, "添加 Mod", "认不出 mod 类型：" + label +
+                            "\n里面没有资源目录或 .dll。");
                         continue;
                     }
 
@@ -2346,7 +2751,7 @@ namespace SekiroLauncher
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("添加失败：" + ex.Message, "添加 Mod");
+                    UiDialog.Error(this, "添加 Mod", "添加失败：" + ex.Message);
                 }
                 finally
                 {
@@ -2529,10 +2934,10 @@ namespace SekiroLauncher
         private bool ConfirmReplace(string destDir, string name, string kind)
         {
             if (!Directory.Exists(destDir) && !File.Exists(destDir)) return true;
-            DialogResult r = MessageBox.Show(
-                "已经有一个同名的" + kind + "：" + name + "\n\n覆盖它吗？（旧文件会被删掉）",
-                "添加 Mod", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-            if (r != DialogResult.Yes) return false;
+            if (!UiDialog.Confirm(this, "添加 Mod",
+                "已有同名的" + kind + "：" + name + "\n覆盖它吗？",
+                "覆盖", true))
+                return false;
             try
             {
                 if (Directory.Exists(destDir)) Directory.Delete(destDir, true);
@@ -2540,7 +2945,7 @@ namespace SekiroLauncher
             }
             catch (Exception ex)
             {
-                MessageBox.Show("删不掉旧的：" + ex.Message, "添加 Mod");
+                UiDialog.Error(this, "添加 Mod", "删不掉旧文件：" + ex.Message);
                 return false;
             }
             return true;
@@ -2554,13 +2959,6 @@ namespace SekiroLauncher
             if (_list != null && _list.Filter.Length > 0)
                 s += "　·　搜索到 " + _list.VisibleCount + " 个";
             _summary.Text = s;
-        }
-
-        // 搜索框为空时显示灰字占位提示；有内容就藏起来
-        private void RefreshSearchHint()
-        {
-            if (_searchHint == null || _search == null) return;
-            _searchHint.Visible = _search.Text.Length == 0;
         }
 
         private void ShowStatus(string s)
@@ -2609,8 +3007,8 @@ namespace SekiroLauncher
                 string s = f.FileName;
                 if (!string.Equals(Path.GetFileName(s), "me3.exe", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (MessageBox.Show("选中的是 " + Path.GetFileName(s) + "，不是 me3.exe。确定要用它启动吗？",
-                        "只狼 Mod 启动器", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return null;
+                    if (!UiDialog.Confirm(this, "只狼模组启动器",
+                        "选中的不是 me3.exe，仍要使用吗？", "使用", false)) return null;
                 }
                 return s;
             }
@@ -2648,7 +3046,7 @@ namespace SekiroLauncher
             Process[] running = Process.GetProcessesByName("sekiro");
             if (running.Length > 0)
             {
-                MessageBox.Show("游戏已经在运行了，先关掉再启动。", "只狼 Mod 启动器");
+                UiDialog.Info(this, "只狼模组启动器", "游戏已在运行，先关闭再启动。");
                 return;
             }
             string me3 = Me3Path();
@@ -2667,7 +3065,7 @@ namespace SekiroLauncher
             }
             catch (Exception ex)
             {
-                MessageBox.Show("启动 me3 失败：" + ex.Message + "\n\n用的这个：" + me3, "只狼 Mod 启动器");
+                UiDialog.Error(this, "只狼模组启动器", "启动 me3 失败：" + ex.Message + "\n" + me3);
                 return;
             }
 
@@ -2955,27 +3353,39 @@ namespace SekiroLauncher
         public ScanDialog(List<NewEntry> items)
         {
             _all = items;
-            Text = "扫描到 " + items.Count + " 个未登记的 mod";
+            Text = "只狼模组启动器";
             FormBorderStyle = FormBorderStyle.Sizable;
-            StartPosition = FormStartPosition.Manual;
+            StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(520, 340);
-            MinimumSize = new Size(420, 260);
+            ClientSize = new Size(520, 360);
+            MinimumSize = new Size(420, 280);
             BackColor = Ui.Page;
             Font = new Font("Microsoft YaHei UI", 9f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Label head = new Label();
+            head.Text = "扫描到 " + items.Count + " 个未登记的 mod";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = true;
+            head.Location = new Point(18, 14);
+            Controls.Add(head);
 
             Label tip = new Label();
-            tip.Text = "这些在磁盘上但清单里还没有。勾上要添加的，点「添加到清单」：";
+            tip.Text = "勾选要添加的 mod，点「添加到清单」：";
+            tip.ForeColor = Ui.TextSub;
             tip.AutoSize = true;
-            tip.Location = new Point(14, 12);
+            tip.Location = new Point(18, 44);
             Controls.Add(tip);
 
             _box = new CheckedListBox();
             _box.CheckOnClick = true;
-            _box.Location = new Point(14, 38);
-            _box.Size = new Size(ClientSize.Width - 28, ClientSize.Height - 92);
+            _box.BorderStyle = BorderStyle.FixedSingle;
+            _box.BackColor = Color.White;
+            _box.Location = new Point(18, 68);
+            _box.Size = new Size(ClientSize.Width - 36, ClientSize.Height - 136);
             _box.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             _box.Font = new Font("Microsoft YaHei UI", 9f);
             foreach (NewEntry n in items)
@@ -2985,40 +3395,44 @@ namespace SekiroLauncher
             }
             Controls.Add(_box);
 
-            Button all = new Button();
+            SecondaryButton all = new SecondaryButton();
             all.Text = "全选";
-            all.Location = new Point(14, ClientSize.Height - 44);
-            all.Size = new Size(64, 28);
+            all.Location = new Point(18, ClientSize.Height - 50);
+            all.Size = new Size(64, 32);
             all.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
             all.Click += delegate { SetAll(true); };
             Controls.Add(all);
 
-            Button none = new Button();
+            SecondaryButton none = new SecondaryButton();
             none.Text = "全不选";
-            none.Location = new Point(84, ClientSize.Height - 44);
-            none.Size = new Size(70, 28);
+            none.Location = new Point(88, ClientSize.Height - 50);
+            none.Size = new Size(76, 32);
             none.Anchor = AnchorStyles.Left | AnchorStyles.Bottom;
             none.Click += delegate { SetAll(false); };
             Controls.Add(none);
 
-            Button ok = new Button();
+            AccentButton ok = new AccentButton();
             ok.Text = "添加到清单";
-            ok.DialogResult = DialogResult.OK;
-            ok.Location = new Point(ClientSize.Width - 178, ClientSize.Height - 44);
-            ok.Size = new Size(96, 28);
+            ok.BaseColor = Ui.Accent;
+            ok.Location = new Point(ClientSize.Width - 18 - 80 - 10 - 110, ClientSize.Height - 50);
+            ok.Size = new Size(110, 32);
             ok.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            ok.Click += delegate { DialogResult = DialogResult.OK; Close(); };
             Controls.Add(ok);
 
-            Button cancel = new Button();
+            SecondaryButton cancel = new SecondaryButton();
             cancel.Text = "取消";
-            cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(ClientSize.Width - 76, ClientSize.Height - 44);
-            cancel.Size = new Size(62, 28);
+            cancel.Location = new Point(ClientSize.Width - 18 - 80, ClientSize.Height - 50);
+            cancel.Size = new Size(80, 32);
             cancel.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(cancel);
 
-            AcceptButton = ok;
-            CancelButton = cancel;
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            };
         }
 
         private void SetAll(bool on)
@@ -3027,12 +3441,12 @@ namespace SekiroLauncher
         }
     }
 
-    // 改名小窗：标题（清单注释）/ id（me3 唯一键）/ 文件夹名（可选）
+    // 修改名称小窗：标题（清单注释）/ id（me3 唯一键）/ 文件夹名（可选）
     public class RenameDialog : Form
     {
-        private TextBox _title;
-        private TextBox _id;
-        private TextBox _folder;
+        private UiInput _title;
+        private UiInput _id;
+        private UiInput _folder;
         private CheckBox _chkFolder;
 
         public string TitleValue { get { return _title.Text; } }
@@ -3042,82 +3456,96 @@ namespace SekiroLauncher
 
         public RenameDialog(string title, string id, string folder)
         {
-            Text = "改名";
+            Text = "只狼模组启动器";
             FormBorderStyle = FormBorderStyle.FixedDialog;
-            StartPosition = FormStartPosition.Manual;
+            StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(430, 250);
+            ClientSize = new Size(440, 324);
             BackColor = Ui.Page;
             Font = new Font("Microsoft YaHei UI", 9f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            int y = 14;
+            Label head = new Label();
+            head.Text = "修改名称";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = true;
+            head.Location = new Point(20, 14);
+            Controls.Add(head);
+
+            Label sub = new Label();
+            sub.Text = "只改清单显示；勾选后才会重命名文件夹";
+            sub.ForeColor = Ui.TextSub;
+            sub.AutoSize = true;
+            sub.Location = new Point(20, 42);
+            Controls.Add(sub);
 
             Label l1 = new Label();
-            l1.Text = "标题（只影响这个列表里显示的名字）";
+            l1.Text = "名称（列表显示用）";
+            l1.ForeColor = Ui.TextMain;
             l1.AutoSize = true;
-            l1.Location = new Point(16, y);
+            l1.Location = new Point(20, 74);
             Controls.Add(l1);
-            y += 22;
-            _title = new TextBox();
+
+            _title = new UiInput();
             _title.Text = title == null ? "" : title;
-            _title.Location = new Point(16, y);
-            _title.Size = new Size(398, 24);
+            _title.SetBounds(20, 96, 400, 30);
             Controls.Add(_title);
-            y += 34;
 
             Label l2 = new Label();
-            l2.Text = "id（me3 用来区分 mod，必须全局唯一）";
+            l2.Text = "id（me3 唯一键，不能重复）";
+            l2.ForeColor = Ui.TextMain;
             l2.AutoSize = true;
-            l2.Location = new Point(16, y);
+            l2.Location = new Point(20, 138);
             Controls.Add(l2);
-            y += 22;
-            _id = new TextBox();
+
+            _id = new UiInput();
             _id.Text = id == null ? "" : id;
-            _id.Location = new Point(16, y);
-            _id.Size = new Size(398, 24);
+            _id.SetBounds(20, 160, 400, 30);
             Controls.Add(_id);
-            y += 34;
 
             _chkFolder = new CheckBox();
-            _chkFolder.Text = "同时重命名磁盘上的文件夹";
+            _chkFolder.Text = "同时重命名磁盘文件夹";
             _chkFolder.AutoSize = true;
-            _chkFolder.Location = new Point(16, y);
+            _chkFolder.BackColor = Ui.Page;
+            _chkFolder.ForeColor = Ui.TextMain;
+            _chkFolder.Location = new Point(20, 202);
             _chkFolder.Checked = false;          // 默认不勾：改文件夹风险更高
             Controls.Add(_chkFolder);
-            y += 26;
 
-            _folder = new TextBox();
+            _folder = new UiInput();
             _folder.Text = folder == null ? "" : folder;
-            _folder.Location = new Point(16, y);
-            _folder.Size = new Size(398, 24);
-            _folder.Enabled = false;             // 勾了才启用
+            _folder.SetBounds(20, 228, 400, 30);
+            _folder.InputEnabled = false;        // 勾了才启用
             Controls.Add(_folder);
 
             _chkFolder.CheckedChanged += delegate
             {
-                _folder.Enabled = _chkFolder.Checked;
-                if (_chkFolder.Checked) _folder.Focus();
+                _folder.InputEnabled = _chkFolder.Checked;
+                if (_chkFolder.Checked) _folder.FocusInput();
             };
 
-            y += 34;
-            Button ok = new Button();
+            AccentButton ok = new AccentButton();
             ok.Text = "确定";
-            ok.DialogResult = DialogResult.OK;
-            ok.Location = new Point(266, y);
-            ok.Size = new Size(72, 28);
+            ok.BaseColor = Ui.Accent;
+            ok.SetBounds(226, 274, 92, 34);
+            ok.Click += delegate { DialogResult = DialogResult.OK; Close(); };
             Controls.Add(ok);
 
-            Button cancel = new Button();
+            SecondaryButton cancel = new SecondaryButton();
             cancel.Text = "取消";
-            cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(342, y);
-            cancel.Size = new Size(72, 28);
+            cancel.SetBounds(328, 274, 92, 34);
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(cancel);
 
-            AcceptButton = ok;
-            CancelButton = cancel;
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) { DialogResult = DialogResult.OK; Close(); }
+                else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            };
         }
     }
 
@@ -3131,7 +3559,7 @@ namespace SekiroLauncher
 
         public Me3MissingDialog()
         {
-            Text = "只狼 Mod 启动器";
+            Text = "只狼模组启动器";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(470, 168);
@@ -3152,8 +3580,8 @@ namespace SekiroLauncher
             Controls.Add(head);
 
             Label body = new Label();
-            body.Text = "me3 是真正拉起游戏和这些 mod 的加载器，装一次就行。\r\n"
-                      + "装过但不在默认位置，就手动指一下 me3.exe（一般在 …\\me3\\bin\\ 下）。";
+            body.Text = "me3 是加载 mod 的启动器，装一次即可。\r\n"
+                      + "不在默认位置时，手动选择 me3.exe（一般在 …\\me3\\bin\\）。";
             body.ForeColor = Ui.TextSub;
             body.AutoSize = false;
             body.Location = new Point(18, 44);
@@ -3162,23 +3590,28 @@ namespace SekiroLauncher
 
             AccentButton pick = new AccentButton();
             pick.Text = "手动选择 me3.exe";
+            pick.BaseColor = Ui.Accent;
             pick.SetBounds(18, 116, 160, 34);
             pick.Click += delegate { Choice = PICK; DialogResult = DialogResult.OK; Close(); };
             Controls.Add(pick);
 
-            Button dl = new Button();
+            SecondaryButton dl = new SecondaryButton();
             dl.Text = "去下载 me3";
             dl.SetBounds(190, 116, 120, 34);
             dl.Click += delegate { Choice = DOWNLOAD; DialogResult = DialogResult.OK; Close(); };
             Controls.Add(dl);
 
-            Button cancel = new Button();
+            SecondaryButton cancel = new SecondaryButton();
             cancel.Text = "取消";
             cancel.SetBounds(322, 116, 80, 34);
-            cancel.DialogResult = DialogResult.Cancel;
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(cancel);
 
-            CancelButton = cancel;
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            };
         }
     }
 
