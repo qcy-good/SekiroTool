@@ -59,7 +59,7 @@ $indexLines = @(
     '',
     '> 由 `make-recent.ps1` 从 `git log` 生成：每次 `release.ps1` 一条（单元 / 版本 / 摘要），容器级改动一条。',
     '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。',
-    '> 各单元每版说明见各自 `CHANGELOG.md`；2026-12-16 前的容器记录已冻结到 `archive\container-changelog.md`。',
+    '> 各单元每版说明见各自 `CHANGELOG.md`；2026-12-16 前的容器记录已冻结到 `docs\archive\container-changelog.md`。',
     '',
     '<!-- index:begin -->'
 ) + $entries + @('<!-- index:end -->')
