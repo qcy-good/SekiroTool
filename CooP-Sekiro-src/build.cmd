@@ -20,7 +20,7 @@ if not defined VCVARS if defined VSROOT if exist "%VSROOT%\VC\Auxiliary\Build\vc
 if not defined VCVARS (echo Visual Studio C++ vcvars64.bat not found & pause & exit /b 1)
 call "%VCVARS%" >nul || (pause & exit /b 1)
 set "CARGO_TARGET_DIR=%BUILD_DIR%\target"
-cargo build --manifest-path "%ROOT%\Cargo.toml" --release -p sekiro_coop -p coop-launcher
+cargo build --manifest-path "%ROOT%\Cargo.toml" --release -p sekiro_coop --no-default-features --features dev-native
 set "RC=%ERRORLEVEL%"
 popd
 
