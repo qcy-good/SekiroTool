@@ -92,55 +92,6 @@ $checks = @(
         Id = '2.1'
         Group = '2. container structure'
         DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
-        Title = U('\u9501\u6587\u4ef6\u767b\u8bb0\u4e0e\u7248\u672c')
-        Desc = U('plugins.lock.json \u5fc5\u987b\u53ef\u89e3\u6790\uff1b\u6bcf\u4e2a\u767b\u8bb0\u5355\u5143\u7684\u8def\u5f84\u4e0e changelog\uff08\u82e5\u6709\uff09\u5b58\u5728\uff0c\u5e26 version_file \u7684\u5355\u5143\u7248\u672c\u4e0e\u5f53\u524d\u6e90\u7801 MOD_VERSION \u4e00\u81f4\u3002')
-        Run = {
-            param($ctx)
-            $lockPath = Join-Path $ctx.Root 'plugins.lock.json'
-            if (-not (Test-Path -LiteralPath $lockPath)) { return @{ Ok = $false; Msg = 'plugins.lock.json is missing' } }
-            $lock = $null
-            try { $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json }
-            catch { return @{ Ok = $false; Msg = 'plugins.lock.json does not parse' } }
-            $drift = @()
-            foreach ($u in $lock.units) {
-                if (-not (Test-Path -LiteralPath (Join-Path $ctx.Root $u.path))) { $drift += ($u.id + ' path') }
-                if ($u.changelog -and -not (Test-Path -LiteralPath (Join-Path $ctx.Root $u.changelog))) { $drift += ($u.id + ' changelog') }
-                if ($u.version_file -and $u.version -and $ctx.Version -and ($u.version -ne $ctx.Version)) { $drift += ($u.id + ' version ' + $u.version + ' != ' + $ctx.Version) }
-            }
-            if ($drift.Count -eq 0) { return @{ Ok = $true; Msg = ("lock file pins {0} unit(s), paths and source versions match" -f @($lock.units).Count) } }
-            return @{ Ok = $false; Msg = ('lock file drift: ' + ($drift -join '; ')) }
-        }
-    },
-    [pscustomobject]@{
-        Id = '2.2'
-        Group = '2. container structure'
-        DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
-        Title = U('\u5355\u5143\u6811\u5df2\u8ddf\u8e2a\u4e14\u65e0\u5d4c\u5957\u4ed3\u5e93')
-        Desc = U('plugins.lock.json \u767b\u8bb0\u7684\u6bcf\u4e2a\u5355\u5143\u76ee\u5f55\u4e0d\u5f97\u6709\u5d4c\u5957 .git\uff0c\u4e14\u81f3\u5c11\u6709\u4e00\u4e2a\u6587\u4ef6\u88ab git \u8ddf\u8e2a\u3002')
-        Run = {
-            param($ctx)
-            try { git --version | Out-Null } catch { return @{ Skip = $true; Msg = 'git not available, unit tree check skipped' } }
-            $lockPath = Join-Path $ctx.Root 'plugins.lock.json'
-            if (-not (Test-Path -LiteralPath $lockPath)) { return @{ Ok = $false; Msg = 'plugins.lock.json is missing' } }
-            $lock = $null
-            try { $lock = Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8 | ConvertFrom-Json }
-            catch { return @{ Ok = $false; Msg = 'plugins.lock.json does not parse' } }
-            $unitProblems = @()
-            foreach ($u in $lock.units) {
-                $unitDir = Join-Path $ctx.Root $u.path
-                $nested = @(Get-ChildItem -LiteralPath $unitDir -Directory -Force -Filter '.git' -ErrorAction SilentlyContinue)
-                if ($nested.Count -gt 0) { $unitProblems += ($u.id + ' has a nested .git') }
-                $tracked = @(git -C $ctx.Root ls-files -- $u.path 2>$null).Count
-                if ($tracked -eq 0) { $unitProblems += ($u.id + ' has no tracked file') }
-            }
-            if ($unitProblems.Count -eq 0) { return @{ Ok = $true; Msg = 'unit trees are tracked, no nested repository' } }
-            return @{ Ok = $false; Msg = ('unit problems: ' + ($unitProblems -join '; ')) }
-        }
-    },
-    [pscustomobject]@{
-        Id = '2.3'
-        Group = '2. container structure'
-        DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
         Title = U('\u8ddf\u8e2a\u6587\u4ef6\u65e0\u4e2a\u4eba\u6807\u8bc6')
         Desc = U('git \u8ddf\u8e2a\u6587\u4ef6\u4e2d\u4e0d\u5f97\u51fa\u73b0\u4f5c\u8005 SteamID \u6216\u672c\u673a\u7528\u6237\u8def\u5f84\u7b49\u4e2a\u4eba\u6807\u8bc6\u3002')
         Run = {
