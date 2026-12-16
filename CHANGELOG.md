@@ -2,6 +2,11 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — check-all 元数据化并自动生成脚本说明
+
+- `check-all.ps1` 改为 `$checks` 元数据清单（3 组 7 项），保持纯 ASCII；新增 `-WriteDoc`，从同一清单自动生成根目录 `check-all说明.md`（7 项检查生成 7 条说明，禁止手改）
+- 删除手写的 `docs/脚本说明.md`（及本地遗留 `docs/脚本说明.txt`）；`.gitignore` 放行 `check-all说明.md`；README、交接文档 §8.5 同步生成命令
+
 ## container-2026-12-16 — check-all 精简为 3 组 7 项
 
 - 保留：第 0 组脚本纯 ASCII、第 4 组版本历史（CHANGELOG 含当前 `MOD_VERSION`）、第 10 组容器结构（入口行数 / docs 五件套 / `plugins.lock.json` / 无嵌套 `.git` / 跟踪文件无个人标识）；重新编号为 0/1/2 组

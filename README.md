@@ -35,6 +35,12 @@ pwsh -NoProfile -File .\check-all.ps1
 
 退出码 0 = 全绿。当前 3 组共 7 项检查（脚本纯 ASCII、版本历史、容器结构），克隆机与发布机输出一致。
 
+检查项说明见根目录 `check-all说明.md`，由脚本自动生成，不要手改；检查项增减后重新运行：
+
+```powershell
+pwsh -NoProfile -File .\check-all.ps1 -WriteDoc
+```
+
 ## 许可证
 
 - 仓库自有部分（`docs/`、`check-all.ps1`、自写工具、`SekiroHpNumbers/` 等）采用 **MIT**，见根目录 `LICENSE` 与各目录 LICENSE；`SekiroHpNumbers/third_party/` 随附 Dear ImGui / kiero / MinHook 的 MIT / BSD-2-Clause 许可文件
