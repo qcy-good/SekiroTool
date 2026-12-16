@@ -26,6 +26,7 @@
 1. `交接文档.md` —— 容器入口：容器里有什么、约束、索引与自动生成的最近变更（≤150 行）
 2. `docs/` —— 五件套：`界面.md` / `数据源.md` / `规则.md` / `产物.md` / `坑.md`，外加 `迁移说明.md`、`变更索引.md`、`adr/` 与 `handover/<单元>/交接文档.md`
 3. `CooP-Sekiro-src/CHANGELOG.md` 等单元版本史；旧的容器级记录已归档到 `docs/archive/container-changelog.md`
+4. `docs/脚本说明.md` —— 根目录 4 个脚本（check-all / deploy / release / make-recent）的简单用法
 
 ## 自检
 
