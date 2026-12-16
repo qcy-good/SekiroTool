@@ -1852,11 +1852,14 @@ impl BossRules {
         let Some(b) = game::boss_state() else { return };
         let Some(enc) = bosses::encounter_of(b.entity) else { return };
         let mut bodies: Vec<(i32, [f32; 3])> = Vec::new();
-        for &e in enc.entities {
-            let Some(c) = game::chr_by_entity_id(e) else { continue };
-            let (Some(hp), Some(pos)) = (c.max_hp(), c.position()) else { continue };
-            if hp >= BOSS_HP_MIN {
-                bodies.push((hp, pos));
+        // Only the body whose fight is active right now (the gauge boss). Scanning every table
+        // entity also matched dormant future-phase bodies at the spawn point (live 2026-12-17:
+        // 1110801's spawn held dormant 1400474 and 1110891, and both were learned before phase 2).
+        if let Some(c) = game::chr_by_entity_id(b.entity) {
+            if let (Some(hp), Some(pos)) = (c.max_hp(), c.position()) {
+                if hp >= BOSS_HP_MIN {
+                    bodies.push((hp, pos));
+                }
             }
         }
         if bodies.is_empty() {
@@ -1874,9 +1877,16 @@ impl BossRules {
             if !copy_on_body(hp, pos, &bodies) {
                 continue;
             }
+            // A dormant future-phase / spare body at the spawn point has lives 0 while the
+            // real fight of its body runs. Learning it as a stand-in made flaghold wait for
+            // it for ever (live 2026-12-17 00:59: 1110891 never moved or lost HP; 9303 held).
+            let Some(lives) = crate::posture::lives(chr) else { continue };
+            if lives <= 0 {
+                continue;
+            }
             if bosses::learn_stand_in(e, enc) {
                 log::line(&format!(
-                    "boss: entity {e} sits on a {} body (same max HP {hp}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
+                    "boss: entity {e} sits on a {} body (same max HP {hp}, lives {lives}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
                     enc.name
                 ));
             }

@@ -241,7 +241,10 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// the game's own boss event and looped Genichiro, so it was taken out again.
 /// 1.3.6.5: only the death-screen fix is kept (MenuMan state 173; 250 is the loading screen),
 /// so phase A spectating really clears the black overlay; boss flow is back to 1.3.6.3.
-pub const MOD_VERSION: &str = "1.3.6.5";
+/// 1.3.6.6: stop learning dormant spawn copies as stand-ins (1110891 held flag 9303 for ever),
+/// and never send a dormant shared-boss body's lives 0 / posture 0 before its phase starts
+/// (that made the client drop its last life early and skip the final deathblow report).
+pub const MOD_VERSION: &str = "1.3.6.6";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

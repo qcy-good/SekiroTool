@@ -159,6 +159,14 @@ pub fn mirror_lives(local: i32, host: i32) -> bool {
     host >= 0 && host < local
 }
 
+/// Host: a shared-boss body that is not in the fight yet (a later phase's dormant
+/// entity, e.g. Genichiro 1110801 while phase 1 runs) sits at full HP with lives 0.
+/// Sending that state made a client already in that phase copy `lives = 0` and lose
+/// its last deathblow report (live 2026-12-17 00:59, fight 1).
+pub fn shared_boss_dormant(lives: i32, hp: Option<i32>) -> bool {
+    lives <= 0 && hp.is_some_and(|hp| hp > 1)
+}
+
 /// Host: what the client dealt beyond what was applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Applied {
@@ -584,6 +592,9 @@ impl Posture {
             }
             let hp = game::read::<i32>(data + DATA_HP);
             let shared_boss = !crate::nsession::dblock::boss_local() && crate::livesync::is_local_boss_body(id);
+            if shared_boss && shared_boss_dormant(s.lives, hp) {
+                continue;
+            }
             if hp.is_none_or(|hp| hp <= 0) && !shared_boss {
                 continue;
             }
@@ -740,6 +751,11 @@ mod tests {
         assert!(!mirror_posture(-5, 1000, 1000, false));
         assert_eq!(mirror_threshold(60), 5);
         assert!(mirror_lives(2, 1) && !mirror_lives(1, 2) && !mirror_lives(1, 1) && !mirror_lives(1, -1));
+        // Dormant shared-boss bodies (lives 0, full HP) are not sent; a dying body (HP 1/0) is.
+        assert!(shared_boss_dormant(0, Some(3834)));
+        assert!(!shared_boss_dormant(0, Some(1)));
+        assert!(!shared_boss_dormant(0, Some(0)));
+        assert!(!shared_boss_dormant(1, Some(3834)));
     }
 
     #[test]
