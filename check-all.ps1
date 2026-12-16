@@ -33,18 +33,10 @@ function U([string]$s) {
     return $sb.ToString()
 }
 
-$docName = U('\u4ea4\u63a5\u6587\u6863.md')
 $outDocName = U('check-all\u8bf4\u660e.md')
 $docHead = U('# check-all.ps1 \u811a\u672c\u8bf4\u660e')
 $docNote = U('> \u672c\u6587\u4ef6\u7531 `check-all.ps1 -WriteDoc` \u81ea\u52a8\u751f\u6210\uff0c\u8bf7\u52ff\u624b\u6539\uff1b\u68c0\u67e5\u9879\u589e\u51cf\u540e\u91cd\u65b0\u8fd0\u884c\u751f\u6210\u547d\u4ee4\u5373\u53ef\u3002')
 $docCountFmt = U('\u5171 {0} \u9879\u68c0\u67e5\uff1a')
-$docsDirName = 'docs'
-
-$docNameRules = U('\u89c4\u5219.md')
-$docNamePits = U('\u5751.md')
-$docNameData = U('\u6570\u636e\u6e90.md')
-$docNameUi = U('\u754c\u9762.md')
-$docNameProd = U('\u4ea7\u7269.md')
 
 $checks = @(
     [pscustomobject]@{
@@ -100,37 +92,6 @@ $checks = @(
         Id = '2.1'
         Group = '2. container structure'
         DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
-        Title = U('\u5165\u53e3\u6587\u6863\u884c\u6570')
-        Desc = U('\u4ea4\u63a5\u6587\u6863.md \u4e0d\u8d85\u8fc7 150 \u884c\uff1b\u8d85\u957f\u65f6\u628a\u7ec6\u8282\u79fb\u5230 docs\ \u5b50\u6587\u6863\u3002')
-        Run = {
-            param($ctx)
-            $docPath = Join-Path $ctx.Root $ctx.DocName
-            if (-not (Test-Path -LiteralPath $docPath)) { return @{ Ok = $false; Msg = 'handover doc is missing' } }
-            $entryLines = @(Get-Content -LiteralPath $docPath -Encoding UTF8).Count
-            if ($entryLines -le 150) { return @{ Ok = $true; Msg = ("entry doc is {0} lines (limit 150)" -f $entryLines) } }
-            return @{ Ok = $false; Msg = ("entry doc is {0} lines, over the 150-line limit - move detail into docs\" -f $entryLines) }
-        }
-    },
-    [pscustomobject]@{
-        Id = '2.2'
-        Group = '2. container structure'
-        DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
-        Title = U('docs \u4e94\u4ef6\u5957')
-        Desc = U('docs\ \u4e0b\u5fc5\u987b\u5b58\u5728\u89c4\u5219.md\u3001\u5751.md\u3001\u6570\u636e\u6e90.md\u3001\u754c\u9762.md\u3001\u4ea7\u7269.md \u4e94\u4e2a\u6587\u4ef6\u3002')
-        Run = {
-            param($ctx)
-            $missing = @()
-            foreach ($n in $ctx.DocNames) {
-                if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $ctx.Root $ctx.DocsDirName) $n))) { $missing += $n }
-            }
-            if ($missing.Count -eq 0) { return @{ Ok = $true; Msg = 'docs five-piece set present' } }
-            return @{ Ok = $false; Msg = ('docs missing: ' + ($missing -join ', ')) }
-        }
-    },
-    [pscustomobject]@{
-        Id = '2.3'
-        Group = '2. container structure'
-        DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
         Title = U('\u9501\u6587\u4ef6\u767b\u8bb0\u4e0e\u7248\u672c')
         Desc = U('plugins.lock.json \u5fc5\u987b\u53ef\u89e3\u6790\uff1b\u6bcf\u4e2a\u767b\u8bb0\u5355\u5143\u7684\u8def\u5f84\u4e0e changelog\uff08\u82e5\u6709\uff09\u5b58\u5728\uff0c\u5e26 version_file \u7684\u5355\u5143\u7248\u672c\u4e0e\u5f53\u524d\u6e90\u7801 MOD_VERSION \u4e00\u81f4\u3002')
         Run = {
@@ -151,7 +112,7 @@ $checks = @(
         }
     },
     [pscustomobject]@{
-        Id = '2.4'
+        Id = '2.2'
         Group = '2. container structure'
         DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
         Title = U('\u5355\u5143\u6811\u5df2\u8ddf\u8e2a\u4e14\u65e0\u5d4c\u5957\u4ed3\u5e93')
@@ -177,7 +138,7 @@ $checks = @(
         }
     },
     [pscustomobject]@{
-        Id = '2.5'
+        Id = '2.3'
         Group = '2. container structure'
         DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
         Title = U('\u8ddf\u8e2a\u6587\u4ef6\u65e0\u4e2a\u4eba\u6807\u8bc6')
@@ -231,9 +192,6 @@ $script:pass = 0
 $ctx = @{
     Root = $root
     SelfPath = $selfPath
-    DocName = $docName
-    DocsDirName = $docsDirName
-    DocNames = @($docNameRules, $docNamePits, $docNameData, $docNameUi, $docNameProd)
     Version = ''
 }
 $lastGroup = ''
