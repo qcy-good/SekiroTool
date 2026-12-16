@@ -143,17 +143,17 @@ static REWARD_APPLYING: AtomicBool = AtomicBool::new(false);
 /// client takes the other; a global deny would swallow the client's own last hit.
 static REWARD_DENIED: Mutex<Vec<(i32, u64)>> = Mutex::new(Vec::new());
 const REWARD_DENY_FOR_MS: u64 = 20_000;
-static REWARD_SUPPRESS_LOGS: AtomicU32 = AtomicU32::new(0);
 
-/// The last life of a shared boss was ours: our local boss lot may be awarded.
+/// The last life of a shared boss was ours: our machine is the one that collects and
+/// forwards the boss lots to the friend.
 pub fn allow_boss_reward(id: i32) {
     if let Ok(mut d) = REWARD_DENIED.lock() {
         d.retain(|(e, _)| *e != id);
     }
 }
 
-/// The last life of a shared boss was the friend's: suppress our local boss lot for that
-/// entity only.
+/// The last life of a shared boss was the friend's: our machine is not the last hitter,
+/// so it does not collect or forward the lots (its own game still awards them locally).
 pub fn deny_boss_reward(id: i32) {
     let now = game::now_ms().max(1);
     if let Ok(mut d) = REWARD_DENIED.lock() {
@@ -848,19 +848,12 @@ extern "C" fn award_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
     // can start the reward event before our own HBD (bosses.rs, Gyoubu [ARV]).
     let boss_window = (at != 0 && game::now_ms().saturating_sub(at) < REWARD_WINDOW_MS)
         || crate::keyitems::defeat_flag_window();
-    // 第 89 条: shared boss. The friend took the last life; our copy only spectates the
-    // defeat, so our game must not pay the boss lot here too. The last hitter's machine
-    // forwards its collected lots in `reward_step`, and `apply_reward` pays them here.
-    if boss_window && !applying && !boss_reward_allowed(DEFEAT_ENTITY.load(Ordering::Acquire)) {
-        let n = REWARD_SUPPRESS_LOGS.fetch_add(1, Ordering::Relaxed);
-        if n < 12 {
-            log::line(&format!(
-                "reward: shared boss lot {b} not paid locally here: the friend took the last life (its boss reward bulk will pay it here)"
-            ));
-        }
-        return 0;
-    }
-    let collect = boss_window && !applying && tuning::boss_reward();
+    // 第 89 条: shared boss. Each machine's own game runs its local boss award so the
+    // native flow sets everything the game needs (flags, ninjutsu unlock, popups). Only
+    // the last hitter forwards its collected lots in `reward_step` as a backup; the other
+    // machine's `apply_reward` skips lots it already awarded locally (BOSS_LOCAL_AWARD_MS).
+    let last_hitter = boss_reward_allowed(DEFEAT_ENTITY.load(Ordering::Acquire));
+    let collect = boss_window && !applying && tuning::boss_reward() && last_hitter;
     let mark = hook::flag_ring_count();
     if !applying {
         crate::keyitems::award_begin();

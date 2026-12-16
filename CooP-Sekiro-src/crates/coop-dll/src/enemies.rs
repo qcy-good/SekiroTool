@@ -447,7 +447,7 @@ impl Enemies {
                     crate::bossrules::allow_boss_reward(id);
                     if self.boss_shared.logs < 20 {
                         self.boss_shared.logs += 1;
-                        log::line(&format!("boss-share: our own deathblow took the last life of {id}: reward stays here"));
+                        log::line(&format!("boss-share: our own deathblow took the last life of {id}: last hitter is us"));
                     }
                 } else {
                     // This life was ours; the next one is open again (double bosses: the
@@ -484,7 +484,7 @@ impl Enemies {
                 if self.boss_shared.logs < 20 {
                     self.boss_shared.logs += 1;
                     log::line(&format!(
-                        "boss-share: friend {} took the last life of {id} (lives {lives_before} -> 0): reward stays there",
+                        "boss-share: friend {} took the last life of {id} (lives {lives_before} -> 0): last hitter is the friend",
                         from.slot()
                     ));
                 }
@@ -502,7 +502,7 @@ impl Enemies {
                 if self.boss_shared.logs < 20 {
                     self.boss_shared.logs += 1;
                     log::line(&format!(
-                        "boss-share: {id} lost its last life to friend {} (lives {lives_before} -> 0): reward stays there",
+                        "boss-share: {id} lost its last life to friend {} (lives {lives_before} -> 0): last hitter is the friend",
                         from.slot()
                     ));
                 }
@@ -599,13 +599,13 @@ impl Enemies {
                     crate::bossrules::deny_boss_reward(id);
                     if self.boss_shared.logs < 20 {
                         self.boss_shared.logs += 1;
-                        log::line(&format!("boss-share: host took the last life of {id}: reward stays there"));
+                        log::line(&format!("boss-share: host took the last life of {id}: last hitter is host"));
                     }
                 } else {
                     crate::bossrules::allow_boss_reward(id);
                     if self.boss_shared.logs < 20 {
                         self.boss_shared.logs += 1;
-                        log::line(&format!("boss-share: our deathblow took the last life of {id}: reward stays here"));
+                        log::line(&format!("boss-share: our deathblow took the last life of {id}: last hitter is us"));
                     }
                 }
             } else if lives_before > lives_after && lives_after > 0 {

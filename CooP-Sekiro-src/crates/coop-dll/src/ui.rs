@@ -235,7 +235,9 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.6.2: shared boss rewards forwarded to both players (Genichiro lot 2080 / Bloodsmoke),
 /// status line moved below the performance overlay, and host frame cost cut (boss body cache,
 /// native-session known refresh, throttled host candidate settlement, avg profile line).
-pub const MOD_VERSION: &str = "1.3.6.2";
+/// 1.3.6.3: shared boss awards run natively on both machines (no local suppression) so
+/// Bloodsmoke ninjutsu unlocks live on the client; last hitter still forwards as backup.
+pub const MOD_VERSION: &str = "1.3.6.3";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.
