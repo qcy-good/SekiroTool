@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Security.Cryptography;
 using System.Runtime.InteropServices;
@@ -239,6 +240,786 @@ namespace SekiroSaveManager
         public string Sl2;
         public string Pair;   // sl2+co2 联合指纹，用来判断两份快照是不是同一内容
         public bool IsLive;   // true = 列表顶上那条"游戏里的当前存档"，不是库里的快照
+        public bool IsCurrent; // 内容与游戏当前存档一致（显示 ✔ 当前）
+    }
+
+    static class Ui
+    {
+        public static readonly Color Page = Color.FromArgb(245, 246, 248);
+        public static readonly Color Accent = Color.FromArgb(0, 158, 190);
+        public static readonly Color TextMain = Color.FromArgb(32, 34, 38);
+        public static readonly Color TextDim = Color.FromArgb(150, 155, 163);
+        public static readonly Color TextSub = Color.FromArgb(140, 144, 152);
+
+        public static GraphicsPath Round(Rectangle r, int radius)
+        {
+            GraphicsPath p = new GraphicsPath();
+            int maxR = Math.Min(r.Width, r.Height) / 2;
+            if (radius > maxR) radius = maxR;
+            if (radius <= 0) { p.AddRectangle(r); return p; }
+            int d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+
+    public class AccentButton : Control
+    {
+        private bool _hover, _down;
+        public Color BaseColor = Color.FromArgb(196, 58, 54);
+        public AccentButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Ui.Page;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (Enabled) _down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+        static Color Shift(Color c, int d)
+        {
+            int r = c.R + d, g = c.G + d, b = c.B + d;
+            if (r < 0) r = 0; if (r > 255) r = 255;
+            if (g < 0) g = 0; if (g > 255) g = 255;
+            if (b < 0) b = 0; if (b > 255) b = 255;
+            return Color.FromArgb(r, g, b);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color baseColor = Enabled ? BaseColor : Color.FromArgb(210, 214, 220);
+            if (Enabled && _hover) baseColor = Shift(baseColor, 18);
+            if (Enabled && _down) baseColor = Shift(baseColor, -22);
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            using (SolidBrush b = new SolidBrush(baseColor))
+                g.FillPath(b, p);
+            TextRenderer.DrawText(g, Text, Font, r, Enabled ? Color.White : Color.FromArgb(150, 155, 163),
+                TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
+
+    public class SecondaryButton : Control
+    {
+        private bool _hover, _down;
+        public SecondaryButton()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Ui.Page;
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { _down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            Color fill = _down ? Color.FromArgb(236, 238, 242) : (_hover ? Color.FromArgb(248, 250, 252) : Color.White);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            {
+                using (SolidBrush b = new SolidBrush(fill))
+                    g.FillPath(b, p);
+                using (Pen pen = new Pen(_hover ? Ui.Accent : Color.FromArgb(208, 213, 220), 1f))
+                    g.DrawPath(pen, p);
+            }
+            TextRenderer.DrawText(g, Text, Font, r, _hover ? Ui.Accent : Ui.TextMain,
+                TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+    }
+
+    public class FlatLink : Control
+    {
+        private bool _hover;
+        public FlatLink()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
+            BackColor = Ui.Page;
+            Cursor = Cursors.Hand;
+            Height = 26;
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(0, 0, Width, Height),
+                _hover ? Ui.Accent : Color.FromArgb(120, 124, 132),
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    public class UiInput : Control
+    {
+        private TextBox _box;
+        private bool _focus, _inputEnabled = true;
+        private string _cue = "";
+        public new event EventHandler TextChanged;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+        private const int EM_SETCUEBANNER = 0x1501;
+
+        public UiInput()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Page;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            Cursor = Cursors.IBeam;
+            _box = new TextBox();
+            _box.BorderStyle = BorderStyle.None;
+            _box.Font = Font;
+            _box.ForeColor = Ui.TextMain;
+            _box.BackColor = Color.White;
+            _box.GotFocus += delegate { _focus = true; Invalidate(); };
+            _box.LostFocus += delegate { _focus = false; Invalidate(); };
+            _box.TextChanged += delegate
+            {
+                EventHandler h = TextChanged;
+                if (h != null) h(this, EventArgs.Empty);
+            };
+            Controls.Add(_box);
+            Height = 30;
+        }
+
+        public new string Text
+        {
+            get { return _box.Text; }
+            set { _box.Text = value == null ? "" : value; }
+        }
+        public string Cue
+        {
+            get { return _cue; }
+            set { _cue = value == null ? "" : value; ApplyCue(); }
+        }
+        public bool InputEnabled
+        {
+            get { return _inputEnabled; }
+            set
+            {
+                _inputEnabled = value;
+                _box.Enabled = value;
+                _box.BackColor = value ? Color.White : Color.FromArgb(240, 241, 244);
+                Invalidate();
+            }
+        }
+        public void FocusInput() { _box.Focus(); }
+        public void SelectAllText() { _box.SelectAll(); }
+        private void ApplyCue()
+        {
+            if (_box == null) return;
+            SendMessage(_box.Handle, EM_SETCUEBANNER, new IntPtr(1), _cue);
+        }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            LayoutBox();
+            ApplyCue();
+        }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutBox();
+        }
+        private void LayoutBox()
+        {
+            if (_box == null) return;
+            _box.Location = new Point(10, Math.Max(2, (Height - _box.Height) / 2));
+            _box.Width = Math.Max(20, Width - 20);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (_inputEnabled) _box.Focus();
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(BackColor);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            {
+                using (SolidBrush b = new SolidBrush(_inputEnabled ? Color.White : Color.FromArgb(240, 241, 244)))
+                    e.Graphics.FillPath(b, p);
+                using (Pen pen = new Pen(!_inputEnabled ? Color.FromArgb(224, 227, 232)
+                    : (_focus ? Ui.Accent : Color.FromArgb(208, 213, 220)), _focus && _inputEnabled ? 1.6f : 1f))
+                    e.Graphics.DrawPath(pen, p);
+            }
+        }
+    }
+
+    // 统一提示/确认窗：浅灰底 + 粗体标题 + 灰正文 + 圆角按钮
+    public class UiDialogForm : Form
+    {
+        public UiDialogForm(string header, string message, string okText, string cancelText, bool danger)
+        {
+            Text = "只狼存档管理器";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterParent;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            BackColor = Ui.Page;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            int pad = 20, w = 430;
+            Label head = new Label();
+            head.Text = header ?? "";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = false;
+            head.Location = new Point(pad, 16);
+            head.Size = new Size(w - pad * 2, 26);
+            Controls.Add(head);
+
+            Label body = new Label();
+            body.Text = message ?? "";
+            body.ForeColor = Color.FromArgb(72, 76, 84);
+            body.AutoSize = false;
+            body.Location = new Point(pad, 48);
+            int bodyH = 0;
+            string[] lines = body.Text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            foreach (string ln in lines)
+            {
+                if (ln.Length == 0) { bodyH += 10; continue; }
+                Size ls = TextRenderer.MeasureText(ln, body.Font, new Size(w - pad * 2, 2000),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+                bodyH += Math.Max(20, ls.Height);
+            }
+            body.Size = new Size(w - pad * 2, Math.Max(24, bodyH + 8));
+            Controls.Add(body);
+
+            int btnW = 92, btnH = 34;
+            int y = 48 + body.Size.Height + 18;
+            bool hasCancel = !string.IsNullOrEmpty(cancelText);
+            int x = w - pad - btnW;
+            AccentButton ok = new AccentButton();
+            ok.Text = string.IsNullOrEmpty(okText) ? "确定" : okText;
+            ok.BaseColor = danger ? Color.FromArgb(196, 58, 54) : Ui.Accent;
+            ok.SetBounds(hasCancel ? x - btnW - 10 : x, y, btnW, btnH);
+            ok.Click += delegate { DialogResult = DialogResult.OK; Close(); };
+            Controls.Add(ok);
+            if (hasCancel)
+            {
+                SecondaryButton cancel = new SecondaryButton();
+                cancel.Text = cancelText;
+                cancel.SetBounds(x, y, btnW, btnH);
+                cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
+                Controls.Add(cancel);
+            }
+            ClientSize = new Size(w, y + btnH + 18);
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape)
+                {
+                    DialogResult = hasCancel ? DialogResult.Cancel : DialogResult.OK;
+                    Close();
+                }
+                else if (e.KeyCode == Keys.Enter)
+                {
+                    DialogResult = DialogResult.OK;
+                    Close();
+                }
+            };
+        }
+    }
+
+    static class UiDialog
+    {
+        public static void Info(IWin32Window owner, string header, string message)
+        {
+            using (UiDialogForm d = new UiDialogForm(header, message, "确定", null, false))
+                d.ShowDialog(owner);
+        }
+        public static bool Confirm(IWin32Window owner, string header, string message, string okText, bool danger)
+        {
+            using (UiDialogForm d = new UiDialogForm(header, message, okText ?? "确定", "取消", danger))
+                return d.ShowDialog(owner) == DialogResult.OK;
+        }
+    }
+
+    static class MenuIcons
+    {
+        static Bitmap New()
+        {
+            Bitmap b = new Bitmap(16, 16);
+            b.SetResolution(96, 96);
+            return b;
+        }
+        public static Image Read()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PointF[] pts = new PointF[] { new PointF(5f, 3f), new PointF(13f, 8f), new PointF(5f, 13f) };
+                using (GraphicsPath path = new GraphicsPath())
+                {
+                    path.AddPolygon(pts);
+                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(0, 140, 170)))
+                        g.FillPath(fill, path);
+                }
+            }
+            return b;
+        }
+        public static Image Note()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(Color.FromArgb(70, 74, 82), 1.5f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawLine(p, 4f, 12f, 10.5f, 5.5f);
+                    g.DrawLine(p, 10.5f, 5.5f, 13f, 3f);
+                    g.DrawLine(p, 4f, 12f, 2.5f, 13.5f);
+                    g.DrawLine(p, 2.5f, 13.5f, 4.5f, 13.2f);
+                }
+            }
+            return b;
+        }
+        public static Image Open()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                PointF[] pts = new PointF[] {
+                    new PointF(1.5f, 4f), new PointF(5.8f, 4f), new PointF(7.3f, 5.5f),
+                    new PointF(14f, 5.5f), new PointF(14f, 12.5f), new PointF(1.5f, 12.5f)
+                };
+                using (GraphicsPath path = new GraphicsPath())
+                {
+                    path.AddPolygon(pts);
+                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(247, 195, 86)))
+                        g.FillPath(fill, path);
+                    using (Pen p = new Pen(Color.FromArgb(196, 148, 44), 1.1f))
+                        g.DrawPath(p, path);
+                }
+            }
+            return b;
+        }
+        public static Image Delete()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(Color.FromArgb(200, 56, 52), 1.4f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawLine(p, 3f, 4.5f, 13f, 4.5f);
+                    g.DrawLine(p, 6f, 4.5f, 6f, 3f);
+                    g.DrawLine(p, 6f, 3f, 10f, 3f);
+                    g.DrawLine(p, 10f, 3f, 10f, 4.5f);
+                    g.DrawLine(p, 4f, 4.5f, 4.6f, 13f);
+                    g.DrawLine(p, 12f, 4.5f, 11.4f, 13f);
+                    g.DrawLine(p, 4.6f, 13f, 11.4f, 13f);
+                    g.DrawLine(p, 6.6f, 6.8f, 6.8f, 11f);
+                    g.DrawLine(p, 9.4f, 6.8f, 9.2f, 11f);
+                }
+            }
+            return b;
+        }
+        public static Image Restore()
+        {
+            Bitmap b = New();
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (Pen p = new Pen(Color.FromArgb(0, 140, 170), 1.6f))
+                {
+                    p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                    g.DrawArc(p, 3.5f, 4.5f, 9f, 9f, 210, 240);
+                    g.DrawLine(p, 4.1f, 6.8f, 2.2f, 4.4f);
+                    g.DrawLine(p, 4.1f, 6.8f, 6.7f, 5.9f);
+                }
+            }
+            return b;
+        }
+    }
+
+    class MenuRenderer : ToolStripProfessionalRenderer
+    {
+        public MenuRenderer() : base(new MenuColorTable()) { RoundedEdges = false; }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            Rectangle r = new Rectangle(2, 1, e.Item.Width - 4, e.Item.Height - 2);
+            using (GraphicsPath p = Ui.Round(r, 4))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(230, 246, 250)))
+                e.Graphics.FillPath(b, p);
+        }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Enabled ? e.Item.ForeColor : Color.FromArgb(170, 174, 180);
+            base.OnRenderItemText(e);
+        }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using (Pen p = new Pen(Color.FromArgb(226, 229, 234)))
+                e.Graphics.DrawLine(p, 8, y, e.Item.Width - 8, y);
+        }
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, e.AffectedBounds.Width - 1, e.AffectedBounds.Height - 1);
+            using (GraphicsPath p = Ui.Round(r, 8))
+            using (Pen pen = new Pen(Color.FromArgb(208, 213, 220)))
+                e.Graphics.DrawPath(pen, p);
+        }
+    }
+
+    class MenuColorTable : ProfessionalColorTable
+    {
+        public override Color ToolStripDropDownBackground { get { return Color.White; } }
+        public override Color MenuBorder { get { return Color.FromArgb(208, 213, 220); } }
+        public override Color ImageMarginGradientBegin { get { return Color.White; } }
+        public override Color ImageMarginGradientMiddle { get { return Color.White; } }
+        public override Color ImageMarginGradientEnd { get { return Color.White; } }
+        public override Color MenuItemBorder { get { return Color.Transparent; } }
+        public override Color SeparatorDark { get { return Color.FromArgb(226, 229, 234); } }
+        public override Color SeparatorLight { get { return Color.White; } }
+    }
+
+    // 存档卡片列表：单控件自绘，样式对标模组启动器的卡片列表
+    class SnapList : ScrollableControl
+    {
+        private const int HeaderH = 28;
+        private const int CardH = 52;
+        private const int Gap = 6;
+        private const int Side = 14;
+        public List<Snap> Items = new List<Snap>();
+        private int _selected = -1;
+        private int _hover = -1;
+        private bool _pressed, _dragging;
+        private int _dragFrom = -1, _dragStartY, _dropAt = -1;
+        private Font _fTitle, _fSub, _fHead;
+        public event EventHandler RestoreRequested;
+        public event EventHandler NoteRequested;
+        public event EventHandler DeleteRequested;
+        public event EventHandler OrderChanged;
+
+        public SnapList()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            BackColor = Ui.Page;
+            AutoScroll = true;
+            TabStop = true;
+            _fTitle = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
+            _fSub = new Font("Microsoft YaHei UI", 9f);
+            _fHead = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_fTitle != null) _fTitle.Dispose();
+                if (_fSub != null) _fSub.Dispose();
+                if (_fHead != null) _fHead.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+        public Snap Selected
+        {
+            get { return (_selected >= 0 && _selected < Items.Count) ? Items[_selected] : null; }
+        }
+        public void SetItems(List<Snap> items, string selectDir)
+        {
+            Items = items ?? new List<Snap>();
+            _selected = -1;
+            _hover = -1;
+            if (!string.IsNullOrEmpty(selectDir))
+            {
+                for (int i = 0; i < Items.Count; i++)
+                    if (string.Equals(Items[i].Dir, selectDir, StringComparison.OrdinalIgnoreCase)) { _selected = i; break; }
+            }
+            if (_selected < 0)
+            {
+                for (int i = 0; i < Items.Count; i++)
+                    if (Items[i].IsCurrent && !Items[i].IsLive) { _selected = i; break; }
+            }
+            if (_selected < 0)
+            {
+                for (int i = 0; i < Items.Count; i++)
+                    if (!Items[i].IsLive) { _selected = i; break; }
+            }
+            if (_selected < 0 && Items.Count > 0) _selected = 0;
+            AutoScrollPosition = new Point(0, 0);
+            Relayout();
+        }
+        public void SelectDir(string dir)
+        {
+            for (int i = 0; i < Items.Count; i++)
+            {
+                if (!string.Equals(Items[i].Dir, dir, StringComparison.OrdinalIgnoreCase)) continue;
+                _selected = i;
+                EnsureVisible(i);
+                Invalidate();
+                break;
+            }
+        }
+        protected override void OnResize(EventArgs e) { base.OnResize(e); Relayout(); }
+        private int CardWidth()
+        {
+            int w = ClientSize.Width - Side * 2;
+            if (w < 200) w = 200;
+            return w;
+        }
+        private Rectangle CardRect(int i)
+        {
+            int y = HeaderH + 6 + i * (CardH + Gap) + AutoScrollPosition.Y;
+            return new Rectangle(Side, y, CardWidth(), CardH);
+        }
+        private void Relayout()
+        {
+            int total = HeaderH + 6 + Items.Count * (CardH + Gap) + 6;
+            AutoScrollMinSize = new Size(0, total);
+            Invalidate();
+        }
+        private int HitIndex(int y)
+        {
+            if (y < HeaderH) return -1;
+            int cy = y - AutoScrollPosition.Y;
+            for (int i = 0; i < Items.Count; i++)
+            {
+                int top = HeaderH + 6 + i * (CardH + Gap);
+                if (cy >= top && cy < top + CardH) return i;
+            }
+            return -1;
+        }
+        private void EnsureVisible(int i)
+        {
+            int top = HeaderH + 6 + i * (CardH + Gap);
+            int bottom = top + CardH;
+            int scrollY = -AutoScrollPosition.Y;
+            int h = ClientSize.Height;
+            if (top < scrollY + HeaderH) scrollY = Math.Max(0, top - HeaderH);
+            else if (bottom > scrollY + h) scrollY = bottom - h;
+            AutoScrollPosition = new Point(0, scrollY);
+        }
+        private void SelectIndex(int idx)
+        {
+            if (idx < 0 || idx >= Items.Count) return;
+            if (_selected != idx) { _selected = idx; Invalidate(); }
+        }
+        private int SnapDropIndex(int y)
+        {
+            int snapCount = Math.Max(0, Items.Count - 1);
+            for (int i = 1; i < Items.Count; i++)
+            {
+                Rectangle r = CardRect(i);
+                if (y < r.Top + r.Height / 2) return i - 1;
+            }
+            return snapCount;
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_pressed && _dragFrom >= 0)
+            {
+                if (!_dragging && Math.Abs(e.Y - _dragStartY) > 4) { _dragging = true; Cursor = Cursors.SizeAll; }
+                if (_dragging) { _dropAt = SnapDropIndex(e.Y); Invalidate(); return; }
+            }
+            int idx = HitIndex(e.Y);
+            if (idx != _hover) { _hover = idx; Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+        }
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            if (!_dragging && _hover != -1) { _hover = -1; Cursor = Cursors.Default; Invalidate(); }
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Focus();
+            int idx = HitIndex(e.Y);
+            if (idx < 0) return;
+            SelectIndex(idx);
+            if (idx > 0)   // live 卡固定第一，不参与拖动
+            {
+                _pressed = true;
+                _dragFrom = idx;
+                _dragStartY = e.Y;
+                _dragging = false;
+                _dropAt = idx - 1;
+            }
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            int idx = HitIndex(e.Y);
+            if (e.Button == MouseButtons.Right)
+            {
+                if (idx >= 0) SelectIndex(idx);
+                else { _selected = -1; Invalidate(); }
+                if (ContextMenuStrip != null) ContextMenuStrip.Show(this, e.Location);
+                return;
+            }
+            if (e.Button != MouseButtons.Left) return;
+            if (_dragging && _dragFrom >= 1)
+            {
+                int target = _dropAt;
+                if (target > _dragFrom - 1) target--;
+                target = Math.Max(0, Math.Min(Items.Count - 2, target));
+                Snap moved = Items[_dragFrom];
+                Items.RemoveAt(_dragFrom);
+                Items.Insert(target + 1, moved);
+                _selected = target + 1;
+                _dragging = false; _pressed = false; _dragFrom = -1;
+                Cursor = Cursors.Default;
+                Invalidate();
+                EventHandler h = OrderChanged;
+                if (h != null) h(this, EventArgs.Empty);
+                return;
+            }
+            _pressed = false; _dragging = false; _dragFrom = -1; Cursor = Cursors.Default;
+            if (idx >= 0) SelectIndex(idx);
+        }
+        protected override void OnDoubleClick(EventArgs e)
+        {
+            base.OnDoubleClick(e);
+            if (_selected >= 0)
+            {
+                EventHandler h = RestoreRequested;
+                if (h != null) h(this, EventArgs.Empty);
+            }
+        }
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Enter) return true;
+            return base.IsInputKey(keyData);
+        }
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Escape && _dragging)
+            {
+                _dragging = false; _pressed = false; _dragFrom = -1;
+                Cursor = Cursors.Default; Invalidate(); e.Handled = true; return;
+            }
+            if (e.KeyCode == Keys.Down && _selected + 1 < Items.Count) { SelectIndex(_selected + 1); EnsureVisible(_selected); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up && _selected > 0) { SelectIndex(_selected - 1); EnsureVisible(_selected); e.Handled = true; }
+            else if (e.KeyCode == Keys.F2) { EventHandler h = NoteRequested; if (h != null) h(this, EventArgs.Empty); e.Handled = true; }
+            else if (e.KeyCode == Keys.Delete) { EventHandler h = DeleteRequested; if (h != null) h(this, EventArgs.Empty); e.Handled = true; }
+            else if (e.KeyCode == Keys.Enter) { EventHandler h = RestoreRequested; if (h != null) h(this, EventArgs.Empty); e.Handled = true; }
+        }
+        private int[] ColWidths(int cardW)
+        {
+            int inner = Math.Max(200, cardW - 24);
+            int wState = 56, wBackup = 126, wKind = 44, wSaved = 126, wSize = 58;
+            int wNote = Math.Max(100, inner * 20 / 100);
+            int gaps = 6 * 8;
+            int wFolder = inner - wState - wNote - wBackup - wKind - wSaved - wSize - gaps;
+            if (wFolder < 70)
+            {
+                wNote = Math.Max(80, wNote - (70 - wFolder));
+                wFolder = inner - wState - wNote - wBackup - wKind - wSaved - wSize - gaps;
+            }
+            if (wFolder < 50) wFolder = 50;
+            return new int[] { wState, wNote, wBackup, wKind, wSaved, wSize, wFolder };
+        }
+
+        private void DrawCell(Graphics g, string text, Font font, Color color, Rectangle r)
+        {
+            TextRenderer.DrawText(g, text ?? "", font, r, color,
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Ui.Page);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            g.SetClip(new Rectangle(0, HeaderH, ClientSize.Width, Math.Max(0, ClientSize.Height - HeaderH)));
+            if (Items.Count == 0)
+            {
+                TextRenderer.DrawText(g, "还没有存档快照", Font,
+                    new Rectangle(0, HeaderH, ClientSize.Width, Math.Max(0, ClientSize.Height - HeaderH)),
+                    Ui.TextSub, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+            else
+            {
+                for (int i = 0; i < Items.Count; i++)
+                {
+                    Snap s = Items[i];
+                    Rectangle r = CardRect(i);
+                    if (r.Bottom < HeaderH || r.Top > ClientSize.Height) continue;
+                    bool sel = i == _selected;
+                    bool hover = i == _hover && !sel;
+                    using (GraphicsPath p = Ui.Round(r, 8))
+                    {
+                        using (SolidBrush b = new SolidBrush(hover ? Color.FromArgb(252, 253, 254) : Color.White))
+                            g.FillPath(b, p);
+                        using (Pen pen = new Pen(sel ? Ui.Accent : Color.FromArgb(214, 219, 226), sel ? 1.6f : 1f))
+                            g.DrawPath(pen, p);
+                    }
+                    int[] ws = ColWidths(r.Width);
+                    int x = r.X + 12;
+                    int y = r.Y + 4;
+                    int h = r.Height - 8;
+                    string state = s.IsCurrent ? "✔" : "";
+                    DrawCell(g, state, _fSub, s.IsLive || s.IsCurrent ? Ui.Accent : Ui.TextSub,
+                        new Rectangle(x, y, ws[0], h));
+                    x += ws[0] + 8;
+                    string title = s.IsLive ? "游戏里的当前存档" : (string.IsNullOrEmpty(s.Note) ? "无备注" : s.Note);
+                    DrawCell(g, title, _fTitle, Ui.TextMain, new Rectangle(x, y, ws[1], h));
+                    x += ws[1] + 8;
+                    DrawCell(g, s.IsLive ? "—" : s.Time.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
+                        new Rectangle(x, y, ws[2], h));
+                    x += ws[2] + 8;
+                    DrawCell(g, s.Kind, _fSub, Ui.TextMain, new Rectangle(x, y, ws[3], h));
+                    x += ws[3] + 8;
+                    DrawCell(g, s.SavedAt.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
+                        new Rectangle(x, y, ws[4], h));
+                    x += ws[4] + 8;
+                    DrawCell(g, MainForm.SizeText(s.Size), _fSub, Ui.TextMain, new Rectangle(x, y, ws[5], h));
+                    x += ws[5] + 8;
+                    DrawCell(g, s.Name, _fSub, Ui.TextSub, new Rectangle(x, y, Math.Max(20, r.Right - 12 - x), h));
+                }
+            }
+            if (_dragging && _dropAt >= 0 && Items.Count > 1)
+            {
+                int lineY;
+                if (_dropAt <= 0) lineY = CardRect(1).Top - Gap / 2;
+                else lineY = CardRect(Math.Min(_dropAt, Items.Count - 1)).Bottom + Gap / 2;
+                using (Pen pen = new Pen(Ui.Accent, 2f))
+                    g.DrawLine(pen, Side + 10, lineY, Side + CardWidth() - 10, lineY);
+            }
+            g.ResetClip();
+
+            using (SolidBrush hb = new SolidBrush(Ui.Page))
+                g.FillRectangle(hb, 0, 0, ClientSize.Width, HeaderH);
+            int[] hw = ColWidths(CardWidth());
+            int hx = Side + 12;
+            int hy = 4;
+            int hh = HeaderH - 6;
+            string[] heads = { "当前", "备注", "备份时间", "类型", "存档写入", "大小", "文件夹" };
+            for (int c = 0; c < heads.Length; c++)
+            {
+                int cw = c == heads.Length - 1 ? Math.Max(20, ClientSize.Width - Side - 12 - hx) : hw[c];
+                DrawCell(g, heads[c], _fHead, Ui.TextSub, new Rectangle(hx, hy, cw, hh));
+                hx += hw[c] + 8;
+            }
+            using (Pen line = new Pen(Color.FromArgb(214, 219, 226)))
+                g.DrawLine(line, 0, HeaderH - 1, ClientSize.Width, HeaderH - 1);
+        }
     }
 
     class MainForm : Form
@@ -249,26 +1030,26 @@ namespace SekiroSaveManager
         const int AUTO_KEEP_DEFAULT = 10;
         const string AUTO_BACKUP_KEY = "自动备份";     // 界面.ini 里的键名：1 = 启动/退出时自动各存一份，0 = 只显示不备份
         const int AUTO_BACKUP_DEFAULT = 0;
+        const string LIB_PATH_KEY = "存档库路径";       // 界面.ini：留空 = exe 同目录\存档库；填目录则存档库与同级的 备份 都跟着走
         static readonly string[] SAVE_EXTS = new string[] { ".sl2", ".co2" };
 
         string _libRoot;
+        string _libPathSetting;
         string _account;
         int _autoKeep = AUTO_KEEP_DEFAULT;   // 自动快照保留份数，可在 界面.ini 改
         bool _autoBackup = AUTO_BACKUP_DEFAULT == 1;   // 启动/退出时是否自动建快照，可在 界面.ini 改
-        ListView _list;
+        SnapList _list;
         ComboBox _accounts;
         DateTime _lastLoad = DateTime.MinValue;   // 防止切窗口太频繁重复算哈希
         string _lastReadNow;                       // "上次读取"记录（同内容多份时的取舍依据）
-        bool _markLiveNow;                         // true = 库里没有和当前存档同内容的快照，✔ 落 live 行
         Label _status;
         Label _info;
         Label _warn;
-        TextBox _note;
-        Panel _noteHost;
-        Label _noteHint;
+        UiInput _note;
         Panel _top, _bottom;
         Label _lblAcc, _lblNote;
-        Button _btnBackup, _btnRestore, _btnDelete, _btnOpenLib, _btnOpenSave, _btnRefresh, _btnRecycle, _btnOpenSettings;
+        AccentButton _btnBackup;
+        FlatLink _btnOpenLib, _btnOpenSave, _btnRefresh, _btnOpenSettings;
 
         // 游戏进程轮询：用来抓"刚退出游戏"这个时刻，退出后自动把这次玩的存档收进库
         Timer _watch;
@@ -289,9 +1070,9 @@ namespace SekiroSaveManager
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             MigrateStateFiles();
-            _libRoot = Path.Combine(Application.StartupPath, "存档库");
+            LoadBounds();                       // 先读窗口/自动快照设置和 存档库路径=
+            _libRoot = ResolveLibRoot();
             LoadHashCache();
-            LoadBounds();
 
             BuildUi();
             ApplyLayout(ClientSize.Width);
@@ -339,6 +1120,67 @@ namespace SekiroSaveManager
 
         string IniPath() { return Path.Combine(SettingsDir(), "界面.ini"); }
 
+        string OrderPath()
+        {
+            string acc = string.IsNullOrEmpty(_account) ? "_未知账户" : Path.GetFileName(_account.TrimEnd('\\'));
+            return Path.Combine(SettingsDir(), "排序_" + acc + ".txt");
+        }
+
+        List<string> LoadOrder()
+        {
+            List<string> res = new List<string>();
+            try
+            {
+                string p = OrderPath();
+                if (!File.Exists(p)) return res;
+                foreach (string line in File.ReadAllLines(p, Encoding.UTF8))
+                {
+                    string t = line.Trim();
+                    if (t.Length > 0) res.Add(t);
+                }
+            }
+            catch { }
+            return res;
+        }
+
+        void SaveOrder(List<Snap> items)
+        {
+            try
+            {
+                List<string> names = new List<string>();
+                foreach (Snap s in items) if (s != null && !s.IsLive) names.Add(s.Name);
+                List<string> old = LoadOrder();
+                if (old.Count == names.Count)
+                {
+                    bool same = true;
+                    for (int i = 0; i < old.Count; i++)
+                    {
+                        if (string.Equals(old[i], names[i], StringComparison.OrdinalIgnoreCase)) continue;
+                        same = false; break;
+                    }
+                    if (same) return;
+                }
+                File.WriteAllLines(OrderPath(), names.ToArray(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        void RenameOrderEntry(string oldName, string newName)
+        {
+            try
+            {
+                List<string> names = LoadOrder();
+                bool changed = false;
+                for (int i = 0; i < names.Count; i++)
+                {
+                    if (!string.Equals(names[i], oldName, StringComparison.OrdinalIgnoreCase)) continue;
+                    names[i] = newName; changed = true;
+                }
+                if (changed) File.WriteAllLines(OrderPath(), names.ToArray(), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
         void LoadBounds()
         {
             try
@@ -353,6 +1195,7 @@ namespace SekiroSaveManager
                     if (eq <= 0) continue;
                     string k = t.Substring(0, eq).Trim();
                     string raw = t.Substring(eq + 1).Trim();
+                    if (k == LIB_PATH_KEY) { _libPathSetting = raw.Length == 0 ? null : raw; continue; }
                     int v;
                     if (!int.TryParse(raw, out v)) continue;
                     if (k == "宽") w = v;
@@ -392,6 +1235,8 @@ namespace SekiroSaveManager
                 sb.AppendLine("; 只狼存档管理器 窗口位置记忆，删掉本文件即恢复默认 900x430");
                 sb.AppendLine("; 自动快照上限：自动型快照最多保留几份，超出的移到 备份\\存档库回收_<日期>\\（默认 10）");
                 sb.AppendLine("; 自动备份：1 = 打开工具和退出游戏时各自动存一份；0 = 不自动存，只在列表里显示当前存档（默认 0）");
+                sb.AppendLine("; 存档库路径：留空 = exe 同目录\\存档库；填目录则存档库用它、备份放在同级「备份」");
+                sb.AppendLine(LIB_PATH_KEY + "=" + (_libPathSetting == null ? "" : _libPathSetting));
                 sb.AppendLine("宽=" + b.Width);
                 sb.AppendLine("高=" + b.Height);
                 sb.AppendLine("左=" + b.X);
@@ -410,11 +1255,43 @@ namespace SekiroSaveManager
             SaveHashCache();
         }
 
+        // 存档库根目录：未配置 = exe 同目录\存档库；配置了就用它（相对路径按 exe 所在目录解析）
+        string ResolveLibRoot()
+        {
+            if (string.IsNullOrEmpty(_libPathSetting)) return Path.Combine(Application.StartupPath, "存档库");
+            try
+            {
+                string p = _libPathSetting.Trim().Trim('"');
+                if (!Path.IsPathRooted(p)) p = Path.Combine(Application.StartupPath, p);
+                return Path.GetFullPath(p);
+            }
+            catch { return Path.Combine(Application.StartupPath, "存档库"); }
+        }
+
+        // 自动回收的备份目录：自定义存档库时跟着放到同级「备份」；
+        // 默认（未设置）保持旧规则：exe 上级目录的「备份」。
+        string BackupRootForRotate()
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(_libPathSetting))
+                {
+                    string parent = Path.GetDirectoryName(_libRoot.TrimEnd('\\', '/'));
+                    if (!string.IsNullOrEmpty(parent)) return Path.Combine(parent, "备份");
+                }
+                DirectoryInfo up = Directory.GetParent(Application.StartupPath);
+                if (up != null) return Path.Combine(up.FullName, "备份");
+            }
+            catch { }
+            return null;
+        }
+
         void BuildUi()
         {
             _top = new Panel();
             _top.Dock = DockStyle.Top;
-            _top.Height = 84;
+            _top.Height = 96;
+            _top.BackColor = Ui.Page;
             _top.Paint += delegate(object s, PaintEventArgs e)
             {
                 using (var pen = new Pen(Color.FromArgb(214, 217, 223)))
@@ -425,12 +1302,14 @@ namespace SekiroSaveManager
             _lblAcc = new Label();
             _lblAcc.Text = "存档账户";
             _lblAcc.AutoSize = true;
-            _lblAcc.Location = new Point(12, 14);
+            _lblAcc.ForeColor = Ui.TextSub;
+            _lblAcc.Location = new Point(12, 16);
             _top.Controls.Add(_lblAcc);
 
             _accounts = new ComboBox();
             _accounts.DropDownStyle = ComboBoxStyle.DropDownList;
-            _accounts.Location = new Point(76, 10);
+            _accounts.FlatStyle = FlatStyle.Flat;
+            _accounts.Location = new Point(76, 12);
             _accounts.Width = 210;
             _accounts.SelectedIndexChanged += delegate { OnAccountChanged(); };
             _top.Controls.Add(_accounts);
@@ -439,124 +1318,77 @@ namespace SekiroSaveManager
             _info.AutoSize = false;
             _info.Location = new Point(300, 10);
             _info.Size = new Size(300, 17);
-            _info.ForeColor = Color.FromArgb(90, 90, 90);
+            _info.ForeColor = Ui.TextSub;
             _top.Controls.Add(_info);
 
             _warn = new Label();
             _warn.AutoSize = false;
             _warn.Location = new Point(300, 28);
             _warn.Size = new Size(300, 16);
-            _warn.ForeColor = Color.FromArgb(110, 110, 110);
+            _warn.ForeColor = Ui.TextSub;
             _top.Controls.Add(_warn);
 
             _lblNote = new Label();
             _lblNote.Text = "备份备注";
             _lblNote.AutoSize = true;
-            _lblNote.Location = new Point(12, 53);
+            _lblNote.ForeColor = Ui.TextSub;
+            _lblNote.Location = new Point(12, 58);
             _top.Controls.Add(_lblNote);
 
-            // 备注框：白底外框 + 无边框文本 + 灰字占位，整体高度与右侧按钮一致
-            _noteHost = new Panel();
-            _noteHost.BackColor = Color.White;
-            _noteHost.BorderStyle = BorderStyle.FixedSingle;
-            _noteHost.Location = new Point(76, 48);
-            _noteHost.Size = new Size(300, 28);
-            _top.Controls.Add(_noteHost);
+            _note = new UiInput();
+            _note.Cue = "给这次备份起个名，可留空";
+            _note.SetBounds(76, 50, 300, 30);
+            _top.Controls.Add(_note);
 
-            _note = new TextBox();
-            _note.BorderStyle = BorderStyle.None;
-            _note.Location = new Point(5, 3);
-            _note.Width = 288;
-            _note.TextChanged += delegate { UpdateNoteHint(); };
-            _note.Enter += delegate { UpdateNoteHint(); };
-            _note.Leave += delegate { UpdateNoteHint(); };
-            _noteHost.Controls.Add(_note);
-
-            _noteHint = new Label();
-            _noteHint.Text = "给这次备份起个名，可留空";
-            _noteHint.ForeColor = Color.FromArgb(158, 161, 168);
-            _noteHint.BackColor = Color.White;
-            _noteHint.AutoSize = true;
-            _noteHint.Location = new Point(6, 6);
-            _noteHint.Cursor = Cursors.IBeam;
-            _noteHint.Click += delegate { _note.Focus(); };
-            _noteHost.Controls.Add(_noteHint);
-            _noteHint.BringToFront();
-
-            _btnBackup = MakeButton("备份当前存档", 0, 48, 110);
+            _btnBackup = new AccentButton();
+            _btnBackup.Text = "备份当前存档";
+            _btnBackup.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
+            _btnBackup.Size = new Size(140, 34);
             _btnBackup.Click += delegate { BackupNow(); };
             _top.Controls.Add(_btnBackup);
 
-            _btnRestore = MakeButton("读取选中", 0, 48, 90);
-            _btnRestore.Click += delegate { RestoreSelected(); };
-            _top.Controls.Add(_btnRestore);
-
-            _btnDelete = MakeButton("移入回收", 0, 48, 88);
-            _btnDelete.Click += delegate { DeleteSelected(); };
-            _top.Controls.Add(_btnDelete);
-
-            _list = new ListView();
+            _list = new SnapList();
             _list.Dock = DockStyle.Fill;
-            _list.View = View.Details;
-            _list.FullRowSelect = true;
-            _list.MultiSelect = false;
-            _list.HideSelection = false;
-            _list.GridLines = false;
-            _list.Columns.Add("当前", 42);
-            _list.Columns.Add("备份时间", 120);
-            _list.Columns.Add("备注", 118);
-            _list.Columns.Add("类型", 44);
-            _list.Columns.Add("存档写入", 120);
-            _list.Columns.Add("大小", 60);
-            _list.Columns.Add("文件夹", 240);
-            _list.Columns[0].TextAlign = HorizontalAlignment.Center;
-            _list.DoubleClick += delegate { RestoreSelected(); };
-            _list.MouseDown += delegate(object s, MouseEventArgs e)
-            {
-                if (e.Button == MouseButtons.Right)
-                {
-                    ListViewItem hit = _list.GetItemAt(e.X, e.Y);
-                    if (hit != null) hit.Selected = true;
-                    else _list.SelectedItems.Clear();   // 空白处右键：只留全局项（还原）可用
-                }
-            };
-            _list.KeyDown += delegate(object s, KeyEventArgs e)
-            {
-                if (e.KeyCode == Keys.F2) { EditNote(); e.Handled = true; }
-                else if (e.KeyCode == Keys.Delete) { DeleteSelected(); e.Handled = true; }
-            };
+            _list.BackColor = Ui.Page;
+            _list.RestoreRequested += delegate { RestoreSelected(); };
+            _list.NoteRequested += delegate { EditNote(); };
+            _list.DeleteRequested += delegate { DeleteSelected(); };
+            _list.OrderChanged += delegate { SaveOrder(_list.Items); };
             BuildContextMenu();
             Controls.Add(_list);
 
             _bottom = new Panel();
             _bottom.Dock = DockStyle.Bottom;
-            _bottom.Height = 76;
+            _bottom.Height = 74;
+            _bottom.BackColor = Ui.Page;
+            _bottom.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Color.FromArgb(214, 217, 223)))
+                    e.Graphics.DrawLine(pen, 0, 0, _bottom.Width, 0);
+            };
             Controls.Add(_bottom);
 
-            _btnRefresh = MakeButton("刷新", 12, 8, 76);
+            _btnRefresh = MakeLink("刷新", 60);
             _btnRefresh.Click += delegate { LoadSnapshots(); };
             _bottom.Controls.Add(_btnRefresh);
 
-            _btnOpenLib = MakeButton("打开存档库", 94, 8, 100);
+            _btnOpenLib = MakeLink("打开存档库", 100);
             _btnOpenLib.Click += delegate { OpenFolder(_libRoot); };
             _bottom.Controls.Add(_btnOpenLib);
 
-            _btnOpenSave = MakeButton("打开游戏存档目录", 200, 8, 140);
+            _btnOpenSave = MakeLink("打开游戏存档目录", 140);
             _btnOpenSave.Click += delegate { if (_account != null) OpenFolder(_account); };
             _bottom.Controls.Add(_btnOpenSave);
 
-            _btnRecycle = MakeButton("回收站", 346, 8, 76);
-            _btnRecycle.Click += delegate { RestoreFromRecycleBinDialog(); };
-            _bottom.Controls.Add(_btnRecycle);
-
-            _btnOpenSettings = MakeButton("打开设置目录", 428, 8, 100);
+            _btnOpenSettings = MakeLink("打开设置目录", 100);
             _btnOpenSettings.Click += delegate { OpenFolder(SettingsDir()); };
             _bottom.Controls.Add(_btnOpenSettings);
 
             _status = new Label();
             _status.AutoSize = false;
-            _status.Location = new Point(536, 10);
-            _status.ForeColor = Color.FromArgb(60, 60, 60);
+            _status.Font = new Font("Microsoft YaHei UI", 8.5f);
+            _status.ForeColor = Ui.Accent;
+            _status.Location = new Point(12, 10);
             _bottom.Controls.Add(_status);
 
             _list.BringToFront();
@@ -572,39 +1404,50 @@ namespace SekiroSaveManager
 
         void BuildContextMenu()
         {
-            var menu = new ContextMenuStrip();
+            ContextMenuStrip menu = new ContextMenuStrip();
             menu.Font = new Font("Microsoft YaHei UI", 9f);
+            menu.Renderer = new MenuRenderer();
+            menu.BackColor = Color.White;
+            menu.ShowCheckMargin = false;
+            menu.ShowImageMargin = true;
+            menu.ImageScalingSize = new Size(16, 16);
+            menu.Padding = new Padding(4, 4, 4, 4);
+            menu.Opened += delegate
+            {
+                if (menu.Region == null && menu.Width > 0 && menu.Height > 0)
+                {
+                    using (GraphicsPath p = Ui.Round(new Rectangle(0, 0, menu.Width, menu.Height), 8))
+                        menu.Region = new Region(p);
+                }
+            };
 
-            var miRead = new ToolStripMenuItem("读取这份存档");
+            ToolStripMenuItem miRead = MenuItem("读取存档", MenuIcons.Read(), Color.FromArgb(48, 52, 60));
             miRead.Click += delegate { RestoreSelected(); };
-            menu.Items.Add(miRead);
-
-            var miNote = new ToolStripMenuItem("改备注…（F2）");
+            ToolStripMenuItem miNote = MenuItem("修改备注", MenuIcons.Note(), Color.FromArgb(48, 52, 60));
             miNote.Click += delegate { EditNote(); };
-            menu.Items.Add(miNote);
-            menu.Items.Add(new ToolStripSeparator());
-
-            var miOpen = new ToolStripMenuItem("打开这快照的文件夹");
+            ToolStripMenuItem miOpen = MenuItem("打开位置", MenuIcons.Open(), Color.FromArgb(48, 52, 60));
             miOpen.Click += delegate
             {
                 Snap s = Selected();
                 if (s != null) OpenFolder(s.Dir);
             };
-            menu.Items.Add(miOpen);
-
-            var miDel = new ToolStripMenuItem("移入回收");
+            ToolStripMenuItem miDel = MenuItem("删除存档", MenuIcons.Delete(), Color.FromArgb(196, 58, 54));
             miDel.Click += delegate { DeleteSelected(); };
-            menu.Items.Add(miDel);
-
-            menu.Items.Add(new ToolStripSeparator());
-            var miRevert = new ToolStripMenuItem("从回收站还原…");
+            ToolStripMenuItem miRevert = MenuItem("还原删除", MenuIcons.Restore(), Color.FromArgb(0, 132, 160));
             miRevert.Click += delegate { RestoreFromRecycleBinDialog(); };
+
+            menu.Items.Add(miRead);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miNote);
+            menu.Items.Add(miOpen);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miDel);
             menu.Items.Add(miRevert);
 
             menu.Opening += delegate
             {
-                bool has = _list.SelectedItems.Count > 0;
                 Snap sel = Selected();
+                bool has = sel != null;
                 bool live = sel != null && sel.IsLive;
                 miRead.Enabled = has && !live;
                 miNote.Enabled = has && !live;
@@ -615,22 +1458,25 @@ namespace SekiroSaveManager
             _list.ContextMenuStrip = menu;
         }
 
+        private static ToolStripMenuItem MenuItem(string text, Image icon, Color fore)
+        {
+            ToolStripMenuItem mi = new ToolStripMenuItem(text);
+            mi.Image = icon;
+            mi.ImageScaling = ToolStripItemImageScaling.None;
+            mi.ForeColor = fore;
+            mi.Padding = new Padding(2, 4, 10, 4);
+            return mi;
+        }
+
         void ApplyLayout(int w)
         {
             if (w < 400) w = 400;
-            const int gap = 6, rightPad = 12;
-            const int bwRead = 90, bwDel = 88, bwBackup = 110;
-            int bw = bwBackup + gap + bwRead + gap + bwDel;
-            int x = w - rightPad - bw;
-            if (x < 280) x = 280;
-            _btnBackup.Location = new Point(x, 48);
-            _btnRestore.Location = new Point(x + bwBackup + gap, 48);
-            _btnDelete.Location = new Point(x + bwBackup + gap + bwRead + gap, 48);
-
-            int noteW = x - 76 - 12;
+            int btnW = 140;
+            int btnX = w - 12 - btnW;
+            _btnBackup.Location = new Point(btnX, 48);
+            int noteW = btnX - 12 - 76;
             if (noteW < 160) noteW = 160;
-            _noteHost.Width = noteW;
-            _note.Width = noteW - 12;
+            _note.SetBounds(76, 50, noteW, 30);
 
             int infoLeft = 300;
             int infoW = w - infoLeft - 14;
@@ -640,13 +1486,18 @@ namespace SekiroSaveManager
             _warn.Location = new Point(infoLeft, 28);
             _warn.Size = new Size(infoW, 16);
 
-            _status.Location = new Point(536, 10);
-            _status.Size = new Size(Math.Max(120, w - 548), 56);
-
-            int fixedW = 42 + 120 + 118 + 44 + 120 + 60;
-            int lastW = w - fixedW - 26;
-            if (lastW < 200) lastW = 200;
-            _list.Columns[6].Width = lastW;
+            int right = _bottom == null ? w : _bottom.ClientSize.Width;
+            int x = right - 8;
+            for (int i = _bottom.Controls.Count - 1; i >= 0; i--)
+            {
+                Control c = _bottom.Controls[i];
+                if (!"link".Equals(c.Tag)) continue;
+                x -= c.Width;
+                c.Location = new Point(x, 10);
+                x -= 12;
+            }
+            _status.Location = new Point(12, 10);
+            _status.Size = new Size(Math.Max(120, x - 20), 54);
         }
 
         // 在显示之前就把位置算好：StartPosition.CenterParent 是"先按默认位置创建窗口、再挪过去"，
@@ -666,21 +1517,13 @@ namespace SekiroSaveManager
             dlg.Location = new Point(x, y);
         }
 
-        Button MakeButton(string text, int x, int y, int w)
+        FlatLink MakeLink(string text, int w)
         {
-            var b = new Button();
-            b.Text = text;
-            b.Location = new Point(x, y);
-            b.Size = new Size(w, 28);
-            b.UseVisualStyleBackColor = true;
-            return b;
-        }
-
-        // 备注没内容且没在输入时，显示灰字占位
-        void UpdateNoteHint()
-        {
-            if (_noteHint == null || _note == null) return;
-            _noteHint.Visible = _note.Text.Length == 0 && !_note.Focused;
+            FlatLink l = new FlatLink();
+            l.Text = text;
+            l.Size = new Size(w, 26);
+            l.Tag = "link";
+            return l;
         }
 
         void Say(string msg)
@@ -755,8 +1598,6 @@ namespace SekiroSaveManager
             // 判定只认内容（sl2+co2 逐字节相同），不再依赖"上次读取"记录：
             // 那样才在"工具没跟着游戏一起跑"的时候也能认出当前存档来自哪份快照。
             _lastReadNow = LoadLastRead();
-            // 先不急着定 ✔ 落谁身上：等下面扫完快照，按内容匹配的结果再定
-            _markLiveNow = false;
             string curSl2 = CurrentSl2();
             string curDir = _account;
             string liveSl2 = curSl2;
@@ -764,29 +1605,19 @@ namespace SekiroSaveManager
             string hSl2 = HashOf(liveSl2);
             string hCo2 = HashOf(liveCo2);
             bool anyMatch = false, sl2Any = false, co2Any = false;
-            ListViewItem curItem = null;
             string prevSel = null;
             Snap ps = Selected();
-            if (ps != null && !ps.IsLive) prevSel = ps.Dir;
+            if (ps != null) prevSel = ps.Dir;
 
-            _list.BeginUpdate();
-            _list.Items.Clear();
+            List<Snap> items = new List<Snap>();
             string root = SnapshotDirFor();
 
-            // 第一行永远是"游戏里的当前存档"，不是库里的快照：只用来一眼认出现在的进度，
+            // 第一张卡永远是"游戏里的当前存档"，不是库里的快照：只用来一眼认出现在的进度，
             // 不能读、不能删、不能改备注（那几处都会检查 Snap.IsLive）
-            ListViewItem liveItem = null;
+            Snap live = null;
             if (liveSl2 != null && File.Exists(liveSl2))
             {
-                var lv = new ListViewItem("");   // 勾稍后按内容匹配结果决定
-                lv.SubItems.Add("—");
-                lv.SubItems.Add("游戏里的当前存档");
-                lv.SubItems.Add("当前");
-                lv.SubItems.Add(LatestWrite(curDir).ToString("yyyy-MM-dd HH:mm"));
-                lv.SubItems.Add(SizeText(new FileInfo(liveSl2).Length
-                    + (liveCo2 != null && File.Exists(liveCo2) ? new FileInfo(liveCo2).Length : 0)));
-                lv.SubItems.Add(Path.GetFileName(curDir));
-                Snap live = new Snap();
+                live = new Snap();
                 live.Dir = curDir;
                 live.Name = Path.GetFileName(curDir);
                 live.Note = "游戏里的当前存档";
@@ -796,11 +1627,9 @@ namespace SekiroSaveManager
                 live.Sl2 = liveSl2;
                 live.SavedAt = LatestWrite(curDir);
                 live.Time = live.SavedAt;
-                lv.Tag = live;
-                lv.BackColor = Color.FromArgb(226, 240, 252);
-                lv.Font = new Font(Font, FontStyle.Bold);
-                _list.Items.Add(lv);
-                liveItem = lv;
+                live.Size = new FileInfo(liveSl2).Length
+                    + (liveCo2 != null && File.Exists(liveCo2) ? new FileInfo(liveCo2).Length : 0);
+                items.Add(live);
             }
 
             long total = 0;
@@ -840,6 +1669,37 @@ namespace SekiroSaveManager
                 }
                 snaps.Sort(delegate (Snap a, Snap b) { return b.Time.CompareTo(a.Time); });
 
+                // 自定义顺序（设置目录按账户存）：已有项按记录顺序，新快照插在最后一个自动档后面
+                List<string> savedOrder = LoadOrder();
+                if (savedOrder.Count > 0)
+                {
+                    List<Snap> ordered = new List<Snap>();
+                    HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (string name in savedOrder)
+                    {
+                        foreach (Snap s0 in snaps)
+                        {
+                            if (used.Contains(s0.Name)) continue;
+                            if (!string.Equals(s0.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+                            ordered.Add(s0);
+                            used.Add(s0.Name);
+                            break;
+                        }
+                    }
+                    List<Snap> rest = new List<Snap>();
+                    foreach (Snap s0 in snaps) if (!used.Contains(s0.Name)) rest.Add(s0);
+                    if (ordered.Count == 0) ordered.AddRange(rest);
+                    else if (rest.Count > 0)
+                    {
+                        int autoEnd = -1;
+                        for (int i = 0; i < ordered.Count; i++)
+                            if (ordered[i].Kind == "自动") autoEnd = i;
+                        ordered.InsertRange(autoEnd >= 0 ? autoEnd + 1 : 0, rest);
+                    }
+                    snaps = ordered;
+                }
+                SaveOrder(snaps);
+
                 // 定唯一 ✔ 目标：只认内容，不看"上次读取"记录。
                 // 这样工具没和游戏一起跑（没看到退出、没走过读档流程）时也不会出现"勾停在旧快照"的僵局。
                 //
@@ -849,14 +1709,14 @@ namespace SekiroSaveManager
                 // co2 才是每次游戏会话都会重写的那个文件：玩完退出后 co2 变了 → 整对匹配不上
                 // → 勾落回 live 行，正确表达"现在这份进度库里还没有"。读取快照后 co2 被整份复制
                 // 回来，整对能对上 → 勾落在那份快照上。
+                // 只有“上次读取过、且内容仍与当前存档一致”的快照才打 ✔；
+                // 仅仅因为备份出了同内容快照，不能自动把勾挪到新快照上。
                 Snap curSnap = null;
-                Snap curLoose = null;
                 foreach (Snap s0 in snaps)
                 {
                     string c0 = Path.Combine(s0.Dir, SAVE_STEM + ".co2");
                     if (!SameFile(s0.Sl2, liveSl2, hSl2)) continue;
                     if (!SameFile(c0, liveCo2, hCo2)) continue;
-                    if (curLoose == null) curLoose = s0;   // snaps 已按时间倒序，第一个就是最新的
                     if (_lastReadNow != null &&
                         string.Equals(s0.Name, _lastReadNow, StringComparison.OrdinalIgnoreCase))
                     {
@@ -864,7 +1724,6 @@ namespace SekiroSaveManager
                         break;
                     }
                 }
-                if (curSnap == null) curSnap = curLoose;
 
                 foreach (Snap s in snaps)
                 {
@@ -872,55 +1731,21 @@ namespace SekiroSaveManager
                     bool co2Ok = SameFile(Path.Combine(s.Dir, SAVE_STEM + ".co2"), liveCo2, hCo2);
                     if (sl2Ok) sl2Any = true;
                     if (co2Ok) co2Any = true;
-                    bool isCur = ReferenceEquals(s, curSnap);
-
-                    var li = new ListViewItem(isCur ? "✔" : "");
-                    li.SubItems.Add(s.Time.ToString("yyyy-MM-dd HH:mm:ss"));
-                    li.SubItems.Add(s.Note);
-                    li.SubItems.Add(s.Kind);
-                    li.SubItems.Add(s.SavedAt.ToString("yyyy-MM-dd HH:mm"));
-                    li.SubItems.Add(SizeText(s.Size));
-                    li.SubItems.Add(s.Name);
-                    li.Tag = s;
-                    if (isCur)
-                    {
-                        li.BackColor = Color.FromArgb(226, 243, 226);
-                        li.Font = new Font(Font, FontStyle.Bold);
-                        anyMatch = true;
-                        if (curItem == null) curItem = li;
-                    }
-                    else if (s.Auto) li.ForeColor = Color.FromArgb(110, 110, 110);
-                    _list.Items.Add(li);
+                    s.IsCurrent = ReferenceEquals(s, curSnap);
+                    if (s.IsCurrent) anyMatch = true;
+                    items.Add(s);
                 }
             }
-            _list.EndUpdate();
+            if (live != null) live.IsCurrent = !anyMatch;
 
-            // 库里没有和当前存档同内容的快照：勾落在顶上那条 live 行，表示"现在这份还没入库"。
-            // 全列表始终只有一个 ✔，靠的就是这里和上面 isCur 互斥。
-            _markLiveNow = !anyMatch;
-            if (liveItem != null && _markLiveNow) liveItem.Text = "✔";
-
-            // 还原刷新前的选中项，别每次自动刷新都把用户的选择抢走
-            ListViewItem pick = null;
-            if (prevSel != null)
+            // 还原刷新前的选中项；没有就选当前快照，再退到第一份库内快照，别静默落到只读 live 卡
+            string pickDir = prevSel;
+            if (pickDir == null)
             {
-                foreach (ListViewItem li in _list.Items)
-                {
-                    Snap s = li.Tag as Snap;
-                    if (s != null && s.Dir == prevSel) { pick = li; break; }
-                }
+                foreach (Snap s in items)
+                    if (s.IsCurrent && !s.IsLive) { pickDir = s.Dir; break; }
             }
-            if (pick == null) pick = curItem;
-            if (pick == null)
-            {
-                foreach (ListViewItem li in _list.Items)
-                {
-                    Snap s = li.Tag as Snap;
-                    if (s != null && !s.IsLive) { pick = li; break; }   // 别静默落到只读 live 行
-                }
-            }
-            if (pick == null) pick = liveItem;
-            if (pick != null) { pick.Selected = true; pick.EnsureVisible(); }
+            _list.SetItems(items, pickDir);
 
             _info.Text = "当前存档　主线 " + LiveText(liveSl2) + "　｜　联机 " + LiveText(liveCo2);
 
@@ -1030,7 +1855,7 @@ namespace SekiroSaveManager
             return sb.ToString();
         }
 
-        static string SizeText(long b)
+        public static string SizeText(long b)
         {
             if (b >= 1024 * 1024) return (b / 1024.0 / 1024.0).ToString("0.0") + " MB";
             if (b >= 1024) return (b / 1024).ToString("0") + " KB";
@@ -1203,17 +2028,14 @@ namespace SekiroSaveManager
         {
             try
             {
-                DirectoryInfo parent = Directory.GetParent(Application.StartupPath);
-                if (parent != null)
-                {
-                    string bak = Path.Combine(parent.FullName, "备份");
-                    if (Directory.Exists(bak))
-                    {
-                        string day = Path.Combine(bak, "存档库回收_" + DateTime.Now.ToString("yyyyMMdd"));
-                        Directory.CreateDirectory(day);
-                        return day;
-                    }
-                }
+                string bak = BackupRootForRotate();
+                if (bak == null) return null;
+                // 默认路径沿用旧行为：没有「备份」目录就退回库内 _已删除；
+                // 自定义路径时自动建「备份」，保证备份跟着自定义路径走。
+                if (string.IsNullOrEmpty(_libPathSetting) && !Directory.Exists(bak)) return null;
+                string day = Path.Combine(bak, "存档库回收_" + DateTime.Now.ToString("yyyyMMdd"));
+                Directory.CreateDirectory(day);
+                return day;
             }
             catch { }
             return null;
@@ -1329,11 +2151,7 @@ namespace SekiroSaveManager
 
         void SelectDir(string dir)
         {
-            foreach (ListViewItem li in _list.Items)
-            {
-                Snap s = li.Tag as Snap;
-                if (s != null && s.Dir == dir) { li.Selected = true; li.EnsureVisible(); break; }
-            }
+            _list.SelectDir(dir);
         }
 
         // ---------- 哈希（带缓存）----------
@@ -1436,8 +2254,7 @@ namespace SekiroSaveManager
 
         Snap Selected()
         {
-            if (_list.SelectedItems.Count == 0) return null;
-            return _list.SelectedItems[0].Tag as Snap;
+            return _list.Selected;
         }
 
         // 选中项是可操作的"库里的快照"吗？顶上那条"当前存档"不是，不能读/删/改备注
@@ -1462,14 +2279,9 @@ namespace SekiroSaveManager
             // 警告：内存里的旧进度退出时会写回，可能覆盖这次读回。
             if (GameRunning())
             {
-                DialogResult r = MessageBox.Show(
-                    "游戏正在运行。\r\n\r\n现在读回存档是可行的，但请注意：\r\n" +
-                    "· 读回后请立刻退回标题界面，再重新读取存档\r\n" +
-                    "· 不要直接进游戏（内存里的旧进度退出时会覆盖这次读回）\r\n" +
-                    "· 读回前建议先备份当前进度\r\n\r\n确定继续读回？",
-                    "游戏运行中，确认读回", MessageBoxButtons.OKCancel,
-                    MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-                if (r != DialogResult.OK) { Say("已取消读回（游戏正在运行）"); return; }
+                if (!UiDialog.Confirm(this, "游戏运行中",
+                    "仍要读回存档？\n\n读回后请立刻退回标题界面，不要直接进游戏。", "继续读取", false))
+                { Say("已取消读回（游戏正在运行）"); return; }
             }
 
             // 三键每次都要问：备份并读取 / 直接读取 / 取消，不做"记住上次"
@@ -1516,8 +2328,8 @@ namespace SekiroSaveManager
             Snap s = Selected();
             if (s == null) { Say("先选一份快照"); return; }
             if (s.IsLive) { Say("这一行是游戏里的当前存档，不能移入回收"); return; }
-            if (MessageBox.Show("把快照「" + s.Note + "」删到系统回收站？\r\n\r\n会出现在 Windows 回收站里，右键即可还原。",
-                "移入回收", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!UiDialog.Confirm(this, "删除存档",
+                "删除「" + s.Note + "」？\n\n会移到系统回收站，可右键「还原删除」。", "删除", true)) return;
             MoveToTrash(s.Dir);
             LoadSnapshots();
             Say("已删除到系统回收站");
@@ -1551,6 +2363,7 @@ namespace SekiroSaveManager
             try
             {
                 Directory.Move(s.Dir, target);
+                RenameOrderEntry(s.Name, Path.GetFileName(target));
                 LoadSnapshots();
                 Say("备注已改为：" + nn);
             }
@@ -1697,47 +2510,63 @@ namespace SekiroSaveManager
         public RecyclePickDialog(List<string> items)
         {
             _items = items;
-            Text = "从回收站还原（" + items.Count + " 份快照）";
+            Text = "只狼存档管理器";
             FormBorderStyle = FormBorderStyle.FixedDialog;
-            StartPosition = FormStartPosition.Manual;
+            StartPosition = FormStartPosition.CenterParent;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(480, 320);
+            ClientSize = new Size(480, 334);
+            BackColor = Ui.Page;
             Font = new Font("Microsoft YaHei UI", 9f);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Label head = new Label();
+            head.Text = "还原删除（" + items.Count + " 份）";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = true;
+            head.Location = new Point(20, 14);
+            Controls.Add(head);
 
             var tip = new Label();
             tip.AutoSize = false;
-            tip.Location = new Point(14, 10);
-            tip.Size = new Size(450, 20);
+            tip.Location = new Point(20, 44);
+            tip.Size = new Size(440, 20);
+            tip.ForeColor = Ui.TextSub;
             tip.Text = "选一份要还原回存档库的快照：";
             Controls.Add(tip);
 
             _list = new ListBox();
-            _list.Location = new Point(14, 34);
-            _list.Size = new Size(452, 230);
+            _list.Location = new Point(20, 68);
+            _list.Size = new Size(440, 200);
             _list.IntegralHeight = false;
+            _list.BorderStyle = BorderStyle.FixedSingle;
+            _list.BackColor = Color.White;
             _list.Font = new Font("Microsoft YaHei UI", 9f);
             foreach (string x in items) _list.Items.Add(Path.GetFileName(x));
             if (_list.Items.Count > 0) _list.SelectedIndex = 0;
             _list.DoubleClick += delegate { Accept(); };
             Controls.Add(_list);
 
-            var ok = new Button();
+            AccentButton ok = new AccentButton();
             ok.Text = "还原";
-            ok.Location = new Point(316, 276);
-            ok.Size = new Size(72, 28);
+            ok.BaseColor = Ui.Accent;
+            ok.SetBounds(276, 282, 92, 34);
             ok.Click += delegate { Accept(); };
             Controls.Add(ok);
 
-            var cancel = new Button();
+            SecondaryButton cancel = new SecondaryButton();
             cancel.Text = "取消";
-            cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(394, 276);
-            cancel.Size = new Size(72, 28);
+            cancel.SetBounds(378, 282, 82, 34);
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(cancel);
-            AcceptButton = ok;
-            CancelButton = cancel;
+
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            };
         }
 
         void Accept()
@@ -1750,7 +2579,7 @@ namespace SekiroSaveManager
 
     class NoteDialog : Form
     {
-        TextBox _box;
+        UiInput _box;
         string _result;
 
         public static string Ask(string current, Form owner)
@@ -1758,7 +2587,7 @@ namespace SekiroSaveManager
             using (var d = new NoteDialog())
             {
                 d._box.Text = current == null ? "" : current;
-                d._box.SelectAll();
+                d._box.SelectAllText();
                 MainForm.PlaceCentered(d, owner);
                 if (d.ShowDialog(owner) != DialogResult.OK) return null;
                 return d._result;
@@ -1767,43 +2596,55 @@ namespace SekiroSaveManager
 
         public NoteDialog()
         {
-            Text = "修改备注";
+            Text = "只狼存档管理器";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(360, 108);
+            ClientSize = new Size(430, 164);
             MaximizeBox = false;
             MinimizeBox = false;
+            ShowInTaskbar = false;
+            BackColor = Ui.Page;
             Font = new Font("Microsoft YaHei UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            Label head = new Label();
+            head.Text = "修改备注";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = true;
+            head.Location = new Point(20, 14);
+            Controls.Add(head);
 
             var lbl = new Label();
             lbl.Text = "备注（留空＝无备注）";
             lbl.AutoSize = true;
-            lbl.Location = new Point(14, 14);
+            lbl.ForeColor = Ui.TextSub;
+            lbl.Location = new Point(20, 44);
             Controls.Add(lbl);
 
-            _box = new TextBox();
-            _box.Location = new Point(14, 38);
-            _box.Width = 332;
+            _box = new UiInput();
+            _box.SetBounds(20, 68, 390, 30);
             Controls.Add(_box);
 
-            var ok = new Button();
+            AccentButton ok = new AccentButton();
             ok.Text = "确定";
-            ok.DialogResult = DialogResult.OK;
-            ok.Location = new Point(190, 72);
-            ok.Size = new Size(74, 26);
-            ok.Click += delegate { _result = _box.Text; };
+            ok.BaseColor = Ui.Accent;
+            ok.SetBounds(216, 112, 92, 34);
+            ok.Click += delegate { _result = _box.Text; DialogResult = DialogResult.OK; Close(); };
             Controls.Add(ok);
 
-            var cancel = new Button();
+            SecondaryButton cancel = new SecondaryButton();
             cancel.Text = "取消";
-            cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(272, 72);
-            cancel.Size = new Size(74, 26);
+            cancel.SetBounds(318, 112, 92, 34);
+            cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(cancel);
 
-            AcceptButton = ok;
-            CancelButton = cancel;
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) { _result = _box.Text; DialogResult = DialogResult.OK; Close(); }
+                else if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+            };
         }
     }
 
@@ -1853,57 +2694,74 @@ namespace SekiroSaveManager
         // isAuto=true：自动档本身就是"读取前备份的当前进度"，再备份没意义 → 置灰
         public RestoreDialog(DateTime when, string note, string folder, bool isAuto)
         {
-            Text = "读取存档";
+            Text = "只狼存档管理器";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(430, 140);
+            ClientSize = new Size(440, 192);
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            BackColor = Ui.Page;
             Font = new Font("Microsoft YaHei UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
+            Label head = new Label();
+            head.Text = "读取存档";
+            head.Font = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold);
+            head.ForeColor = Ui.TextMain;
+            head.AutoSize = true;
+            head.Location = new Point(20, 14);
+            Controls.Add(head);
+
             var lbl = new Label();
             lbl.AutoSize = false;
-            lbl.Location = new Point(16, 12);
-            lbl.Size = new Size(398, 34);
-            lbl.Text = "要读取的快照\r\n" + when.ToString("yyyy-MM-dd HH:mm") + "　·　" + note;
+            lbl.Location = new Point(20, 46);
+            lbl.Size = new Size(400, 20);
+            lbl.ForeColor = Ui.TextSub;
+            lbl.Text = when.ToString("yyyy-MM-dd HH:mm") + "　·　" + note;
             Controls.Add(lbl);
 
             var q = new Label();
             q.AutoSize = false;
-            q.Location = new Point(16, 52);
-            q.Size = new Size(398, 38);
+            q.Location = new Point(20, 74);
+            q.Size = new Size(400, 40);
+            q.ForeColor = Ui.TextMain;
             q.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             q.Text = isAuto
-                ? "这是自动档（读取前备份的当前进度）。\r\n读取它不会影响别的档。"
-                : "读取前先把当前进度备份一份吗？\r\n备份约 45 MB，自动快照超出上限时会被挤掉";
+                ? "自动档：读取它不会影响别的档。"
+                : "读取前先备份当前进度吗？";
             Controls.Add(q);
 
-            var b1 = new Button();
+            AccentButton b1 = new AccentButton();
             b1.Text = "备份并读取";
-            b1.Location = new Point(16, 96);
-            b1.Size = new Size(112, 30);
-            b1.Click += delegate { Mode = BACKUP; DialogResult = DialogResult.OK; };
+            b1.BaseColor = Ui.Accent;
+            b1.SetBounds(20, 140, 130, 34);
+            b1.Click += delegate { Mode = BACKUP; DialogResult = DialogResult.OK; Close(); };
             Controls.Add(b1);
             if (isAuto) b1.Enabled = false;   // 自动档只读取
 
-            var b2 = new Button();
+            SecondaryButton b2 = new SecondaryButton();
             b2.Text = "直接读取";
-            b2.Location = new Point(136, 96);
-            b2.Size = new Size(100, 30);
-            b2.Click += delegate { Mode = DIRECT; DialogResult = DialogResult.OK; };
+            b2.SetBounds(160, 140, 110, 34);
+            b2.Click += delegate { Mode = DIRECT; DialogResult = DialogResult.OK; Close(); };
             Controls.Add(b2);
 
-            var b3 = new Button();
+            SecondaryButton b3 = new SecondaryButton();
             b3.Text = "取消";
-            b3.DialogResult = DialogResult.Cancel;
-            b3.Location = new Point(340, 96);
-            b3.Size = new Size(74, 30);
+            b3.SetBounds(328, 140, 92, 34);
+            b3.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(b3);
 
-            AcceptButton = isAuto ? b2 : b1;   // 回车别落到禁用按钮上
-            CancelButton = b3;
+            KeyPreview = true;
+            KeyDown += delegate(object s, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); }
+                else if (e.KeyCode == Keys.Enter)
+                {
+                    if (!isAuto) { Mode = BACKUP; DialogResult = DialogResult.OK; Close(); }
+                    else { Mode = DIRECT; DialogResult = DialogResult.OK; Close(); }
+                }
+            };
         }
     }
 }
