@@ -24,7 +24,7 @@
       "entry": "SaveManager.cs",
       "build": "build.ps1",
       "artifact": "只狼存档管理器.exe",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "changelog": "只狼存档管理器/CHANGELOG.md",
       "note": "exe 与 界面.ini 不入库，按 build.ps1 重编"
     },
