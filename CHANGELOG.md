@@ -2,6 +2,12 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — check-all 精简为 3 组 7 项
+
+- 保留：第 0 组脚本纯 ASCII、第 4 组版本历史（CHANGELOG 含当前 `MOD_VERSION`）、第 10 组容器结构（入口行数 / docs 五件套 / `plugins.lock.json` / 无嵌套 `.git` / 跟踪文件无个人标识）；重新编号为 0/1/2 组
+- 删除：根目录白名单、§2 交付物哈希对账、me3 profile、归档对账、流程版本、旧 zip、`MOD_VERSION` 三处一致（含存档管理器文件存在性）等检查
+- 交接文档 §8.5、README、`docs\迁移说明.md`、`plugins.lock.json` 说明同步为 3 组 7 项
+
 ## container-2026-12-16 — 交接文档 §2 改为「源码路径」
 
 - `交接文档.md` §2 由交付物/大小/SHA256 表改为源码路径索引（全部相对路径）；删除逐文件哈希、第三方资源包清单和归档说明
