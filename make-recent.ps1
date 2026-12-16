@@ -1,20 +1,32 @@
-﻿# Generate docs\变更索引.md from git log.
-# Derived file: do not edit by hand. Run after commits, or use -Check to verify.
-# Usage:
-#   pwsh -NoProfile -File .\make-recent.ps1
-#   pwsh -NoProfile -File .\make-recent.ps1 -Check
-
-param(
+﻿param(
     [switch]$Check,
     [switch]$DryRun
 )
 
+# Generate the container change digest from git history.
+#
+# Two derived artifacts, one source (git log):
+#   1. the "recent changes" block inside 交接文档.md (last N entries);
+#   2. docs\变更索引.md (full list, continuously accumulating).
+#
+# Timestamps use the AUTHOR date so an amend by release.ps1 does not change them.
+# Usage:
+#   pwsh -NoProfile -File .\make-recent.ps1
+#   pwsh -NoProfile -File .\make-recent.ps1 -Check
+#   pwsh -NoProfile -File .\make-recent.ps1 -DryRun
+
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$outRel = 'docs\变更索引.md'
-$outPath = Join-Path $root $outRel
+$doc = Join-Path $root '交接文档.md'
+$indexRel = 'docs\变更索引.md'
+$indexPath = Join-Path $root $indexRel
+$begin = '<!-- recent:begin -->'
+$end = '<!-- recent:end -->'
+$blockLimit = 10
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$nl = "`n"
+
+$text = [IO.File]::ReadAllText($doc, [Text.Encoding]::UTF8)
+$nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
 
 $prevEnc = [Console]::OutputEncoding
 try {
@@ -24,36 +36,75 @@ try {
     [Console]::OutputEncoding = $prevEnc
 }
 
-$rows = @()
+$entries = @()
 foreach ($row in $log) {
     if ($row -notmatch "`t") { continue }
     $parts = $row -split "`t", 2
-    $subject = $parts[1].Replace('|', '\|')
-    $rows += ('- {0} | {1}' -f $parts[0], $subject)
+    $ts = $parts[0]
+    $subject = $parts[1]
+    if ($subject -match '^docs\(release\):\s*(\S+)\s+(v\S+)\s+-\s+(.+)$') {
+        $entries += ('- {0} | {1} {2} | {3}' -f $ts, $matches[1], $matches[2], $matches[3])
+    } else {
+        $plain = $subject
+        if ($plain -match '^[a-z]+\([^)]*\):\s*(.+)$') { $plain = $matches[1] }
+        $entries += ('- {0} | container | {1}' -f $ts, $plain)
+    }
 }
 
-$lines = @(
+$blockEntries = if ($entries.Count -gt $blockLimit) { $entries[0..($blockLimit - 1)] } else { $entries }
+$block = $begin + $nl + ($blockEntries -join $nl) + $nl + $end
+
+$indexLines = @(
     '# 变更索引（自动生成，勿手改）',
     '',
-    '> 由 `make-recent.ps1` 从 `git log` 生成；按作者时间倒序，每条提交一行，持续累加。',
-    '> 各单元的每版说明见各自 `CHANGELOG.md`；根 `CHANGELOG.md` 只记容器级变更。',
+    '> 由 `make-recent.ps1` 从 `git log` 生成：每次 `release.ps1` 一条（单元 / 版本 / 摘要），容器级改动一条。',
+    '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。',
+    '> 各单元每版说明见各自 `CHANGELOG.md`；2026-12-16 前的容器记录已冻结到 `archive\container-changelog.md`。',
     '',
     '<!-- index:begin -->'
-) + $rows + @('<!-- index:end -->')
-$content = ($lines -join $nl) + $nl
+) + $entries + @('<!-- index:end -->')
+$indexBody = ($indexLines -join $nl) + $nl
+
+$norm = { param($s) $s.Replace("`r`n", "`n") }
+$currentBlockMatch = [regex]::Match($text, [regex]::Escape($begin) + '(?s).*?' + [regex]::Escape($end))
+if (-not $currentBlockMatch.Success) {
+    Write-Output 'recent block not found in 交接文档.md'
+    throw 'recent block missing'
+}
+$currentBlock = $currentBlockMatch.Value
+$currentIndex = if (Test-Path -LiteralPath $indexPath) { [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8) } else { '' }
 
 if ($DryRun) {
-    Write-Output $content
+    Write-Output '--- block ---'
+    Write-Output $block
+    Write-Output '--- index ---'
+    Write-Output $indexBody
     exit 0
 }
 if ($Check) {
-    $cur = if (Test-Path -LiteralPath $outPath) { [IO.File]::ReadAllText($outPath, [Text.Encoding]::UTF8) } else { '' }
-    if ($cur.Replace("`r`n", "`n") -ne $content) {
-        Write-Output ("stale: " + $outRel + '; run make-recent.ps1')
+    $stale = @()
+    if ((& $norm $currentBlock) -ne (& $norm $block)) { $stale += 'entry doc block' }
+    if ((& $norm $currentIndex) -ne (& $norm $indexBody)) { $stale += $indexRel }
+    if ($stale.Count -gt 0) {
+        Write-Output ('stale: ' + ($stale -join ', ') + '; run make-recent.ps1')
         exit 1
     }
-    Write-Output 'change index is current'
+    Write-Output 'recent digest and change index are current'
     exit 0
 }
-[IO.File]::WriteAllText($outPath, $content, $utf8NoBom)
-Write-Output ("wrote " + $outRel + " ($($rows.Count) entries)")
+
+$changed = @()
+if ((& $norm $currentBlock) -ne (& $norm $block)) {
+    $newDoc = [regex]::Replace($text, [regex]::Escape($begin) + '(?s).*?' + [regex]::Escape($end), { param($m) $block })
+    [IO.File]::WriteAllText($doc, $newDoc, $utf8NoBom)
+    $changed += 'block'
+}
+if ((& $norm $currentIndex) -ne (& $norm $indexBody)) {
+    [IO.File]::WriteAllText($indexPath, $indexBody, $utf8NoBom)
+    $changed += 'index'
+}
+if ($changed.Count -gt 0) {
+    Write-Output ("recent digest updated ($($entries.Count) entries; " + ($changed -join ', ') + ')')
+} else {
+    Write-Output 'recent digest unchanged'
+}

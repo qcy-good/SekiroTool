@@ -1,5 +1,5 @@
 ﻿# Release one unit: write its CHANGELOG top section, update plugins.lock.json,
-# run check-all.ps1, commit locally, refresh docs\变更索引.md, and create a local tag.
+# run check-all.ps1, commit locally, refresh §8 最近变更块 and docs\变更索引.md, and create a local tag.
 # Never pushes.
 #
 # Usage:
@@ -128,8 +128,8 @@ try {
 
 & git -C $root add -- $changelogRel 'plugins.lock.json' | Out-Null
 $commitMsg = "docs(release): $Unit v$Version - $Summary" + "`n`n" +
-    "Why: record the $Unit v$Version release note and pin its version in plugins.lock.json.`n" +
-    "Verified: check-all.ps1 all green; release.ps1 -DryRun reviewed."
+    "Why: 记录 $Unit v$Version 的版本说明并在 plugins.lock.json 中固定版本。`n" +
+    "Verified: check-all.ps1 全绿；release.ps1 -DryRun 已核对。"
 & git -C $root commit -m $commitMsg -- $changelogRel 'plugins.lock.json' | Out-Null
 if ($LASTEXITCODE -ne 0) {
     & git -C $root reset -q HEAD -- $changelogRel 'plugins.lock.json' 2>$null
@@ -138,14 +138,14 @@ if ($LASTEXITCODE -ne 0) {
     throw 'git commit failed; changelog/lock changes rolled back'
 }
 
-$indexRel = 'docs/变更索引.md'
+$derived = @('docs/变更索引.md', '交接文档.md')
 & (Join-Path $root 'make-recent.ps1') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'make-recent.ps1 failed after release commit' }
-$indexDirty = @(& git -C $root status --porcelain -- $indexRel 2>$null)
-if ($indexDirty.Count -gt 0) {
-    & git -C $root add -- $indexRel | Out-Null
+$derivedDirty = @(& git -C $root status --porcelain -- $derived 2>$null)
+if ($derivedDirty.Count -gt 0) {
+    & git -C $root add -- $derived | Out-Null
     & git -C $root commit --amend --no-edit | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'failed to fold docs\变更索引.md into the release commit' }
+    if ($LASTEXITCODE -ne 0) { throw 'failed to fold derived docs into the release commit' }
 }
 
 & git -C $root tag -a $tag -m $tag
