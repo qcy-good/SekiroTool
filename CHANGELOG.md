@@ -2,6 +2,11 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 交接文档 §2 改为「源码路径」
+
+- `交接文档.md` §2 由交付物/大小/SHA256 表改为源码路径索引（全部相对路径）；删除逐文件哈希、第三方资源包清单和归档说明
+- 交接文档开头、§0、§7 与 `docs\产物.md`、`CooP-Sekiro-src\VERSIONING.md` 中「同步 §2 DLL 哈希行」的流程说明改为只维护 §10 发布版指针与 `CHANGELOG.md`；`check-all.ps1` 第 2 组本轮未动
+
 ## container-2026-12-16 — 交接文档补提交与推送纪律
 
 - `交接文档.md` §8.7：默认只本地 `git commit`、不自动 `push`，推送时机由用户决定；推送前 `git fetch` / `git pull --rebase`，禁止 `--force`；本地 commit 不是备份，并检查 `git status` 防私有文件入库
