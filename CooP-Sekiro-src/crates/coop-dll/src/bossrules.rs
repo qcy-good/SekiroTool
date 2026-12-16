@@ -244,10 +244,11 @@ const RELEASING_GIVE_UP: Duration = Duration::from_secs(30);
 const DEAD_IDLE_MAX: Duration = Duration::from_secs(45);
 /// A rest forces the reload only after we were dead this long (the death screen has time to come).
 const REST_FORCE_AFTER: Duration = Duration::from_secs(3);
-/// MenuMan menu state 250 = the death screen (live 2026-10-24); `base+0x3D67408`, states at `+0x20`.
+/// MenuMan menu state 173 = the death screen (live 2026-12-17; state 250 is the loading
+/// screen, seen together with the load request); `base+0x3D67408`, states at `+0x20`.
 const MENU_MAN_RVA: usize = 0x3D67408;
 const MENU_STATES: usize = 0x20;
-const MENU_DEATH_SCREEN: usize = 250;
+const MENU_DEATH_SCREEN: usize = 173;
 /// No player for this long while waiting = a real load / quit to the menu.
 const NO_PLAYER_MAX: Duration = Duration::from_secs(3);
 const VK_F8: i32 = 0x77;
@@ -938,7 +939,7 @@ pub fn spectating() -> bool {
     matches!(SPEC_STATE.load(Ordering::Acquire), SPEC_WAITING | SPEC_SPECTATE)
 }
 
-/// The death screen is up (MenuMan menu state 250 != 0).
+/// The death screen is up (MenuMan menu state 173 != 0).
 fn menu_death_screen() -> bool {
     read_ptr(module_base() + MENU_MAN_RVA)
         .and_then(|m| game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN))

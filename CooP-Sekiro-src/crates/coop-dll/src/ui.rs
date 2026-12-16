@@ -237,7 +237,11 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// native-session known refresh, throttled host candidate settlement, avg profile line).
 /// 1.3.6.3: shared boss awards run natively on both machines (no local suppression) so
 /// Bloodsmoke ninjutsu unlocks live on the client; last hitter still forwards as backup.
-pub const MOD_VERSION: &str = "1.3.6.3";
+/// 1.3.6.4: tried to block the boss defeat flag while a stand-in was alive; that stopped
+/// the game's own boss event and looped Genichiro, so it was taken out again.
+/// 1.3.6.5: only the death-screen fix is kept (MenuMan state 173; 250 is the loading screen),
+/// so phase A spectating really clears the black overlay; boss flow is back to 1.3.6.3.
+pub const MOD_VERSION: &str = "1.3.6.5";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

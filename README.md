@@ -72,4 +72,3 @@ pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type feat -Summary "这一版�
 - CooP-Sekiro（xClouD 维护的 Sekiro Together 分支）与 Sekiro Together（Tihvert）
 - [me3](https://github.com/garyttierney/me3)（garyttierney）
 - [SekiroFPSUnlockAndMoreNative](https://github.com/rootBrz/SekiroFPSUnlockAndMoreNative)（rootBrz）
-- SekiroNumbersMod（GrigLog）—— 旧版仅本地留档，不在本仓库；新 `SekiroHpNumbers` 为从零重写
