@@ -2,6 +2,12 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 新增长期目录项目 主线Boss双倍（me3 资源包）
+
+- 根目录 `主线Boss双倍/` 纳入仓库与白名单：主线 Boss 双倍资源包（event/map/param，无构建）
+- `deploy.ps1` 新增目录型单元 `bossdouble`（项目名 `主线Boss双倍`），按文件逐项比对 SHA256 后补齐/覆盖到 `packages\主线Boss双倍`；`deploy.local.json` 补对应「项目名 → 打包路径」
+- `plugins.lock.json` 登记 `bossdouble`；`README.md`、`docs\迁移说明.md`、`交接文档.md` §8.2 同步
+
 ## container-2026-12-16 — 新增 SekiroHpNumbers（重写数字血量 mod）
 
 - 新建根目录 `SekiroHpNumbers/`（不加 `-src`）：从零重写原 `SekiroNumbersMod-src`，自有 MIT；`src/` 重写数据读取/投影/飘字/设置窗口/输入拦截/字体选择，`third_party/` 随附 Dear ImGui 1.75（MIT）、kiero（MIT）、MinHook（BSD-2-Clause）原许可文件

@@ -45,6 +45,13 @@
       "note": "2026-12-16 从零重写旧 SekiroNumbersMod-src，命名 SekiroHpNumbers；源码自有 MIT，构建产物不入库"
     },
     {
+      "id": "bossdouble",
+      "path": "主线Boss双倍",
+      "kind": "assets",
+      "entry": "README.txt",
+      "note": "主线 Boss 双倍 me3 资源包（event/map/param），无构建；由 deploy.ps1 目录型单元同步到 packages 目录"
+    },
+    {
       "id": "dodge-sprint",
       "path": "只狼垫步冲刺分离",
       "kind": "authored",

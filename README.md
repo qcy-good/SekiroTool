@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | `CooP-Sekiro-src/` | 联机 mod 源码（Rust），共享 Boss、汉化、门同步等 | MIT |
 | `SekiroHpNumbers/` | 数字血量/架势数字 mod 源码（C++/MSVC 单 DLL，2026-12-16 从零重写），构建脚本 `build.bat` | MIT（目录内 `LICENSE`） |
+| `主线Boss双倍/` | 主线 Boss 双倍 me3 资源包（event/map/param，无构建），由 `deploy.ps1` 的 `bossdouble` 单元同步到 `packages\主线Boss双倍` | MIT（仓库根） |
 | `只狼存档管理器/` | 存档快照工具（C# WinForms），只放源码与 `build.ps1` | MIT（仓库根） |
 | `只狼模组启动器/` | me3 启动器（C#），只放源码与构建脚本 | MIT（仓库根） |
 | `只狼垫步冲刺分离/` | AutoHotkey 脚本 + 使用说明 | MIT（仓库根） |
@@ -39,7 +40,7 @@ pwsh -NoProfile -File .\check-all.ps1
 - 仓库自有部分（`docs/`、`check-all.ps1`、自写工具、`SekiroHpNumbers/` 等）采用 **MIT**，见根目录 `LICENSE` 与各目录 LICENSE；`SekiroHpNumbers/third_party/` 随附 Dear ImGui / kiero / MinHook 的 MIT / BSD-2-Clause 许可文件
 - `CooP-Sekiro-src/` 沿用上游 **MIT**（Tihvert / xClouD，见目录内 `LICENSE`）；其中 `vendor/sekiro/` 为 fromsoftware-rs 的 **MIT NON-AI / Apache NON-AI**，许可文件已随目录保留（`ship-public/licenses/` 有第三方清单）
 - `me3-src/` 为 **Apache-2.0 / MIT** 双许可；`FPSUnlock-src/` 为 **GPL-3.0**（各自目录内附许可证全文）
-- 游戏资源包与第三方 DLL/exe 不随仓库分发
+- 整合包与第三方 DLL/exe 不随仓库分发；`主线Boss双倍/` 只保存自改的资源包内容
 
 ## 致谢
 
