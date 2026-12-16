@@ -2,6 +2,10 @@
 
 只记容器级变更：目录结构、仓库、门禁。**单个发版单元的版本说明不抄在这里**——联机 DLL 看 `CooP-Sekiro-src\CHANGELOG.md`。
 
+## container-2026-12-16 — 交接文档补提交与推送纪律
+
+- `交接文档.md` §8.7：默认只本地 `git commit`、不自动 `push`，推送时机由用户决定；推送前 `git fetch` / `git pull --rebase`，禁止 `--force`；本地 commit 不是备份，并检查 `git status` 防私有文件入库
+
 ## container-2026-12-16 — 新增长期目录项目 主线Boss双倍（me3 资源包）
 
 - 根目录 `主线Boss双倍/` 纳入仓库与白名单：主线 Boss 双倍资源包（event/map/param，无构建）
