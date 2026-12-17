@@ -1688,6 +1688,7 @@ namespace SekiroLauncher
         // 启动器启动即拉起 ahk；已在跑则接管（不改它的运行，退出时一样发信号关掉）。
         // 路径：启动器.ini 的 ahk路径=，留空用 mods\垫步Alt冲刺Shift分离_优化版A2.ahk。
         private static string AhkEventName = "Local\\SekiroTool.ExitDodgeHelper";
+        private Process _dodgeHelperProc;   // 本启动器拉起的 ahk 进程（换任意脚本也能在退出时直接结束）
 
         private static string DefaultAhkPath()
         {
@@ -1725,13 +1726,14 @@ namespace SekiroLauncher
 
                 ProcessStartInfo psi = new ProcessStartInfo(exe, "\"" + script + "\"");
                 psi.UseShellExecute = false;
-                Process.Start(psi);
+                _dodgeHelperProc = Process.Start(psi);
             }
             catch { }
         }
 
         private void StopDodgeHelper()
         {
+            // 1) 先走旧的具名事件联动：支持该信号的脚本（A2 等）会自己释放按键并退出
             try
             {
                 // 发退出信号：脚本 Watchdog（250 ms）检测到后 ReleaseAll() + ExitApp()。
@@ -1753,6 +1755,28 @@ namespace SekiroLauncher
                     catch { stillRunning = false; }
                     if (!stillRunning) break;
                     System.Threading.Thread.Sleep(50);
+                }
+            }
+            catch { }
+
+            // 2) 通用兜底：不管 ahk路径= 换成哪个脚本、脚本有没有实现退出事件，
+            //    只要是本启动器拉起的进程，关闭窗口时直接结束它，避免残留在后台。
+            try
+            {
+                Process p = _dodgeHelperProc;
+                _dodgeHelperProc = null;
+                if (p != null)
+                {
+                    try
+                    {
+                        if (!p.HasExited)
+                        {
+                            p.Kill();
+                            p.WaitForExit(500);
+                        }
+                    }
+                    catch { }
+                    try { p.Dispose(); } catch { }
                 }
             }
             catch { }

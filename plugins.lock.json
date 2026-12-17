@@ -35,7 +35,7 @@
       "entry": "Launcher.cs",
       "build": "build.ps1",
       "artifact": "只狼模组启动器.exe",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "changelog": "只狼模组启动器/CHANGELOG.md",
       "note": "exe 不入库"
     },
