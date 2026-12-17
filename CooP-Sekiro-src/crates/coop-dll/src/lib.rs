@@ -79,6 +79,7 @@ mod settings;
 #[cfg(feature = "testsync")]
 mod shipfiles;
 mod speffect;
+mod enemyfx;
 mod statelog;
 mod talklock;
 mod spectate_cam;
@@ -223,6 +224,7 @@ fn init(hmodule: usize) {
     nopause::install();
     talklock::install();
     speffect::install_hook();
+    enemyfx::install();
     // v8.60: the owner's type-5 HP does not kill a Puppeteer puppet here (puppetguard.rs).
     puppetguard::install();
     fps::install();

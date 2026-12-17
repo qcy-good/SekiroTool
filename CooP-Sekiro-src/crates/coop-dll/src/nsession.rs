@@ -960,6 +960,114 @@ fn pnet_from_wire(d: &mut [u8], t: u8, map: &PnetMap) {
     }
 }
 
+/// Type 70 (NetAI behavior records) carries one *target netId* per record in the serialized
+/// record (`tail + 6` target mode, `tail + 10` the u16 chr netId for mode 1 = TARGET_CHR).
+/// The game's own behavior packet is passed through by the mod, so the host's local player
+/// netIds (own = 0xA000, friend = 0xA001) reach the client unchanged; there 0xA000 is the
+/// client's own player and 0xA001 is the host remote. Result: whenever the host's boss targets
+/// the client (0xA001), the client's mirrored copy thinks the host remote is its target and
+/// its locally spawned kunai/arrows fly at the host instead (live 2026-12-17: Lady Butterfly's
+/// ranged weapons always aimed at the host). Translate only the target field, only when the
+/// record parses exactly; any surprise leaves the packet untouched.
+///
+/// Serialized record (0x8E01C0 writes it, 0x8E0530 reads it):
+/// `u8 n_events (<=16)`, `n_events * 4 B`, `u8 n_vars (<=32)`, `n_vars * 8 B`, then a fixed
+/// 0x16 B tail: `u8 1`, `u8`, `u32`, `i32 target_mode`, `8 B target union (u16 netId at +0)`,
+/// `u32`. Packet: `u32 count`, then each record prefixed by `u32 netId`.
+fn behavior_record_tail(rec: &[u8]) -> Option<usize> {
+    let n_ev = *rec.first()? as usize;
+    if n_ev > 16 {
+        return None;
+    }
+    let p = 1 + 4 * n_ev;
+    let n_var = *rec.get(p)? as usize;
+    if n_var > 32 {
+        return None;
+    }
+    let tail = p + 1 + 8 * n_var;
+    if rec.get(tail)? != &1 || rec.len() < tail + 0x16 {
+        return None;
+    }
+    Some(tail)
+}
+
+fn get_u32(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn behavior_target_spots(d: &[u8]) -> Option<Vec<usize>> {
+    let count = get_u32(d, 0)? as usize;
+    if count > 64 {
+        return None;
+    }
+    let mut spots = Vec::new();
+    let mut p = 4usize;
+    for _ in 0..count {
+        let _net = d.get(p..p + 4)?;
+        let rec = d.get(p + 4..)?;
+        let tail = behavior_record_tail(rec)?;
+        let mode = get_u32(rec, tail + 6)?;
+        if mode == 1 {
+            spots.push(p + 4 + tail + 0xA);
+        }
+        p += 4 + tail + 0x16;
+        if p > d.len() {
+            return None;
+        }
+    }
+    if p != d.len() {
+        return None;
+    }
+    Some(spots)
+}
+
+static BEHAVIOR_REWRITES: AtomicU32 = AtomicU32::new(0);
+static BEHAVIOR_REWRITE_LOGS: AtomicU32 = AtomicU32::new(0);
+
+/// Translate the target netId of every type-70 record: local -> `WIRE_SLOT | slot` on send,
+/// wire -> local on receive. Returns how many targets were changed (0 leaves `d` untouched).
+fn rewrite_behavior_packet(d: &mut [u8], to_wire: bool, map: &PnetMap, alt: &PnetMap) -> usize {
+    let Some(spots) = behavior_target_spots(d) else { return 0 };
+    let mut changed = 0;
+    for at in spots {
+        let Some(old) = get_u16(d, at) else { continue };
+        if old == NO_NET_ID {
+            continue;
+        }
+        let new = if to_wire {
+            (0..SLOTS)
+                .find(|&s| map[s] == old || alt[s] == old)
+                .map(|s| WIRE_SLOT | s as u16)
+        } else if old & 0xFFF0 == WIRE_SLOT && ((old & 0xF) as usize) < SLOTS {
+            let s = (old & 0xF) as usize;
+            let m = if map[s] != NO_NET_ID { map[s] } else { alt[s] };
+            (m != NO_NET_ID).then_some(m)
+        } else {
+            None
+        };
+        if let Some(new) = new
+            && new != old
+        {
+            put_u16(d, at, new);
+            changed += 1;
+            let n = BEHAVIOR_REWRITES.fetch_add(1, Ordering::Relaxed);
+            if BEHAVIOR_REWRITE_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
+                log::line(&format!(
+                    "nsession: type 70 behavior target {} {old:#x} -> {new:#x} (#{})",
+                    if to_wire { "tx" } else { "rx" },
+                    n + 1
+                ));
+            }
+        }
+    }
+    changed
+}
+
+/// This machine's role in the native session (for diagnostic hooks outside nsession).
+pub fn is_host_now() -> bool {
+    ROLE_HOST.load(Ordering::Relaxed)
+}
+
 // --- netId check (§3, §7) ---------------------------------------------------------
 
 /// (common entity ids, mismatches `(entity, ours, theirs)`). Entity ids that occur
@@ -1661,6 +1769,9 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
             }
             pnet_from_wire(&mut p, t as u8, &map);
         }
+        if t == T_BEHAVIOR as u32 {
+            rewrite_behavior_packet(&mut p, false, &pnet_map(false), &pnet_map(true));
+        }
         // 第 87/89 条: a hit packet 21 / 28 on a boss body is the other machine's copy
         // taking its own hits. Handing it to the game drove ours to HP 1 through the native
         // setter, which never marks that body deathblow-able (live 2026-12-10 14:40: the
@@ -1984,6 +2095,9 @@ fn route_send(t: u32, data: *const u8, size: u32, dst: Dst) -> bool {
         // Both forms of a player netId: `chr+0x78` (what the damage router writes) and `0xA4CE60`.
         pnet_to_wire(&mut v, t as u8, &pnet_map(false));
         pnet_to_wire(&mut v, t as u8, &pnet_map(true));
+    }
+    if t == T_BEHAVIOR as u32 {
+        rewrite_behavior_packet(&mut v, true, &pnet_map(false), &pnet_map(true));
     }
     evidence("tx", t as u8, &v);
     if t == T_THROW as u32 {
@@ -7517,6 +7631,79 @@ mod tests {
         put_u16(&mut d, 0x0C, WIRE_SLOT | 2);
         pnet_from_wire(&mut d, T_DAMAGE, &partial);
         assert_eq!(get_u16(&d, 0x0C), Some(NO_NET_ID));
+    }
+
+    fn behavior_record(n_ev: u8, n_var: u8, mode: i32, net: u16) -> Vec<u8> {
+        let mut r = vec![0u8; 1 + 4 * n_ev as usize + 1 + 8 * n_var as usize + 0x16];
+        r[0] = n_ev;
+        let vp = 1 + 4 * n_ev as usize;
+        r[vp] = n_var;
+        let tail = vp + 1 + 8 * n_var as usize;
+        r[tail] = 1;
+        r[tail + 6..tail + 10].copy_from_slice(&mode.to_le_bytes());
+        r[tail + 0xA..tail + 0xA + 2].copy_from_slice(&net.to_le_bytes());
+        r
+    }
+
+    fn behavior_packet(records: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        let mut d = (records.len() as u32).to_le_bytes().to_vec();
+        for (net, rec) in records {
+            d.extend(net.to_le_bytes());
+            d.extend(rec);
+        }
+        d
+    }
+
+    #[test]
+    fn behavior_packet_targets_are_translated_per_machine() {
+        let host = map_of(0, 0xA000, &[(1, 0xA001)]);
+        let client = map_of(1, 0xA000, &[(0, 0xA001)]);
+        let other = [NO_NET_ID; SLOTS];
+        let spot = |mode: i32, net: u16| {
+            let rec = behavior_record(2, 1, mode, net);
+            let tail = 1 + 4 * 2 + 1 + 8;
+            (tail + 4 + 0xA, rec)
+        };
+        // Host boss targets itself (0xA000): the client copy must target its remote of the host (0xA001).
+        let (at, rec) = spot(1, 0xA000);
+        let mut d = behavior_packet(&[(0x110f, rec)]);
+        assert_eq!(rewrite_behavior_packet(&mut d, true, &host, &other), 1);
+        assert_eq!(get_u16(&d, 4 + at), Some(WIRE_SLOT));
+        assert_eq!(rewrite_behavior_packet(&mut d, false, &client, &other), 1);
+        assert_eq!(get_u16(&d, 4 + at), Some(0xA001));
+        // Host boss targets the client player (0xA001). Before the fix the client got 0xA001
+        // unchanged, which on its machine is the HOST remote: its mirrored copy aimed its
+        // locally spawned kunai/arrows at the host. It must become the client's own 0xA000.
+        let (at, rec) = spot(1, 0xA001);
+        let mut d = behavior_packet(&[(0x110f, rec)]);
+        assert_eq!(rewrite_behavior_packet(&mut d, true, &host, &other), 1);
+        assert_eq!(get_u16(&d, 4 + at), Some(WIRE_SLOT | 1));
+        assert_eq!(rewrite_behavior_packet(&mut d, false, &client, &other), 1);
+        assert_eq!(get_u16(&d, 4 + at), Some(0xA000));
+        // Enemy netIds and position targets stay untouched.
+        for &(mode, net) in &[(1i32, 0x110fu16), (2, 0xA000), (0, 0xA000)] {
+            let (at, rec) = spot(mode, net);
+            let orig = behavior_packet(&[(0x110f, rec)]);
+            let mut d = orig.clone();
+            assert_eq!(rewrite_behavior_packet(&mut d, true, &host, &other), 0);
+            assert_eq!(d, orig);
+            assert_eq!(get_u16(&d, 4 + at), Some(net));
+        }
+        // Two records in one packet; the second is mode 1 and rewritten.
+        let mut r2 = behavior_record(0, 0, 1, 0xA000);
+        let tail2 = 1 + 0 + 1 + 0;
+        let mut d = behavior_packet(&[(0x110f, behavior_record(16, 32, 2, 0)), (0x1110, r2.clone())]);
+        assert_eq!(rewrite_behavior_packet(&mut d, true, &host, &other), 1);
+        let at2 = 4 + (4 + 1 + 16 * 4 + 1 + 32 * 8 + 0x16) + 4 + tail2 + 0xA;
+        assert_eq!(get_u16(&d, at2), Some(WIRE_SLOT));
+        r2.clear();
+        // Malformed / truncated / trailing-garbage packets are left untouched.
+        let good = behavior_packet(&[(0x110f, behavior_record(1, 1, 1, 0xA000))]);
+        for bad in [vec![], vec![1u8, 0, 0, 0], good[..good.len() - 1].to_vec(), [good.clone(), vec![0]].concat()] {
+            let mut d = bad.clone();
+            assert_eq!(rewrite_behavior_packet(&mut d, true, &host, &other), 0);
+            assert_eq!(d, bad);
+        }
     }
 
     #[test]

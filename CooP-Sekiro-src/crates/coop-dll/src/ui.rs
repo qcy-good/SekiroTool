@@ -261,7 +261,12 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// available; if the player chooses Die, end the game's CSDeadStep through its own done
 /// marker after the fade, clear the death-active flag and MenuMan death state, and continue
 /// as live phase B spectating (no F9 key, no extra input).
-pub const MOD_VERSION: &str = "1.3.7.3";
+/// 1.3.7.4: end CSDeadStep on the first frame the Die choice appears (before its black
+/// fade/load), call the menu show-world function 0x8C6BB0(1) and clear MenuMan+0x2d0/0x2d4
+/// too; translate type-70 NetAI behavior target player netIds across machines so the client
+/// boss mirror aims ranged attacks at the right player; log boss SpEffect adds (0x9E9D10)
+/// to diagnose the client firecracker.
+pub const MOD_VERSION: &str = "1.3.7.4";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

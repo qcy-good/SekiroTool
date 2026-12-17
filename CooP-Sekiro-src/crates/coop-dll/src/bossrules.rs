@@ -264,8 +264,17 @@ const DEAD_STEP_WRAPPER_VTABLE_RVA: usize = 0x2A43270;
 /// `0xA76591` calls `0x8C6BF0(0)` every frame (MenuMan state 0 = 0, black/no-world) and
 /// `0x8CB306` skips its normal branch. Cleared on load and by our forced death-step end.
 const DEAD_ACTIVE_BYTE_RVA: usize = 0x3EA0D70;
-/// `0x8C6BF0(cl)`: the game's own post-death menu restore (CSDeadStep state 6 calls it with 1).
+/// `0x8C6BF0(cl)`: the game's own post-death menu restore (CSDeadStep state 6 calls it with 1):
+/// writes MenuMan+0x2d4 = (cl == 0).
 const MENU_RESTORE_FN_RVA: usize = 0x8C6BF0;
+/// `0x8C6BB0(cl)`: normal menu update (`0xA76591`) calls it with 1 before showing the world;
+/// writes MenuMan+0x2d0 = (cl == 0). While MenuMan+0x2d0/0x2d4 are non-zero the screen stays black.
+const MENU_SHOW_FLAG_FN_RVA: usize = 0x8C6BB0;
+/// Second "hide the world" byte read by the normal menu update `0xA76591`:
+/// `if byte[0x3EA0D70] != 0 || byte[0x3D8A051] != 0 { 0x8C6BF0(0); }`.
+const SECOND_FLAG_RVA: usize = 0x3D8A051;
+/// `*(0x3D94970) + 0x88`: third input of `0xA76591`; non-zero also calls `0x8C6BF0(0)`.
+const MENU_GLOBAL_PTR_RVA: usize = 0x3D94970;
 /// No player for this long while waiting = a real load / quit to the menu.
 const NO_PLAYER_MAX: Duration = Duration::from_secs(3);
 const VK_F8: i32 = 0x77;
@@ -967,6 +976,28 @@ fn menu_death_screen() -> bool {
         .is_some_and(|v| v != 0)
 }
 
+/// The CSDeadStep wrapper is still attached to the InGameStep and still running (state 1/2):
+/// we can end it through the game's own cleanup path. False once state 3 is written or the
+/// wrapper is gone (after the death fade finished).
+fn dead_step_running() -> bool {
+    let step = INGAME_STEP.load(Ordering::Acquire);
+    if step == 0 {
+        return false;
+    }
+    let Some(w) = read_ptr(step + DEAD_STEP_SLOT) else { return false };
+    let vt = game::read::<usize>(w).unwrap_or(0);
+    let st = game::read::<i32>(w + 0x10).unwrap_or(3);
+    vt == module_base() + DEAD_STEP_WRAPPER_VTABLE_RVA && st < 3
+}
+
+/// Pure decision for `BossRules::die_restore_step`: we are dead, still waiting to see how
+/// this death is handled (`SPEC_OFF`), the fight wants us watching, the game death screen
+/// is up, the player picked "Die" (`SIG_NOT_OFFERED` = SpEffect 110093 without 110090),
+/// and the CSDeadStep wrapper is still alive so we can stop it before its black fade/load.
+fn die_restore_due(dead: bool, wanted: bool, state: u8, signal: u8, death_screen: bool, step_running: bool) -> bool {
+    dead && wanted && state == SPEC_OFF && signal == SIG_NOT_OFFERED && death_screen && step_running
+}
+
 /// Ends the game's death sequence after the player chose "Die" on the death screen and its
 /// fade/load request already ran, and restores the live world behind the spectator camera:
 /// 1. Sets the CSDeadStep wrapper's `+0x10` done marker to 3 (same value the step's own state
@@ -975,11 +1006,17 @@ fn menu_death_screen() -> bool {
 ///    and the coroutine go away through the game's own cleanup path.
 /// 2. Clears the death-active byte `0x3EA0D70` (`0x11D4C80` sets it; while set `0xA76591` calls
 ///    `0x8C6BF0(0)` every frame and `0x8CB306` skips its normal path).
-/// 3. Calls the game's own `0x8C6BF0(1)` and writes MenuMan state 0 = 1 + state 173 = 0,
-///    exactly like CSDeadStep state 6's cleanup (`0x11D4220`) does (world/loaded flag back on,
-///    death menu off).
+/// 3. Calls the game's own `0x8C6BF0(1)` and `0x8C6BB0(1)` and writes MenuMan state 0 = 1 +
+///    state 173 = 0, like CSDeadStep state 6's cleanup (`0x11D4220`) plus the normal menu
+///    update's world-show call (`0xA76591`). Both `+0x2d0` and `+0x2d4` must be 0 for the
+///    renderer to show the world.
 fn restore_live_world() {
     let base = module_base();
+    let flags_before = (
+        game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0),
+        game::read::<u8>(base + SECOND_FLAG_RVA).unwrap_or(0),
+        read_ptr(base + MENU_GLOBAL_PTR_RVA).and_then(|p| game::read::<u8>(p + 0x88)),
+    );
     let mut step_info = String::from("no InGameStep seen");
     let step = INGAME_STEP.load(Ordering::Acquire);
     if step != 0 {
@@ -1015,6 +1052,10 @@ fn restore_live_world() {
     // CSDeadStep state 6 calls 0x8C6BF0(1) then 0x8C68B0(0, 1) = MenuMan state 0 -> 1.
     let restore_fn: extern "C" fn(u8) = unsafe { std::mem::transmute(base + MENU_RESTORE_FN_RVA) };
     restore_fn(1);
+    // The normal menu update calls 0x8C6BB0(1); without it MenuMan+0x2d0 stays 1 and the
+    // renderer keeps the world hidden even though the death step is gone.
+    let show_fn: extern "C" fn(u8) = unsafe { std::mem::transmute(base + MENU_SHOW_FLAG_FN_RVA) };
+    show_fn(1);
     let menu_now = read_ptr(base + MENU_MAN_RVA).map(|m| {
         let loaded = game::write(m + MENU_STATES, 1i32);
         let death = game::write(m + MENU_STATES + 4 * MENU_DEATH_SCREEN, 0i32);
@@ -1023,10 +1064,18 @@ fn restore_live_world() {
             death,
             game::read::<i32>(m + MENU_STATES),
             game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN),
+            game::read::<i32>(m + 0x2d0),
+            game::read::<i32>(m + 0x2d4),
+            game::read::<i32>(m + 0x2d8),
         )
     });
+    let flags_after = (
+        game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0),
+        game::read::<u8>(base + SECOND_FLAG_RVA).unwrap_or(0),
+        read_ptr(base + MENU_GLOBAL_PTR_RVA).and_then(|p| game::read::<u8>(p + 0x88)),
+    );
     log::line(&format!(
-        "spectate: restored live world after the death screen (dead step: {step_info}; active byte cleared {flag_ok}; MenuMan write ok/ok, state 0/173 now {menu_now:?})"
+        "spectate: restored live world after the death screen (dead step: {step_info}; active/second/global88 before {flags_before:?} after {flags_after:?}, active byte cleared {flag_ok}; MenuMan write ok/ok, state 0/173/2d0/2d4/2d8 now {menu_now:?})"
     ));
 }
 
@@ -1561,6 +1610,9 @@ pub struct BossRules {
     force_tries: u8,
     /// Since when we are dead, not waiting, with no load and no death screen.
     dead_idle_since: Option<Instant>,
+    /// After ending the death step early on a "Die" choice: keep re-clearing the menu/blackout
+    /// flags through any same-frame / next-frame CSDeadStep teardown until this instant.
+    early_restore_until: Option<Instant>,
     overlay: Option<String>,
     // Expulsion from the arena by the friend's rest.
     expel: Option<game::WarpWait>,
@@ -1854,6 +1906,56 @@ impl BossRules {
     /// The text for the overlay while we wait on the death screen.
     pub fn overlay(&self) -> Option<&str> {
         self.overlay.as_deref()
+    }
+
+    /// v1.3.7.4: the player chose "Die" on the game's own death screen. The old path only
+    /// restored the live world when the load request arrived ~4 s later; by then CSDeadStep
+    /// had finished its black fade and was already gone, so the screen stayed black. End the
+    /// CSDeadStep ourselves on the first frame the "Die" signal is visible, before the fade
+    /// runs, and let the wait continue as a live phase B spectate (the same state as a death
+    /// with no Resurrect left). No keys added, the original Resurrect/Die choice is untouched.
+    fn die_restore_step(&mut self, dead: bool, wanted_now: bool, now: Instant) {
+        let due = die_restore_due(
+            dead,
+            wanted_now,
+            SPEC_STATE.load(Ordering::Acquire),
+            RES_SIGNAL.load(Ordering::Acquire),
+            menu_death_screen(),
+            dead_step_running(),
+        );
+        if due
+            && SPEC_STATE
+                .compare_exchange(SPEC_OFF, SPEC_SPECTATE, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            restore_live_world();
+            SPEC_B_STARTED.store(true, Ordering::Release);
+            PHASE_B_DEATH.store(true, Ordering::Release);
+            self.early_restore_until = Some(now + Duration::from_millis(1500));
+            log::line(
+                "spectate: chose Die on the death screen -> ended CSDeadStep before its fade/load, live phase B spectate (no black screen)",
+            );
+        }
+        if let Some(until) = self.early_restore_until {
+            if !dead || now >= until {
+                self.early_restore_until = None;
+            } else if SPEC_STATE.load(Ordering::Acquire) == SPEC_SPECTATE {
+                let base = module_base();
+                let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
+                let menu_bad = read_ptr(base + MENU_MAN_RVA).is_some_and(|m| {
+                    game::read::<i32>(m + MENU_STATES).unwrap_or(1) != 1
+                        || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0) != 0
+                        || game::read::<i32>(m + 0x2d0).unwrap_or(0) != 0
+                        || game::read::<i32>(m + 0x2d4).unwrap_or(0) != 0
+                });
+                if active != 0 || menu_bad {
+                    log::line(&format!(
+                        "spectate: death step or menu re-asserted the blackout after the early Die restore (active {active}, menu bad {menu_bad}): clearing again"
+                    ));
+                    restore_live_world();
+                }
+            }
+        }
     }
 
     fn clear_stream_anchor(&mut self) {
@@ -2265,6 +2367,7 @@ impl BossRules {
             DEATH_LOGGED.store(false, Ordering::Release);
         }
         log_resurrect_outcome();
+        self.die_restore_step(dead, wanted_now, now);
         // Phase B holds no reload, so a player who is alive again just stops waiting.
         if alive && release.is_none() && SPEC_STATE.load(Ordering::Acquire) == SPEC_SPECTATE {
             release = Some("alive again");
@@ -3730,5 +3833,23 @@ mod tests {
         // A real copy that took one hit or walked away takes part.
         assert!(copy_takes_part(2397, 2396, spawn, spawn));
         assert!(copy_takes_part(2397, 2397, spawn, [-106.0, 54.0, 235.4]));
+    }
+
+    #[test]
+    fn only_a_die_choice_on_the_death_screen_restores_early() {
+        use super::{SPEC_OFF, SPEC_SPECTATE, SPEC_WAITING, SIG_NOT_OFFERED, SIG_OFFERED, SIG_UNDECIDED, die_restore_due};
+        // The live failure: dead, wanted, no wait armed yet, 110093 (not offered), death
+        // screen up, CSDeadStep still attached -> restore before the fade runs.
+        assert!(die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true, true));
+        // Resurrect offered (or still undecided), or death screen not up yet: untouched.
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_OFFERED, true, true));
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_UNDECIDED, true, true));
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, false, true));
+        // The death step is already gone (the old late path), not wanted, or wait already armed.
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true, false));
+        assert!(!die_restore_due(true, false, SPEC_OFF, SIG_NOT_OFFERED, true, true));
+        assert!(!die_restore_due(false, true, SPEC_OFF, SIG_NOT_OFFERED, true, true));
+        assert!(!die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, true, true));
+        assert!(!die_restore_due(true, true, SPEC_SPECTATE, SIG_NOT_OFFERED, true, true));
     }
 }
