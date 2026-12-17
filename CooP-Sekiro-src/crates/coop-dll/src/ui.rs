@@ -266,7 +266,11 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// too; translate type-70 NetAI behavior target player netIds across machines so the client
 /// boss mirror aims ranged attacks at the right player; log boss SpEffect adds (0x9E9D10)
 /// to diagnose the client firecracker.
-pub const MOD_VERSION: &str = "1.3.7.4";
+/// 1.3.7.5: also clear MenuMan death art state 172 (the red 「死 DEATH」 overlay) when
+/// restoring the live world after choosing Die (173 alone left the art on screen); log
+/// type-70 target rewrites per enemy netId (distinct tuples, parse failures) and add the
+/// active NetAIManipulator target to the boss aggro diagnostic on both host and client.
+pub const MOD_VERSION: &str = "1.3.7.5";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

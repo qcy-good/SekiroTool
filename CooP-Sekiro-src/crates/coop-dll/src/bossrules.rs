@@ -248,10 +248,13 @@ const RELEASING_GIVE_UP: Duration = Duration::from_secs(30);
 const DEAD_IDLE_MAX: Duration = Duration::from_secs(45);
 /// A rest forces the reload only after we were dead this long (the death screen has time to come).
 const REST_FORCE_AFTER: Duration = Duration::from_secs(3);
-/// MenuMan menu state 173 = the death screen (live 2026-12-17; state 250 is the loading
-/// screen, seen together with the load request); `base+0x3D67408`, states at `+0x20`.
+/// MenuMan menu state 172 & 173 = the death screen (both were opened together on every
+/// live death: `menu states +[(172,1),(173,1)]`; 172 draws the red 「死 DEATH」 art and
+/// 173 is the menu; clearing only 173 in v1.3.7.4 left the red art on the spectate
+/// screen). `base+0x3D67408`, states at `+0x20`.
 const MENU_MAN_RVA: usize = 0x3D67408;
 const MENU_STATES: usize = 0x20;
+const MENU_DEATH_ART: usize = 172;
 const MENU_DEATH_SCREEN: usize = 173;
 /// The InGame step whose `+0x320` holds the ref-counted CSDeadStep wrapper while dead.
 static INGAME_STEP: AtomicUsize = AtomicUsize::new(0);
@@ -969,11 +972,12 @@ pub fn spectating() -> bool {
     matches!(SPEC_STATE.load(Ordering::Acquire), SPEC_WAITING | SPEC_SPECTATE)
 }
 
-/// The death screen is up (MenuMan menu state 173 != 0).
+/// The death screen is up (MenuMan menu state 173 or its 172 art != 0).
 fn menu_death_screen() -> bool {
-    read_ptr(module_base() + MENU_MAN_RVA)
-        .and_then(|m| game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN))
-        .is_some_and(|v| v != 0)
+    read_ptr(module_base() + MENU_MAN_RVA).is_some_and(|m| {
+        game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).is_some_and(|v| v != 0)
+            || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).is_some_and(|v| v != 0)
+    })
 }
 
 /// The CSDeadStep wrapper is still attached to the InGameStep and still running (state 1/2):
@@ -1058,11 +1062,12 @@ fn restore_live_world() {
     show_fn(1);
     let menu_now = read_ptr(base + MENU_MAN_RVA).map(|m| {
         let loaded = game::write(m + MENU_STATES, 1i32);
+        let art = game::write(m + MENU_STATES + 4 * MENU_DEATH_ART, 0i32);
         let death = game::write(m + MENU_STATES + 4 * MENU_DEATH_SCREEN, 0i32);
         (
-            loaded,
-            death,
+            loaded && art && death,
             game::read::<i32>(m + MENU_STATES),
+            game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART),
             game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN),
             game::read::<i32>(m + 0x2d0),
             game::read::<i32>(m + 0x2d4),
@@ -1075,7 +1080,7 @@ fn restore_live_world() {
         read_ptr(base + MENU_GLOBAL_PTR_RVA).and_then(|p| game::read::<u8>(p + 0x88)),
     );
     log::line(&format!(
-        "spectate: restored live world after the death screen (dead step: {step_info}; active/second/global88 before {flags_before:?} after {flags_after:?}, active byte cleared {flag_ok}; MenuMan write ok/ok, state 0/173/2d0/2d4/2d8 now {menu_now:?})"
+        "spectate: restored live world after the death screen (dead step: {step_info}; active/second/global88 before {flags_before:?} after {flags_after:?}, active byte cleared {flag_ok}; MenuMan write ok, state 0/172/173/2d0/2d4/2d8 now {menu_now:?})"
     ));
 }
 
@@ -1944,6 +1949,7 @@ impl BossRules {
                 let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
                 let menu_bad = read_ptr(base + MENU_MAN_RVA).is_some_and(|m| {
                     game::read::<i32>(m + MENU_STATES).unwrap_or(1) != 1
+                        || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(0) != 0
                         || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0) != 0
                         || game::read::<i32>(m + 0x2d0).unwrap_or(0) != 0
                         || game::read::<i32>(m + 0x2d4).unwrap_or(0) != 0

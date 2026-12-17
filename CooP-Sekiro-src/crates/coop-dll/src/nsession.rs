@@ -995,41 +995,57 @@ fn get_u32(d: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn behavior_target_spots(d: &[u8]) -> Option<Vec<usize>> {
-    let count = get_u32(d, 0)? as usize;
+/// (enemy netId, byte offset of the target union) for every TARGET_CHR record.
+fn behavior_target_spots(d: &[u8]) -> Result<Vec<(u32, usize)>, &'static str> {
+    let count = get_u32(d, 0).ok_or("short count")? as usize;
     if count > 64 {
-        return None;
+        return Err("count > 64");
     }
     let mut spots = Vec::new();
     let mut p = 4usize;
-    for _ in 0..count {
-        let _net = d.get(p..p + 4)?;
-        let rec = d.get(p + 4..)?;
-        let tail = behavior_record_tail(rec)?;
-        let mode = get_u32(rec, tail + 6)?;
+    for step in 0..count {
+        let enemy = get_u32(d, p).ok_or("short enemy netId")?;
+        let rec = d.get(p + 4..).ok_or("short record")?;
+        let tail = behavior_record_tail(rec).ok_or("record header")?;
+        let mode = get_u32(rec, tail + 6).ok_or("short mode")?;
         if mode == 1 {
-            spots.push(p + 4 + tail + 0xA);
+            spots.push((enemy, p + 4 + tail + 0xA));
         }
         p += 4 + tail + 0x16;
         if p > d.len() {
-            return None;
+            return Err(if step + 1 == count { "trailing bytes" } else { "record overruns packet" });
         }
     }
     if p != d.len() {
-        return None;
+        return Err("trailing bytes");
     }
-    Some(spots)
+    Ok(spots)
 }
 
 static BEHAVIOR_REWRITES: AtomicU32 = AtomicU32::new(0);
-static BEHAVIOR_REWRITE_LOGS: AtomicU32 = AtomicU32::new(0);
+static BEHAVIOR_PARSE_FAILS: AtomicU32 = AtomicU32::new(0);
+/// Distinct (direction, enemy netId, old, new) target rewrites already logged (v1.3.7.5).
+static BEHAVIOR_LOGGED: Mutex<Vec<(u8, u32, u16, u16)>> = Mutex::new(Vec::new());
 
 /// Translate the target netId of every type-70 record: local -> `WIRE_SLOT | slot` on send,
 /// wire -> local on receive. Returns how many targets were changed (0 leaves `d` untouched).
 fn rewrite_behavior_packet(d: &mut [u8], to_wire: bool, map: &PnetMap, alt: &PnetMap) -> usize {
-    let Some(spots) = behavior_target_spots(d) else { return 0 };
+    let spots = match behavior_target_spots(d) {
+        Ok(s) => s,
+        Err(why) => {
+            let n = BEHAVIOR_PARSE_FAILS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 8 || n % 1000 == 0 {
+                let head: String = d.iter().take(32).map(|b| format!("{b:02x}")).collect();
+                log::line(&format!(
+                    "nsession: type 70 behavior parse failed ({why}, #{n}): len {} head {head}",
+                    d.len()
+                ));
+            }
+            return 0;
+        }
+    };
     let mut changed = 0;
-    for at in spots {
+    for (enemy, at) in spots {
         let Some(old) = get_u16(d, at) else { continue };
         if old == NO_NET_ID {
             continue;
@@ -1050,12 +1066,20 @@ fn rewrite_behavior_packet(d: &mut [u8], to_wire: bool, map: &PnetMap, alt: &Pne
         {
             put_u16(d, at, new);
             changed += 1;
-            let n = BEHAVIOR_REWRITES.fetch_add(1, Ordering::Relaxed);
-            if BEHAVIOR_REWRITE_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
+            let n = BEHAVIOR_REWRITES.fetch_add(1, Ordering::Relaxed) + 1;
+            let key = (to_wire as u8, enemy, old, new);
+            let fresh = BEHAVIOR_LOGGED.try_lock().is_ok_and(|mut g| {
+                if g.contains(&key) || g.len() >= 256 {
+                    false
+                } else {
+                    g.push(key);
+                    true
+                }
+            });
+            if fresh || n % 200 == 0 {
                 log::line(&format!(
-                    "nsession: type 70 behavior target {} {old:#x} -> {new:#x} (#{})",
-                    if to_wire { "tx" } else { "rx" },
-                    n + 1
+                    "nsession: type 70 behavior target {} enemy {enemy:#x} {old:#x} -> {new:#x} (#{n})",
+                    if to_wire { "tx" } else { "rx" }
                 ));
             }
         }
@@ -6583,6 +6607,12 @@ impl Engine {
             log::line(&format!(
                 "nsession: boss native hits passed to the game (10 s): {passed} (total dropped so far {})",
                 BOSS_HIT_DROPS.load(Ordering::Relaxed)
+            ));
+        }
+        let (rw, bf) = (BEHAVIOR_REWRITES.load(Ordering::Relaxed), BEHAVIOR_PARSE_FAILS.load(Ordering::Relaxed));
+        if rw > 0 || bf > 0 {
+            log::line(&format!(
+                "nsession: type 70 behavior targets rewritten so far {rw}, packets left unparsed {bf}"
             ));
         }
         // Only meaningful with the recipient wraps patched; without them (max_players = 2) every 23

@@ -781,10 +781,9 @@ impl Enemies {
             // 第 89 条: in shared mode the boss channel replaces the game's netId HP /
             // posture / lives paths; in local mode it only drains them.
             self.shared_boss_frame(net);
-            // Native session returns below; keep the aggro diagnostic running here too.
-            if net.is_host() {
-                diag_boss_aggro(self, peers, player, ghost);
-            }
+            // Native session returns below; keep the aggro diagnostic running here too
+            // (v1.3.7.5: both roles, so the client's mirrored boss target can be read).
+            diag_boss_aggro(self, peers, player, ghost, net.is_host());
             // Stealth / plunging deathblows: ask for ownership of the enemy we sneak up on.
             let others: Vec<[f32; 3]> = peers.iter().filter_map(|p| p.snapshot).filter(|s| s.hp > 0).map(|s| s.pos).collect();
             self.stealth_claims(player, &others);
@@ -830,7 +829,7 @@ impl Enemies {
             self.client_frame(net, peers, player);
         }
         if net.is_host() {
-            diag_boss_aggro(self, peers, player, ghost);
+            diag_boss_aggro(self, peers, player, ghost, true);
         }
         self.trace(net, player, friend_pos, ghost);
         self.loot_step(net.is_host());
@@ -1689,7 +1688,7 @@ impl Enemies {
 /// enemy mode. 1.3.6.8 sat after the native-session early `return`, so it never
 /// sampled during the native fight; call it before that return. Also logs host and
 /// peer HP/distance so a target can be read together with who is alive and near.
-fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option<Chr>) {
+fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option<Chr>, host: bool) {
     let now = Instant::now();
     if en.boss_diag_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
         return;
@@ -1755,8 +1754,10 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
             } else {
                 format!("unchanged: {target}")
             };
+            let manip = diag_manip_desc(chr, &players);
             log::line(&format!(
-                "aggro diag: host boss {id} hp {hp} lives {lives} us_hp {us_hp} us_d {:.1}{peer_info} target {what}",
+                "aggro diag: {} boss {id} hp {hp} lives {lives} us_hp {us_hp} us_d {:.1}{peer_info} target {what}; {manip}",
+                if host { "host" } else { "client" },
                 diag_dist(boss_pos, us_pos),
             ));
             d.target = target;
@@ -1770,6 +1771,30 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
 fn diag_dist(a: Option<[f32; 3]>, b: Option<[f32; 3]>) -> f32 {
     let (Some(a), Some(b)) = (a, b) else { return -1.0 };
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+/// Diagnostic (v1.3.7.5): what the boss's active NetAIManipulator itself is tracking
+/// (`+0x420` mode, `+0x430` position, `+0x440` target netId; `0x7EA1F0` resolves mode 1
+/// through `0xA4CD80`). Shows whether the client copy really points at the local player.
+fn diag_manip_desc(chr: Chr, players: &[(u16, PeerId)]) -> String {
+    let Some(manip) = game::read_ptr(chr.0 + 0x58) else { return "manip ?".to_string() };
+    match game::read::<i32>(manip + 0x420).unwrap_or(-1) {
+        netai::TARGET_CHR => {
+            let nid = game::read::<u16>(manip + 0x440).unwrap_or(0xFFFF);
+            let who = if let Some(id) = mode4::player_of_net_id(nid, players) {
+                if id.is_host() { "host player".to_string() } else { format!("peer {} player", id.slot()) }
+            } else {
+                "not a player".to_string()
+            };
+            format!("manip chr netId={nid:#x} ({who})")
+        }
+        netai::TARGET_POS => {
+            let f = |i: usize| game::read::<f32>(manip + 0x430 + 4 * i).unwrap_or(0.0);
+            format!("manip pos ({:.1},{:.1},{:.1})", f(0), f(1), f(2))
+        }
+        netai::TARGET_NONE => "manip none".to_string(),
+        other => format!("manip mode {other}"),
+    }
 }
 
     /// Diagnostic (v1.3.6.7): describe a host AI behavior record's target without rewriting it.
