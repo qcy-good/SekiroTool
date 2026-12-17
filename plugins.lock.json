@@ -55,9 +55,9 @@
       "path": "全Boss全精英双倍",
       "kind": "assets",
       "entry": "README.txt",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "changelog": "全Boss全精英双倍/CHANGELOG.md",
-      "note": "全Boss全精英双倍 me3 资源包（event/map/param，原名 主线Boss双倍；当前 v0.2 实装只含主线 Boss），无构建；由 deploy.ps1 目录型单元同步到 packages 目录"
+      "note": "全Boss全精英双倍 me3 资源包（event/map/msg/param，原名 主线Boss双倍；v0.3 为 9 图 58 具 Boss/精英复制体，杂兵不复制），无构建；由 deploy.ps1 目录型单元同步到 packages 目录"
     },
     {
       "id": "dodge-sprint",

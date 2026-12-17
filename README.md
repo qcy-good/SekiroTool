@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `CooP-Sekiro-src/` | 联机 mod 源码（Rust），共享 Boss、汉化、门同步等 | MIT |
 | `SekiroHpNumbers/` | 数字血量/架势数字 mod 源码（C++/MSVC 单 DLL，2026-12-16 从零重写），构建脚本 `build.bat` | MIT（目录内 `LICENSE`） |
-| `全Boss全精英双倍/` | 全Boss全精英双倍 me3 资源包（原名 主线Boss双倍；event/map/param，无构建；当前 v0.2 实装只含主线 Boss），由 `deploy.ps1` 的 `bossdouble` 单元同步到 `packages\全Boss全精英双倍` | MIT（仓库根） |
+| `全Boss全精英双倍/` | 全Boss全精英双倍 me3 资源包（原名 主线Boss双倍；event/map/msg/param，无构建；v0.3 为 9 图 58 具 Boss/精英复制体，杂兵不复制），由 `deploy.ps1` 的 `bossdouble` 单元同步到 `packages\全Boss全精英双倍` | MIT（仓库根） |
 | `只狼存档管理器/` | 存档快照工具（C# WinForms），只放源码与 `build.ps1` | MIT（仓库根） |
 | `只狼模组启动器/` | me3 启动器（C#），只放源码与构建脚本 | MIT（仓库根） |
 | `只狼垫步冲刺分离/` | AutoHotkey 脚本 + 使用说明 | MIT（仓库根） |
