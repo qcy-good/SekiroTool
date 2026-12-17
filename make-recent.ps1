@@ -3,12 +3,18 @@
     [switch]$DryRun
 )
 
-# Generate the container change digest from git history.
+# Generate the per-unit change digest from git history.
 #
-# Two derived artifacts, one source (git log):
-#   1. the "recent changes" block inside 交接文档.md (last N entries);
-#   2. docs\变更索引.md (full list, continuously accumulating).
+# Derived artifacts, one source (git log):
+#   1. the "recent changes" block inside 交接文档.md (container scope, last N);
+#   2. the "recent changes" block inside docs\handover\<unit>\交接文档.md
+#      (that unit's commits, last N);
+#   3. docs\变更索引.md (container scope full list);
+#   4. docs\handover\<unit>\变更索引.md (that unit's full list).
 #
+# A commit belongs to a unit when the scope in its subject is the unit id
+# (land.ps1 writes release(<id>): / <type>(<id>):).  Everything else
+# (container, historical unscoped commits, merges) goes to the container.
 # Timestamps use the AUTHOR date so an amend by land.ps1 does not change them.
 # Usage:
 #   pwsh -NoProfile -File .\make-recent.ps1
@@ -17,16 +23,25 @@
 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$doc = Join-Path $root '交接文档.md'
-$indexRel = 'docs\变更索引.md'
-$indexPath = Join-Path $root $indexRel
 $begin = '<!-- recent:begin -->'
 $end = '<!-- recent:end -->'
+$indexBegin = '<!-- index:begin -->'
+$indexEnd = '<!-- index:end -->'
 $blockLimit = 10
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
-$text = [IO.File]::ReadAllText($doc, [Text.Encoding]::UTF8)
-$nl = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
+function Read-Text([string]$path) { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) }
+function Get-Nl([string]$text) { if ($text.Contains("`r`n")) { return "`r`n" } else { return "`n" } }
+function Normalize([string]$s) { return $s.Replace("`r`n", "`n") }
+
+$lock = (Read-Text (Join-Path $root 'plugins.lock.json')) | ConvertFrom-Json
+$units = @()
+$unitIds = @{}
+foreach ($u in @($lock.units)) {
+    $id = [string]$u.id
+    $units += [pscustomobject]@{ Id = $id; Path = [string]$u.path }
+    $unitIds[$id] = $true
+}
 
 $prevEnc = [Console]::OutputEncoding
 try {
@@ -36,60 +51,116 @@ try {
     [Console]::OutputEncoding = $prevEnc
 }
 
-$entries = @()
+$containerEntries = New-Object System.Collections.ArrayList
+$unitEntries = @{}
+foreach ($u in $units) { $unitEntries[$u.Id] = New-Object System.Collections.ArrayList }
+
 foreach ($row in $log) {
     if ($row -notmatch "`t") { continue }
     $parts = $row -split "`t", 2
     $ts = $parts[0]
     $subject = $parts[1]
+    $scope = 'container'
+    $line = ''
     if ($subject -match '^release\(([^)]+)\):\s*(v\S+)\s+-\s+(.+)$') {
-        $entries += ('- {0} | {1} {2} | {3}' -f $ts, $matches[1], $matches[2], $matches[3])
+        $scope = $matches[1]
+        $line = '- {0} | {1} {2} | {3}' -f $ts, $scope, $matches[2], $matches[3]
     } elseif ($subject -match '^docs\(release\):\s*(\S+)\s+(v\S+)\s+-\s+(.+)$') {
-        $entries += ('- {0} | {1} {2} | {3}' -f $ts, $matches[1], $matches[2], $matches[3])
+        $scope = $matches[1]
+        $line = '- {0} | {1} {2} | {3}' -f $ts, $scope, $matches[2], $matches[3]
     } elseif ($subject -match '^[a-z]+\(([^)]+)\):\s*(.+)$') {
-        $cat = if ($matches[1] -eq 'container') { 'container' } else { $matches[1] }
-        $entries += ('- {0} | {1} | {2}' -f $ts, $cat, $matches[2])
+        $scope = $matches[1]
+        $line = '- {0} | {1} | {2}' -f $ts, $scope, $matches[2]
     } elseif ($subject -match '^[a-z]+:\s*(.+)$') {
-        $entries += ('- {0} | container | {1}' -f $ts, $matches[1])
+        $line = '- {0} | container | {1}' -f $ts, $matches[1]
     } else {
-        $entries += ('- {0} | container | {1}' -f $ts, $subject)
+        $line = '- {0} | container | {1}' -f $ts, $subject
+    }
+    if ($unitIds.ContainsKey($scope)) {
+        [void]$unitEntries[$scope].Add($line)
+    } else {
+        [void]$containerEntries.Add($line)
     }
 }
 
-$blockEntries = if ($entries.Count -gt $blockLimit) { $entries[0..($blockLimit - 1)] } else { $entries }
-$block = $begin + $nl + ($blockEntries -join $nl) + $nl + $end
+$targets = @()
 
-$indexLines = @(
-    '# 变更索引（自动生成，勿手改）',
-    '',
-    '> 由 `make-recent.ps1` 从 `git log` 生成：每次 `land.ps1 -Release` 一条（单元 / 版本 / 摘要），普通改动一条。',
-    '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。',
-    '> 各单元每版说明见各自 `CHANGELOG.md`；2026-12-16 前的容器记录已冻结到 `docs\archive\container-changelog.md`。',
-    '',
-    '<!-- index:begin -->'
-) + $entries + @('<!-- index:end -->')
-$indexBody = ($indexLines -join $nl) + $nl
-
-$norm = { param($s) $s.Replace("`r`n", "`n") }
-$currentBlockMatch = [regex]::Match($text, [regex]::Escape($begin) + '(?s).*?' + [regex]::Escape($end))
-if (-not $currentBlockMatch.Success) {
-    Write-Output 'recent block not found in 交接文档.md'
-    throw 'recent block missing'
+function Add-BlockTarget([string]$path, [string]$label, $entries) {
+    $all = @($entries)
+    $recent = if ($all.Count -gt $blockLimit) { @($all[0..($blockLimit - 1)]) } else { $all }
+    $script:targets += [pscustomobject]@{
+        Path = $path; Label = $label; Kind = 'block'; Total = $all.Count; Entries = $recent
+    }
 }
-$currentBlock = $currentBlockMatch.Value
-$currentIndex = if (Test-Path -LiteralPath $indexPath) { [IO.File]::ReadAllText($indexPath, [Text.Encoding]::UTF8) } else { '' }
+
+function Add-IndexTarget([string]$path, [string]$label, [string[]]$header, $entries) {
+    $script:targets += [pscustomobject]@{
+        Path = $path; Label = $label; Kind = 'index'; Total = @($entries).Count; Entries = @($entries); Header = $header
+    }
+}
+
+Add-BlockTarget (Join-Path $root '交接文档.md') '交接文档.md' $containerEntries
+Add-IndexTarget (Join-Path $root 'docs\变更索引.md') 'docs\变更索引.md' @(
+    '# 容器级变更索引（自动生成，勿手改）',
+    '',
+    '> 由 `make-recent.ps1` 从 `git log` 生成：只收提交标题 scope 不属于任何单元 id 的容器级提交（`container` 以及旧的无 scope / 其他 scope 提交）。',
+    '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。各单元自己的索引见 `docs\handover\<单元>\变更索引.md`；2026-12-16 前的容器记录已冻结到 `docs\archive\container-changelog.md`。'
+) $containerEntries
+
+foreach ($u in $units) {
+    $dirRel = 'docs\handover\' + $u.Path
+    $dir = Join-Path $root $dirRel
+    Add-BlockTarget (Join-Path $dir '交接文档.md') ($dirRel + '\交接文档.md') $unitEntries[$u.Id]
+    Add-IndexTarget (Join-Path $dir '变更索引.md') ($dirRel + '\变更索引.md') @(
+        ('# 变更索引 · {0}（自动生成，勿手改）' -f $u.Id),
+        '',
+        ('> 由 `make-recent.ps1` 从 `git log` 生成：只收提交标题 scope 为本单元 id（`{0}`）的提交；时间取提交的作者时间（北京时间），按时间倒序，持续累加。' -f $u.Id),
+        '> 本单元最近 10 条同时显示在同目录 `交接文档.md`；跨单元的容器级改动见根目录 `交接文档.md` 与 `docs\变更索引.md`；每版细节见本单元 `CHANGELOG.md`。'
+    ) $unitEntries[$u.Id]
+}
+
+foreach ($t in $targets) {
+    if ($t.Kind -eq 'block') {
+        if (-not (Test-Path -LiteralPath $t.Path)) { throw ('recent block file missing: ' + $t.Label) }
+        $text = Read-Text $t.Path
+        $nl = Get-Nl $text
+        $pattern = [regex]::Escape($begin) + '(?s).*?' + [regex]::Escape($end)
+        if (-not [regex]::IsMatch($text, $pattern)) {
+            throw ('recent block not found in ' + $t.Label + ' (add <!-- recent:begin --> / <!-- recent:end -->)')
+        }
+        $inner = if (@($t.Entries).Count -gt 0) { @($t.Entries) -join $nl } else { '- （暂无记录）' }
+        $block = $begin + $nl + $inner + $nl + $end
+        $newText = [regex]::Replace($text, $pattern, { param($m) $block })
+        $oldText = $text
+    } else {
+        if (Test-Path -LiteralPath $t.Path) {
+            $oldText = Read-Text $t.Path
+            $nl = Get-Nl $oldText
+        } else {
+            $oldText = ''
+            $nl = "`n"
+        }
+        $lines = @()
+        $lines += @($t.Header)
+        $lines += ''
+        $lines += $indexBegin
+        if (@($t.Entries).Count -gt 0) { $lines += @($t.Entries) } else { $lines += '- （暂无记录）' }
+        $lines += $indexEnd
+        $newText = (($lines -join $nl) + $nl)
+    }
+    $t | Add-Member -NotePropertyName NewText -NotePropertyValue $newText
+    $t | Add-Member -NotePropertyName Changed -NotePropertyValue ((Normalize $oldText) -ne (Normalize $newText))
+}
 
 if ($DryRun) {
-    Write-Output '--- block ---'
-    Write-Output $block
-    Write-Output '--- index ---'
-    Write-Output $indexBody
+    foreach ($t in $targets) {
+        $state = if ($t.Changed) { 'stale' } else { 'up to date' }
+        Write-Output ('{0} | {1} entries | {2}' -f $t.Label, $t.Total, $state)
+    }
     exit 0
 }
 if ($Check) {
-    $stale = @()
-    if ((& $norm $currentBlock) -ne (& $norm $block)) { $stale += 'entry doc block' }
-    if ((& $norm $currentIndex) -ne (& $norm $indexBody)) { $stale += $indexRel }
+    $stale = @($targets | Where-Object { $_.Changed } | ForEach-Object { $_.Label })
     if ($stale.Count -gt 0) {
         Write-Output ('stale: ' + ($stale -join ', ') + '; run make-recent.ps1')
         exit 1
@@ -98,18 +169,18 @@ if ($Check) {
     exit 0
 }
 
-$changed = @()
-if ((& $norm $currentBlock) -ne (& $norm $block)) {
-    $newDoc = [regex]::Replace($text, [regex]::Escape($begin) + '(?s).*?' + [regex]::Escape($end), { param($m) $block })
-    [IO.File]::WriteAllText($doc, $newDoc, $utf8NoBom)
-    $changed += 'block'
+$updated = @()
+foreach ($t in $targets) {
+    if ($t.Changed) {
+        $parent = Split-Path -Parent $t.Path
+        if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        [IO.File]::WriteAllText($t.Path, $t.NewText, $utf8NoBom)
+        $updated += $t.Label
+    }
 }
-if ((& $norm $currentIndex) -ne (& $norm $indexBody)) {
-    [IO.File]::WriteAllText($indexPath, $indexBody, $utf8NoBom)
-    $changed += 'index'
-}
-if ($changed.Count -gt 0) {
-    Write-Output ("recent digest updated ($($entries.Count) entries; " + ($changed -join ', ') + ')')
+if ($updated.Count -gt 0) {
+    Write-Output ('recent digest updated (container {0} entries; {1} units; updated: {2})' -f $containerEntries.Count, $units.Count, ($updated -join ', '))
 } else {
     Write-Output 'recent digest unchanged'
 }
+exit 0

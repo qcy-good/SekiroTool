@@ -9,7 +9,8 @@ What it does:
   3. run check-all.ps1 (on failure restore release file edits);
   4. stage all non-ignored changes and commit locally with Why / Verified;
   5. run make-recent.ps1, amend the generated recent block and change index
-     into that commit, and verify with make-recent.ps1 -Check;
+     (of the landed unit, or of container for -Unit docs) into that commit,
+     and verify with make-recent.ps1 -Check;
   6. for -Release: create a local annotated tag (coop: v<version>;
      others: <unit>/v<version>).
 
@@ -209,7 +210,7 @@ if ($LASTEXITCODE -ne 0) { throw 'git commit failed (commit hook or config?)' }
 
 & (Join-Path $root 'make-recent.ps1') | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'make-recent.ps1 failed after commit' }
-$derived = @('docs/变更索引.md', '交接文档.md')
+$derived = @('交接文档.md', 'docs/变更索引.md', 'docs/handover')
 $derivedDirty = @(& git -C $root status --porcelain -- $derived 2>$null)
 if ($derivedDirty.Count -gt 0) {
     & git -C $root add -- $derived | Out-Null

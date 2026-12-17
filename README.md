@@ -24,7 +24,7 @@
 ## 先读哪份
 
 1. `交接文档.md` —— 容器入口：容器里有什么、约束、索引与自动生成的最近变更
-2. `docs/` —— 五件套：`界面.md` / `数据源.md` / `规则.md` / `产物.md` / `坑.md`，外加 `迁移说明.md`、`变更索引.md`、`adr/` 与 `handover/<单元>/交接文档.md`
+2. `docs/` —— 五件套：`界面.md` / `数据源.md` / `规则.md` / `产物.md` / `坑.md`，外加 `迁移说明.md`、容器级 `变更索引.md`、`adr/` 与 `handover/<单元>/交接文档.md`（同目录还有各单元的 `变更索引.md`）
 3. `CooP-Sekiro-src/CHANGELOG.md` 等单元版本史；旧的容器级记录已归档到 `docs/archive/container-changelog.md`
 4. `docs/脚本说明.md` —— 根目录 4 个脚本（check-all / deploy / land / make-recent）的简单用法
 
@@ -57,7 +57,7 @@ pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type fix -Summary "修复战�
 pwsh -NoProfile -File .\land.ps1 -Unit hpnumbers -Type feat -Summary "这一版改了什么" -Why "原因" -Verified "验证结果" -Release -Version 0.2.0
 ```
 
-- `交接文档.md` 第 8 节的「最近变更」块与 `docs\变更索引.md` 由 `make-recent.ps1` 从 git log 自动生成，不要手改；旧的容器级变更记录冻结在 `docs\archive\container-changelog.md`。
+- `make-recent.ps1` 按提交标题里的单元 scope 从 git log 自动生成，不要手改：根 `交接文档.md` 第 8 节的「最近变更」块与 `docs\变更索引.md` 只收容器级提交；各单元 `docs\handover\<单元>\交接文档.md` 的「最近变更」块与同目录 `变更索引.md` 只收本单元提交（两个人改不同单元不会互相冲突）。旧的容器级变更记录冻结在 `docs\archive\container-changelog.md`。
 - tag 约定：`CooP-Sekiro-src` 沿用 `v<version>`；其他单元用 `<id>/v<version>`（如 `hpnumbers/v0.2.0`）。
 
 ## 许可证
