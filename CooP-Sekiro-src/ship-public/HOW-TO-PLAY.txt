@@ -1,4 +1,4 @@
-COOP SEKIRO 1.3.7.2 - quick guide
+COOP SEKIRO 1.3.7.3 - quick guide
 ===============================
 By xCløuD (forked from Sekiro Together by Tihvert)
 
@@ -99,14 +99,12 @@ everyone joins the same network and joiners use the host's LAN/VPN IP as
 `udp_host_address`. No port forwarding needed then.
 
 BOSS DEATH & SPECTATING
-- If you die in a boss fight while spectating is on, the live camera follows your friend
-  immediately — also when you still have a Resurrection left. The screen stays live
-  (no black death screen); if Resurrect is available the overlay shows `[F9] Resurrect`.
-- Press F9 (keyboard, works with default settings) to open the game's death screen and
-  choose Resurrect; or just keep watching. If you do not press F9, the game's death
-  screen stays closed and you keep spectating until the fight ends.
-- The first player who dies can also choose to wait: the fight continues, the friend can
-  finish the boss, and the dead player revives with the rewards afterwards.
+- If you die in a boss fight while spectating is on, the game's own death screen and its
+  Resurrect / Die choice stay untouched when Resurrect is available.
+- If you choose Resurrect, everything works as in the base game. If you choose Die, after
+  the short death fade the screen switches to live spectating: the camera follows your
+  friend and you can watch the rest of the fight.
+- When your friend ends the boss fight, the dead player is revived with the rewards.
 
 SAVES
 CooP Sekiro uses its own completely isolated save `S0000.co2` (starts clean, never
