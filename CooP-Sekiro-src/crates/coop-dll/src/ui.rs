@@ -244,7 +244,9 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.6.6: stop learning dormant spawn copies as stand-ins (1110891 held flag 9303 for ever),
 /// and never send a dormant shared-boss body's lives 0 / posture 0 before its phase starts
 /// (that made the client drop its last life early and skip the final deathblow report).
-pub const MOD_VERSION: &str = "1.3.6.6";
+/// 1.3.6.7: diagnostic build for boss aggro: the host logs each boss's NetAI target
+/// (host player / peer player / enemy / position) on change and every 4 s; no behavior change.
+pub const MOD_VERSION: &str = "1.3.6.7";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

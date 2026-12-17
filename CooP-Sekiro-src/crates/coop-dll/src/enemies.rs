@@ -79,6 +79,10 @@ const NETAI_TICK_BYTES: usize = 1600;
 /// Client: an enemy NetAI refused is tried again after this long.
 const NETAI_RETRY: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(20);
+/// Diagnostic (v1.3.6.7): how often a host boss's AI target is logged while unchanged.
+const AGGRO_DIAG_EVERY: Duration = Duration::from_secs(4);
+/// Diagnostic: at most one target-change line per boss in this window (stops flapping spam).
+const AGGRO_DIAG_MIN_GAP: Duration = Duration::from_millis(500);
 
 /// Host, per enemy: what was sent, to send records only when they change.
 #[derive(Default)]
@@ -93,6 +97,10 @@ struct HostAi {
     act_left: u8,
     act_new: bool,
     logged: bool,
+    /// Diagnostic: last target we logged for this enemy, when, and changes seen since.
+    diag_target: String,
+    diag_at: Option<Instant>,
+    diag_changes: u32,
 }
 
 /// Client, per enemy: received records not written yet, and NetAI state.
@@ -1040,29 +1048,62 @@ impl Enemies {
                     let written = flags & netai::F_BEHAVIOR_WRITTEN != 0;
                     // Never written yet (all zero) -> nothing to replay.
                     let valid = raw[netai::BEH_VALID] != 0;
-                    if valid && (raw != ai.beh_raw || (written && netai::has_fresh(&raw))) {
-                        let mut wire = raw.clone();
+                    if valid {
                         let pids = player_ids.get_or_insert_with(|| {
                             mode4::player_targets(player, peers, ghost)
                                 .into_iter()
                                 .filter_map(|(c, id)| Some((netai::net_id_of(c)?, id)))
                                 .collect()
                         });
-                        if !target_to_wire(&mut wire, &by_net, pids) {
-                            st.unmapped_targets += 1;
+                        if boss {
+                            let target = diag_target_desc(&raw, &by_net, pids);
+                            let changed = ai.diag_target != target;
+                            if changed {
+                                ai.diag_changes = ai.diag_changes.saturating_add(1);
+                            }
+                            let changed_due = changed
+                                && ai.diag_at.is_none_or(|t| now.duration_since(t) >= AGGRO_DIAG_MIN_GAP);
+                            let periodic_due =
+                                ai.diag_at.is_none_or(|t| now.duration_since(t) >= AGGRO_DIAG_EVERY);
+                            if changed_due || periodic_due {
+                                let what = if ai.diag_target.is_empty() {
+                                    format!("initial: {target}")
+                                } else if changed {
+                                    format!(
+                                        "changed {}x: {} -> {}",
+                                        ai.diag_changes, ai.diag_target, target
+                                    )
+                                } else {
+                                    format!("unchanged: {target}")
+                                };
+                                log::line(&format!(
+                                    "aggro diag: host boss {id} hp {} lives {} target {what}",
+                                    chr.hp().unwrap_or(-1),
+                                    crate::posture::lives(chr).unwrap_or(-1)
+                                ));
+                                ai.diag_target = target;
+                                ai.diag_at = Some(now);
+                                ai.diag_changes = 0;
+                            }
                         }
-                        // The first record we see may be minutes old: send
-                        // its states without "fresh", so the client's enemy
-                        // takes the state without replaying an old attack.
-                        if ai.beh_raw.is_empty() {
-                            netai::clear_fresh(&mut wire);
+                        if raw != ai.beh_raw || (written && netai::has_fresh(&raw)) {
+                            let mut wire = raw.clone();
+                            if !target_to_wire(&mut wire, &by_net, pids) {
+                                st.unmapped_targets += 1;
+                            }
+                            // The first record we see may be minutes old: send
+                            // its states without "fresh", so the client's enemy
+                            // takes the state without replaying an old attack.
+                            if ai.beh_raw.is_empty() {
+                                netai::clear_fresh(&mut wire);
+                            }
+                            ai.beh_raw = raw;
+                            ai.beh_wire = Some(wire);
+                            ai.beh_seq = ai.beh_seq.wrapping_add(1);
+                            ai.beh_left = NETAI_SENDS;
+                            ai.beh_new = true;
+                            st.beh_records += 1;
                         }
-                        ai.beh_raw = raw;
-                        ai.beh_wire = Some(wire);
-                        ai.beh_seq = ai.beh_seq.wrapping_add(1);
-                        ai.beh_left = NETAI_SENDS;
-                        ai.beh_new = true;
-                        st.beh_records += 1;
                     }
                     if written {
                         netai::clear_flags(&t, netai::F_BEHAVIOR_WRITTEN);
@@ -1657,6 +1698,37 @@ impl Enemies {
         let free = (1..crate::native::PIN_SLOT_BASE).find(|s| !used.contains(s))?;
         self.slots.insert(id, free);
         Some(free)
+    }
+}
+
+/// Diagnostic (v1.3.6.7): describe a host AI behavior record's target without rewriting it.
+fn diag_target_desc(rec: &[u8], by_net: &HashMap<u16, i32>, players: &[(u16, PeerId)]) -> String {
+    match netai::get_i32(rec, netai::BEH_TARGET_MODE) {
+        netai::TARGET_CHR => {
+            let nid = netai::get_i32(rec, netai::BEH_TARGET) as u16;
+            if let Some(&entity) = by_net.get(&nid) {
+                format!("chr netId={nid:#x} (enemy {entity})")
+            } else if let Some(id) = mode4::player_of_net_id(nid, players) {
+                if id.is_host() {
+                    format!("chr netId={nid:#x} (host player)")
+                } else {
+                    format!("chr netId={nid:#x} (peer {} player)", id.slot())
+                }
+            } else {
+                format!("chr netId={nid:#x} (unknown)")
+            }
+        }
+        netai::TARGET_POS => {
+            let f = |i: usize| {
+                rec.get(netai::BEH_TARGET + 4 * i..netai::BEH_TARGET + 4 * i + 4)
+                    .and_then(|b| b.try_into().ok())
+                    .map(f32::from_le_bytes)
+                    .unwrap_or(0.0)
+            };
+            format!("pos ({:.1},{:.1},{:.1})", f(0), f(1), f(2))
+        }
+        netai::TARGET_NONE => "none".to_string(),
+        other => format!("mode {other}"),
     }
 }
 
@@ -2390,6 +2462,39 @@ mod tests {
         assert_eq!(wire(0xA002), (true, 0x11, 0));
         // Unknown character: no target, counted as unmapped.
         assert_eq!(wire(0xA004), (false, netai::TARGET_NONE, 0xA004));
+    }
+
+    #[test]
+    fn aggro_diag_names_host_peer_enemy_and_pos_targets() {
+        let by_net: HashMap<u16, i32> = [(0x2005u16, 1100800)].into_iter().collect();
+        let players = [(0xA000, PeerId(0)), (0xA001, PeerId(1))];
+        assert_eq!(
+            diag_target_desc(&chr_target(0xA000), &by_net, &players),
+            "chr netId=0xa000 (host player)"
+        );
+        assert_eq!(
+            diag_target_desc(&chr_target(0xA001), &by_net, &players),
+            "chr netId=0xa001 (peer 1 player)"
+        );
+        assert_eq!(
+            diag_target_desc(&chr_target(0x2005), &by_net, &players),
+            "chr netId=0x2005 (enemy 1100800)"
+        );
+        assert_eq!(
+            diag_target_desc(&chr_target(0xA009), &by_net, &players),
+            "chr netId=0xa009 (unknown)"
+        );
+        let mut pos = vec![0u8; NETAI_BEHAVIOR_LEN];
+        netai::put_i32(&mut pos, netai::BEH_TARGET_MODE, netai::TARGET_POS);
+        netai::put_pos(&mut pos, netai::BEH_TARGET, [1.5, -2.0, 3.5]);
+        assert_eq!(diag_target_desc(&pos, &by_net, &players), "pos (1.5,-2.0,3.5)");
+        let mut none = vec![0u8; NETAI_BEHAVIOR_LEN];
+        assert_eq!(diag_target_desc(&none, &by_net, &players), "none");
+        // Diag must be read-only: the record is not turned into wire codes.
+        netai::put_i32(&mut none, netai::BEH_TARGET_MODE, netai::TARGET_CHR);
+        let before = none.clone();
+        let _ = diag_target_desc(&none, &by_net, &players);
+        assert_eq!(none, before);
     }
 
     #[test]
