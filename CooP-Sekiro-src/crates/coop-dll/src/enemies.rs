@@ -80,9 +80,9 @@ const NETAI_TICK_BYTES: usize = 1600;
 const NETAI_RETRY: Duration = Duration::from_secs(5);
 const STATS_EVERY: Duration = Duration::from_secs(20);
 /// Diagnostic (v1.3.6.7): how often a host boss's AI target is logged while unchanged.
-const AGGRO_DIAG_EVERY: Duration = Duration::from_secs(4);
+const AGGRO_DIAG_EVERY: Duration = Duration::from_secs(2);
 /// Diagnostic: at most one target-change line per boss in this window (stops flapping spam).
-const AGGRO_DIAG_MIN_GAP: Duration = Duration::from_millis(500);
+const AGGRO_DIAG_MIN_GAP: Duration = Duration::from_millis(300);
 
 /// Host, per enemy: what was sent, to send records only when they change.
 #[derive(Default)]
@@ -778,6 +778,10 @@ impl Enemies {
             // 第 89 条: in shared mode the boss channel replaces the game's netId HP /
             // posture / lives paths; in local mode it only drains them.
             self.shared_boss_frame(net);
+            // Native session returns below; keep the aggro diagnostic running here too.
+            if net.is_host() {
+                diag_boss_aggro(self, peers, player, ghost);
+            }
             // Stealth / plunging deathblows: ask for ownership of the enemy we sneak up on.
             let others: Vec<[f32; 3]> = peers.iter().filter_map(|p| p.snapshot).filter(|s| s.hp > 0).map(|s| s.pos).collect();
             self.stealth_claims(player, &others);
@@ -1678,60 +1682,80 @@ impl Enemies {
     }
 }
 
-/// Diagnostic (v1.3.6.8): log each host-side boss's AI behavior target in every
-/// enemy mode (native session and NetAI), independent of who currently syncs enemies.
-    fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option<Chr>) {
-        let now = Instant::now();
-        if en.boss_diag_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
-            return;
-        }
-        en.boss_diag_at = Some(now);
-        let list = en.boss_chrs();
-        if list.is_empty() {
-            return;
-        }
-        let by_net: HashMap<u16, i32> =
-            en.known.iter().filter_map(|&(id, c)| Some((netai::net_id(c)?, id))).collect();
-        let players: Vec<(u16, PeerId)> = mode4::player_targets(player, peers, ghost)
-            .into_iter()
-            .filter_map(|(c, id)| Some((netai::net_id_of(c)?, id)))
+/// Diagnostic (v1.3.6.9): log each host-side boss's AI behavior target in every
+/// enemy mode. 1.3.6.8 sat after the native-session early `return`, so it never
+/// sampled during the native fight; call it before that return. Also logs host and
+/// peer HP/distance so a target can be read together with who is alive and near.
+fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option<Chr>) {
+    let now = Instant::now();
+    if en.boss_diag_at.is_some_and(|t| now.duration_since(t) < Duration::from_millis(100)) {
+        return;
+    }
+    en.boss_diag_at = Some(now);
+    let list = en.boss_chrs();
+    if list.is_empty() {
+        return;
+    }
+    let by_net: HashMap<u16, i32> =
+        en.known.iter().filter_map(|&(id, c)| Some((netai::net_id(c)?, id))).collect();
+    let players: Vec<(u16, PeerId)> = mode4::player_targets(player, peers, ghost)
+        .into_iter()
+        .filter_map(|(c, id)| Some((netai::net_id_of(c)?, id)))
+        .collect();
+    let us_pos = player.position();
+    let us_hp = player.hp().unwrap_or(-1);
+    for &(id, chr) in &list {
+        let target = match netai::net_id(chr)
+            .and_then(netai::entry)
+            .and_then(|t| netai::read_record(t.behavior, NETAI_BEHAVIOR_LEN))
+        {
+            Some(raw) if raw[netai::BEH_VALID] != 0 => diag_target_desc(&raw, &by_net, &players),
+            Some(_) => "no behavior (valid=0)".to_string(),
+            None => "no behavior record".to_string(),
+        };
+        let boss_pos = chr.position();
+        let peer_info: String = peers
+            .iter()
+            .filter(|p| !p.id.is_host())
+            .map(|p| {
+                let hp = p.snapshot.map(|s| s.hp).unwrap_or(-1);
+                let pos = p.native.and_then(|c| c.position()).or_else(|| p.snapshot.map(|s| s.pos));
+                format!(" peer{}_hp {hp} peer{}_d {:.1}", p.id.slot(), p.id.slot(), diag_dist(boss_pos, pos))
+            })
             .collect();
-        for &(id, chr) in &list {
-            let target = match netai::net_id(chr)
-                .and_then(netai::entry)
-                .and_then(|t| netai::read_record(t.behavior, NETAI_BEHAVIOR_LEN))
-            {
-                Some(raw) if raw[netai::BEH_VALID] != 0 => diag_target_desc(&raw, &by_net, &players),
-                Some(_) => "no behavior (valid=0)".to_string(),
-                None => "no behavior record".to_string(),
+        let d = en.boss_diag.entry(id).or_default();
+        let changed = d.target != target;
+        if changed {
+            d.changes = d.changes.saturating_add(1);
+        }
+        let changed_due = changed && d.at.is_none_or(|t| now.duration_since(t) >= AGGRO_DIAG_MIN_GAP);
+        let periodic_due = d.at.is_none_or(|t| now.duration_since(t) >= AGGRO_DIAG_EVERY);
+        if changed_due || periodic_due {
+            let what = if d.target.is_empty() {
+                format!("initial: {target}")
+            } else if changed {
+                format!("changed {}x: {} -> {}", d.changes, d.target, target)
+            } else {
+                format!("unchanged: {target}")
             };
-            let d = en.boss_diag.entry(id).or_default();
-            let changed = d.target != target;
-            if changed {
-                d.changes = d.changes.saturating_add(1);
-            }
-            let changed_due =
-                changed && d.at.is_none_or(|t| now.duration_since(t) >= AGGRO_DIAG_MIN_GAP);
-            let periodic_due = d.at.is_none_or(|t| now.duration_since(t) >= AGGRO_DIAG_EVERY);
-            if changed_due || periodic_due {
-                let what = if d.target.is_empty() {
-                    format!("initial: {target}")
-                } else if changed {
-                    format!("changed {}x: {} -> {}", d.changes, d.target, target)
-                } else {
-                    format!("unchanged: {target}")
-                };
-                log::line(&format!(
-                    "aggro diag: host boss {id} hp {} lives {} target {what}",
-                    chr.hp().unwrap_or(-1),
-                    crate::posture::lives(chr).unwrap_or(-1)
-                ));
-                d.target = target;
-                d.at = Some(now);
-                d.changes = 0;
-            }
+            log::line(&format!(
+                "aggro diag: host boss {id} hp {} lives {} us_hp {us_hp} us_d {:.1}{peer_info} target {what}",
+                chr.hp().unwrap_or(-1),
+                crate::posture::lives(chr).unwrap_or(-1),
+                diag_dist(boss_pos, us_pos),
+            ));
+            d.target = target;
+            d.at = Some(now);
+            d.changes = 0;
         }
     }
+}
+
+/// Distance between two positions for the aggro diagnostic (-1 when one is unknown).
+fn diag_dist(a: Option<[f32; 3]>, b: Option<[f32; 3]>) -> f32 {
+    let (Some(a), Some(b)) = (a, b) else { return -1.0 };
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
 
     /// Diagnostic (v1.3.6.7): describe a host AI behavior record's target without rewriting it.
 fn diag_target_desc(rec: &[u8], by_net: &HashMap<u16, i32>, players: &[(u16, PeerId)]) -> String {
