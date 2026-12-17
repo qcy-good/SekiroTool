@@ -64,7 +64,7 @@
 //! (F:\Temp\ida_ns\db.i64, jobs o1-o4, 2026-10-23).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -1574,6 +1574,65 @@ fn hit_victim(t: u8, p: &[u8]) -> Option<u16> {
 
 static BOSS_HIT_DROPS: AtomicU32 = AtomicU32::new(0);
 static BOSS_HIT_DROP_LOGS: AtomicU32 = AtomicU32::new(0);
+static BOSS_HIT_PASSED: AtomicU32 = AtomicU32::new(0);
+static BOSS_HIT_PASS_LOGS: AtomicU32 = AtomicU32::new(0);
+
+/// v1.3.7.0 experiment: let received native hit packets (21 / 28) on boss bodies reach
+/// the game on the host in shared-boss mode. Vanilla's damage table makes a remote
+/// player's hit reaction-only, so this should give the host boss its native hit reaction
+/// and aggro update while the mod's DamageReport still owns HP / posture / lives.
+/// Set `SEKIRO_COOP_BOSS_HIT_PASS=0` to turn the pass-through off at runtime.
+fn boss_hit_pass() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("SEKIRO_COOP_BOSS_HIT_PASS").ok().as_deref(),
+            Some("0") | Some("off") | Some("OFF") | Some("false") | Some("FALSE")
+        )
+    })
+}
+
+fn boss_chr_by_net(net: u16) -> Option<Chr> {
+    enemies().into_iter().find(|c| netai::net_id_of(*c) == Some(net))
+}
+
+struct BossHitCheck {
+    at: Instant,
+    due: Instant,
+    net: u16,
+    t: u32,
+    entity: i32,
+    hp: Option<i32>,
+    lives: Option<i32>,
+}
+
+static BOSS_HIT_CHECKS: Mutex<Vec<BossHitCheck>> = Mutex::new(Vec::new());
+
+/// Log what a passed-through native boss hit did to the body 150 ms later (HP/lives).
+fn flush_boss_hit_checks() {
+    let now = Instant::now();
+    let Ok(mut g) = BOSS_HIT_CHECKS.try_lock() else { return };
+    let mut i = 0;
+    while i < g.len() {
+        if g[i].due > now {
+            i += 1;
+            continue;
+        }
+        let c = g.swap_remove(i);
+        let chr = boss_chr_by_net(c.net);
+        log::line(&format!(
+            "nsession: boss hit check type {} netId {:#x} ent {} after {} ms: hp {:?} -> {:?}, lives {:?} -> {:?}",
+            c.t,
+            c.net,
+            c.entity,
+            now.saturating_duration_since(c.at).as_millis(),
+            c.hp,
+            chr.and_then(|c| c.hp()),
+            c.lives,
+            chr.and_then(crate::posture::lives),
+        ));
+    }
+}
 
 /// One queued packet of type `t` into the game's buffer: its length, 0 if none
 /// (the callers loop `while (recv())`). Player netIds are rewritten here, with the
@@ -1608,16 +1667,49 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
         // host's 1000810 stood at HP 1, `gate vetoes 0`, no candidate, and the fight could
         // never end). In shared mode (`boss_local = 0`) the co-op boss channel carries the
         // damage instead; in local mode each machine's body takes only its own hits.
+        //
+        // v1.3.7.0 experiment (SEKIRO_COOP_BOSS_HIT_PASS): the damage table is vanilla
+        // reaction-only again, so let these through on the host to test whether the boss's
+        // native hit reaction / aggro update comes back without touching HP. Dropping stays
+        // the fallback on clients, in local-boss mode, or when the env switch is 0.
+        let pass_boss_hit = ROLE_HOST.load(Ordering::Relaxed) && !dblock::boss_local() && boss_hit_pass();
         if let Some(net) = hit_victim(t as u8, &p)
             && dblock::boss_body_net(net)
         {
-            let n = BOSS_HIT_DROPS.fetch_add(1, Ordering::Relaxed) + 1;
-            if BOSS_HIT_DROP_LOGS.fetch_add(1, Ordering::Relaxed) < 20 {
+            if !pass_boss_hit {
+                let n = BOSS_HIT_DROPS.fetch_add(1, Ordering::Relaxed) + 1;
+                if BOSS_HIT_DROP_LOGS.fetch_add(1, Ordering::Relaxed) < 20 {
+                    log::line(&format!(
+                        "nsession: type {t} hit on boss body netId {net:#x} not applied here (boss HP is mod-synced; {n} dropped)"
+                    ));
+                }
+                continue;
+            }
+            let chr = boss_chr_by_net(net);
+            let hp = chr.and_then(|c| c.hp());
+            let lives = chr.and_then(crate::posture::lives);
+            let entity = chr.and_then(|c| c.entity_id()).unwrap_or(-1);
+            let n = BOSS_HIT_PASSED.fetch_add(1, Ordering::Relaxed) + 1;
+            if BOSS_HIT_PASS_LOGS.fetch_add(1, Ordering::Relaxed) < 80 {
+                let hex: Vec<String> = p.iter().take(32).map(|b| format!("{b:02x}")).collect();
                 log::line(&format!(
-                    "nsession: type {t} hit on boss body netId {net:#x} not applied here (boss HP is mod-synced; {n} dropped)"
+                    "nsession: boss native hit PASS type {t} netId {net:#x} ent {entity} to the game (boss HP still mod-synced; before hp {hp:?} lives {lives:?}; {n} passed): {}",
+                    hex.join(" ")
                 ));
             }
-            continue;
+            if let Ok(mut g) = BOSS_HIT_CHECKS.try_lock()
+                && g.len() < 128
+            {
+                g.push(BossHitCheck {
+                    at: Instant::now(),
+                    due: Instant::now() + Duration::from_millis(150),
+                    net,
+                    t,
+                    entity,
+                    hp,
+                    lives,
+                });
+            }
         }
         evidence("rx", t as u8, &p);
         if t == T_THROW as u32 {
@@ -6372,6 +6464,13 @@ impl Engine {
             if parts.is_empty() { "none".into() } else { parts.join(" | ") }
         ));
         let single = SINGLE_23.swap(0, Ordering::Relaxed);
+        let passed = BOSS_HIT_PASSED.swap(0, Ordering::Relaxed);
+        if passed > 0 {
+            log::line(&format!(
+                "nsession: boss native hits passed to the game (10 s): {passed} (total dropped so far {})",
+                BOSS_HIT_DROPS.load(Ordering::Relaxed)
+            ));
+        }
         // Only meaningful with the recipient wraps patched; without them (max_players = 2) every 23
         // takes this path by design.
         if single > 0 && self.wraps_applied {
@@ -6670,6 +6769,7 @@ fn engine() -> std::sync::MutexGuard<'static, Option<Engine>> {
 /// puppet.rs, every in-world frame (game thread, FrameBegin).
 pub fn tick(f: &Frame) {
     throw_probe::tick();
+    flush_boss_hit_checks();
     ME.store(f.peers.me().slot(), Ordering::Relaxed);
     dblock::frame(f.player.0, f.peers);
     dblock::refresh_boss_bodies(crate::game::now_ms());

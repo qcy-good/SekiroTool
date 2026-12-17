@@ -105,6 +105,9 @@ struct BossDiag {
     target: String,
     at: Option<Instant>,
     changes: u32,
+    /// v1.3.7.0: first time this boss was seen at HP 1 with lives left (native-hit stuck check).
+    hp1_at: Option<Instant>,
+    hp1_warned: bool,
 }
 
 /// Client, per enemy: received records not written yet, and NetAI state.
@@ -1723,7 +1726,21 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
                 format!(" peer{}_hp {hp} peer{}_d {:.1}", p.id.slot(), p.id.slot(), diag_dist(boss_pos, pos))
             })
             .collect();
+        let hp = chr.hp().unwrap_or(-1);
+        let lives = crate::posture::lives(chr).unwrap_or(-1);
         let d = en.boss_diag.entry(id).or_default();
+        if hp == 1 && lives > 0 {
+            let since = *d.hp1_at.get_or_insert(now);
+            if !d.hp1_warned && now.duration_since(since) >= Duration::from_secs(2) {
+                d.hp1_warned = true;
+                log::line(&format!(
+                    "aggro diag: WARNING host boss {id} stuck at HP 1 with lives {lives} for >=2 s (native hit may have blocked deathblow){peer_info}"
+                ));
+            }
+        } else {
+            d.hp1_at = None;
+            d.hp1_warned = false;
+        }
         let changed = d.target != target;
         if changed {
             d.changes = d.changes.saturating_add(1);
@@ -1739,9 +1756,7 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
                 format!("unchanged: {target}")
             };
             log::line(&format!(
-                "aggro diag: host boss {id} hp {} lives {} us_hp {us_hp} us_d {:.1}{peer_info} target {what}",
-                chr.hp().unwrap_or(-1),
-                crate::posture::lives(chr).unwrap_or(-1),
+                "aggro diag: host boss {id} hp {hp} lives {lives} us_hp {us_hp} us_d {:.1}{peer_info} target {what}",
                 diag_dist(boss_pos, us_pos),
             ));
             d.target = target;

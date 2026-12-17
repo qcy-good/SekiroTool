@@ -251,7 +251,10 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.6.9: the 1.3.6.8 call still sat after the native-session early `return`, so it
 /// never ran during the native fight; call it inside that branch too and add host/peer
 /// HP and distance to every line.
-pub const MOD_VERSION: &str = "1.3.6.9";
+/// 1.3.7.0: host lets received native hit packets (21/28) on boss bodies through again
+/// (shared-boss mode) with pass/check logs and HP-1 warning, to test native hit reaction
+/// and aggro; `SEKIRO_COOP_BOSS_HIT_PASS=0` disables the pass-through.
+pub const MOD_VERSION: &str = "1.3.7.0";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

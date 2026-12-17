@@ -1,4 +1,4 @@
-COOP SEKIRO 1.3.6.9 - quick guide
+COOP SEKIRO 1.3.7.0 - quick guide
 ===============================
 By xCløuD (forked from Sekiro Together by Tihvert)
 
