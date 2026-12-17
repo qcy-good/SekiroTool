@@ -1528,6 +1528,12 @@ pub struct BossRules {
     mini_scan_at: Option<Instant>,
     /// The last `learn_copies` scan (a `双倍敌人` copy that never took the gauge).
     last_copy_scan: Option<Instant>,
+    /// Candidates `learn_copies` is watching before learning them: (entity, first position).
+    /// A real copy moves or loses HP; a dormant spare body sits at its spawn at full HP for
+    /// ever (live 2026-12-17 20:13: 1110890 HP 2397 and 1110891 HP 3834 never moved, were
+    /// learned at lives > 0, held 9303 on the client and the host missed both the native
+    /// defeat flow and the Bloodsmoke Ninjutsu unlock).
+    copy_watch: Vec<(i32, [f32; 3])>,
     /// v8.31b: the nearest multi-life enemy within `MINI_NEAR_M` at the last scan, engaged or not:
     /// (entity, distance, lives0, hp, max hp, when). A death next to it counts as a miniboss fight.
     mini_near: Option<(i32, f32, i32, i32, i32, Instant)>,
@@ -1600,9 +1606,20 @@ const STAND_IN_M: f32 = 15.0;
 /// tighter than `STAND_IN_M`, so a coincidental same-HP enemy next to a boss is no copy.
 const COPY_NEAR_M: f32 = 5.0;
 
+/// How far (m) a candidate copy must move from where it was first seen before
+/// `learn_copies` trusts it as a fighting copy instead of a dormant spare body.
+const COPY_MOVE_M: f32 = 0.75;
+
 /// `hp`/`pos` sit on one of `bodies` (max HP, position): the copy test of `learn_copies`.
 fn copy_on_body(hp: i32, pos: [f32; 3], bodies: &[(i32, [f32; 3])]) -> bool {
     bodies.iter().any(|&(bh, bp)| bh == hp && game::distance(bp, pos) <= COPY_NEAR_M)
+}
+
+/// A candidate copy takes part in the fight once it lost HP (`hp < max_hp`) or moved
+/// away from where it was first seen. Dormant spare bodies sit on their spawn at full HP
+/// for ever and must not become stand-ins, or flaghold waits for them for ever.
+fn copy_takes_part(max_hp: i32, hp: i32, first_pos: [f32; 3], pos: [f32; 3]) -> bool {
+    hp < max_hp || game::distance(first_pos, pos) > COPY_MOVE_M
 }
 
 /// The gauge jumped from a table boss to an entity the table does not know: a
@@ -1814,6 +1831,7 @@ impl BossRules {
         self.gauge = None;
         // v8.66: the learned `双倍敌人` stand-ins belong to the world we just left.
         bosses::clear_stand_ins();
+        self.copy_watch.clear();
         // v8.68: so do the boss defeat flags a copy's kill made us hold (flaghold.rs).
         crate::flaghold::clear();
         self.boss_while_alive = false;
@@ -1882,6 +1900,28 @@ impl BossRules {
             // it for ever (live 2026-12-17 00:59: 1110891 never moved or lost HP; 9303 held).
             let Some(lives) = crate::posture::lives(chr) else { continue };
             if lives <= 0 {
+                continue;
+            }
+            // A dormant spare body can also have lives > 0 (live 2026-12-17 20:13: 1110890
+            // lives 2 / 2397 HP and 1110891 lives 1 / 3834 HP, both never moved or lost HP).
+            // Watch a full-HP candidate first and only learn it once it moves or loses HP.
+            let cur_hp = chr.hp().unwrap_or(hp);
+            let first_pos = match self.copy_watch.iter().find(|&&(id, _)| id == e).map(|&(_, p)| p) {
+                Some(p) => p,
+                None => {
+                    self.copy_watch.push((e, pos));
+                    if cur_hp < hp {
+                        pos
+                    } else {
+                        log::line(&format!(
+                            "boss: entity {e} sits on a {} body at full HP {hp} (lives {lives}): watching before learning it as a stand-in",
+                            enc.name
+                        ));
+                        continue;
+                    }
+                }
+            };
+            if !copy_takes_part(hp, cur_hp, first_pos, pos) {
                 continue;
             }
             if bosses::learn_stand_in(e, enc) {
@@ -3595,5 +3635,16 @@ mod tests {
         // A same-HP-looking enemy elsewhere is no copy.
         assert!(!copy_on_body(5182, [COPY_NEAR_M + 1.0, 0.0, 0.0], &bodies));
         assert!(!copy_on_body(5000, [0.0, 0.0, 0.0], &bodies));
+    }
+
+    #[test]
+    fn a_dormant_spare_body_is_not_learned_as_a_copy() {
+        use super::copy_takes_part;
+        let spawn = [-107.8, 54.0, 235.4];
+        // Dormant spare 1110890 at full HP on the same spot for the whole fight.
+        assert!(!copy_takes_part(2397, 2397, spawn, spawn));
+        // A real copy that took one hit or walked away takes part.
+        assert!(copy_takes_part(2397, 2396, spawn, spawn));
+        assert!(copy_takes_part(2397, 2397, spawn, [-106.0, 54.0, 235.4]));
     }
 }

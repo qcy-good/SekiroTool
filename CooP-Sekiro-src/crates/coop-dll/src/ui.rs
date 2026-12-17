@@ -254,7 +254,10 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.7.0: host lets received native hit packets (21/28) on boss bodies through again
 /// (shared-boss mode) with pass/check logs and HP-1 warning, to test native hit reaction
 /// and aggro; `SEKIRO_COOP_BOSS_HIT_PASS=0` disables the pass-through.
-pub const MOD_VERSION: &str = "1.3.7.0";
+/// 1.3.7.1: learn_copies watches full-HP candidates until they move or lose HP, so dormant
+/// spare bodies (1110890 / 1110891) no longer hold 9303; the host gets the native boss
+/// defeat flow and Bloodsmoke Ninjutsu unlock after dying and spectating.
+pub const MOD_VERSION: &str = "1.3.7.1";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.
