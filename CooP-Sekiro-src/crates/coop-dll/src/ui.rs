@@ -246,7 +246,9 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// (that made the client drop its last life early and skip the final deathblow report).
 /// 1.3.6.7: diagnostic build for boss aggro: the host logs each boss's NetAI target
 /// (host player / peer player / enemy / position) on change and every 4 s; no behavior change.
-pub const MOD_VERSION: &str = "1.3.6.7";
+/// 1.3.6.8: same diagnostic now runs in every enemy mode (the live fight used native
+/// session, which bypassed the NetAI path, so 1.3.6.7 only logged after disengage).
+pub const MOD_VERSION: &str = "1.3.6.8";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.
