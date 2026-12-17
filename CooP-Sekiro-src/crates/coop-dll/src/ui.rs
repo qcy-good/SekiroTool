@@ -257,7 +257,11 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// 1.3.7.1: learn_copies watches full-HP candidates until they move or lose HP, so dormant
 /// spare bodies (1110890 / 1110891) no longer hold 9303; the host gets the native boss
 /// defeat flow and Bloodsmoke Ninjutsu unlock after dying and spectating.
-pub const MOD_VERSION: &str = "1.3.7.1";
+/// 1.3.7.2: a boss-fight death with Resurrect on offer now enters live phase B spectating on
+/// the first dead frame (no death screen, no black waiting screen when choosing Die); the
+/// overlay shows `[F9] Resurrect` (public key, also with debug_hotkeys = 0) to open the
+/// game's own death screen and Resurrect.
+pub const MOD_VERSION: &str = "1.3.7.2";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

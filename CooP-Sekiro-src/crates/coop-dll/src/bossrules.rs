@@ -8,10 +8,12 @@
 //!   not run but remembered (state `SPEC_WAITING`, phase A: the death screen stays);
 //!   `release` calls it later through the trampoline.
 //! - `0xA740D0` "create CSDeadStep now?" (phase B, settings `spectate_camera = 1`):
-//!   while `SPEC_B_OK` and the player is dead with no resurrection on offer it
-//!   answers no (state `SPEC_SPECTATE`): no death screen, no penalty yet, the world
-//!   stays and `spectate_cam` puts the camera on the friend. A release lets the
-//!   predicate through again, so the normal death (penalty, screen, reload) follows.
+//!   while `SPEC_B_OK` and the player is dead, it answers no (state `SPEC_SPECTATE`):
+//!   no death screen, no penalty yet, the world stays and `spectate_cam` puts the camera
+//!   on the friend. This includes a death with Resurrect on offer: the live camera starts
+//!   first and `[F9]` opens the game's death screen (`SPEC_RESURRECT`) if the player
+//!   wants to Resurrect. A release lets the predicate through again, so the normal death
+//!   (penalty, screen, reload) follows.
 //! - `0x6D7070` the load request every warp / reload ends in: while we wait dead it is
 //!   not run (live 7.4: a route around the held reload reloaded the host 4 s into phase B).
 //! - `0x689260` system event; `edx == 0xFD2` is HandleBossDefeat.
@@ -86,6 +88,9 @@ const SPEC_WAITING: u8 = 1;
 const SPEC_RELEASING: u8 = 2;
 /// Phase B: dead in the world, no CSDeadStep yet, the camera follows the friend.
 const SPEC_SPECTATE: u8 = 3;
+/// The player pressed `[F9]` in phase B with Resurrect on offer: let the game's CSDeadStep
+/// through so its own death screen appears; the player can Resurrect or Die there.
+const SPEC_RESURRECT: u8 = 4;
 
 static SPEC_STATE: AtomicU8 = AtomicU8::new(SPEC_OFF);
 /// The frame task's verdict: a reload now should be deferred.
@@ -252,6 +257,7 @@ const MENU_DEATH_SCREEN: usize = 173;
 /// No player for this long while waiting = a real load / quit to the menu.
 const NO_PLAYER_MAX: Duration = Duration::from_secs(3);
 const VK_F8: i32 = 0x77;
+const VK_F9: i32 = 0x78;
 
 /// Flag recorder (diagnostics): 10 s before and 3 s after a boss gauge appears.
 const REC_BEFORE: Duration = Duration::from_secs(10);
@@ -303,9 +309,9 @@ extern "C" fn reload_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
             HELD_RELOAD.store(true, Ordering::Release);
             return 0;
         }
-        SPEC_OFF
+        SPEC_OFF | SPEC_RESURRECT
             if SPEC_WANTED.load(Ordering::Acquire)
-                && SPEC_STATE.compare_exchange(SPEC_OFF, SPEC_WAITING, Ordering::AcqRel, Ordering::Acquire).is_ok() =>
+                && SPEC_STATE.compare_exchange(state, SPEC_WAITING, Ordering::AcqRel, Ordering::Acquire).is_ok() =>
         {
             note_call(&RELOAD_DIAG, ret, state, dead, true);
             DEFER_RET.store(ret, Ordering::Relaxed);
@@ -410,9 +416,9 @@ extern "C" fn load_req_detour(a: usize, b: usize, c: usize, d: usize) -> usize {
     // here; the release runs the reload (no arguments) as phase A does.
     if crate::mod_alive()
         && dead
-        && state == SPEC_OFF
+        && matches!(state, SPEC_OFF | SPEC_RESURRECT)
         && SPEC_WANTED.load(Ordering::Acquire)
-        && SPEC_STATE.compare_exchange(SPEC_OFF, SPEC_WAITING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        && SPEC_STATE.compare_exchange(state, SPEC_WAITING, Ordering::AcqRel, Ordering::Acquire).is_ok()
     {
         DEFER_RET.store(caller, Ordering::Relaxed);
         DEFER_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -501,6 +507,7 @@ extern "C" fn dead_step_detour(step: usize) -> bool {
     // log them whichever branch below runs (phase B is off, the reads used to happen only there).
     let window_closed = no_revive_window();
     match SPEC_STATE.load(Ordering::Acquire) {
+        SPEC_RESURRECT => true,
         SPEC_SPECTATE => false,
         SPEC_OFF if SPEC_B_OK.load(Ordering::Acquire) => {
             // v8.47 hybrid: decided from the game's own Resurrect conditions (cached by the
@@ -521,15 +528,16 @@ extern "C" fn dead_step_detour(step: usize) -> bool {
                 cached = if fresh { ELIG_YES } else { ELIG_NO };
                 RES_ELIGIBLE.store(cached, Ordering::Release);
             }
-            let Some(elig) = effective_elig(cached, window_closed, waited) else {
-                return false;
-            };
+            // v1.3.7.2: always phase B while spectating is wanted (also with Resurrect on offer);
+            // no grace wait. `effective_elig` is kept only to label the diagnostic outcome.
+            let elig = effective_elig(cached, window_closed, waited).unwrap_or(ELIG_UNKNOWN);
             let signal = RES_SIGNAL.load(Ordering::Acquire);
-            let d = hybrid_decision(elig, true);
+            let d = hybrid_decision(true);
+            // v1.3.7.2: phase B starts on the first dead frame (live camera, `[F9] Resurrect`
+            // hint when the game's conditions still hold); no death screen here.
             let (ret, outcome) = match d {
                 Hybrid::GameDeath => (true, RES_OUT_GAME),
                 Hybrid::Spectate => {
-                    // Phase B spectate; if the state moved on meanwhile, the game's own death.
                     if SPEC_STATE.compare_exchange(SPEC_OFF, SPEC_SPECTATE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                         SPEC_B_STARTED.store(true, Ordering::Release);
                         PHASE_B_DEATH.store(true, Ordering::Release);
@@ -556,13 +564,16 @@ extern "C" fn dead_step_detour(step: usize) -> bool {
     }
 }
 
-/// Hybrid phase B (v8.47): a death inside a wanted wait gets no CSDeadStep (the world stays
-/// visible, the camera works) when the game's own Resurrect conditions say none is on offer.
-/// Decided at the first dead frame from `resurrect_eligible` (cached while alive, `RES_ELIGIBLE`):
-/// the game's SpEffect signal (110090 / 110093) only appears AFTER the death step exists, so
-/// waiting for it deadlocked (host deaths 2026-10-26: never offered). The signal is only logged.
-/// Eligible: the game's death screen + Resurrect choice. Not eligible: phase B spectate.
-/// Unknown (reads failed): the game's death screen, the safe side.
+/// Hybrid phase B (2026-12-17): a death inside a wanted wait gets no CSDeadStep (the world
+/// stays visible, the camera works) — **also when Resurrect is on offer**. The old rule sent
+/// an eligible death to the game's death screen; choosing "Die" there led to phase A and a
+/// black screen while waiting (v1.3.7.1 live 20:47:48: `resurrect NOT offered` -> phase A ->
+/// screenshot black with "Spectating"). Now the live camera starts first like a second death
+/// after a Resurrect; the overlay shows `[F9] Resurrect`, and pressing it lets the CSDeadStep
+/// through (`SPEC_RESURRECT`) for the game's own death screen/Resurrect choice.
+/// Unknown (reads failed): the same live phase B; `[F9]` is refused unless eligibility reads
+/// true (the death-screen window fields are opened by CSDeadStep itself, so they stay closed
+/// in phase B and are not part of the `[F9]` check).
 const HYBRID_B_LIVE: bool = true;
 
 const SIG_UNDECIDED: u8 = 0;
@@ -581,10 +592,10 @@ enum Hybrid {
     Spectate,
 }
 
-/// The pure decision of the dead-step detour: `elig` (ELIG_*), whether spectating is wanted
-/// (SPEC_B_OK). Never waits.
-fn hybrid_decision(elig: u8, spec_wanted: bool) -> Hybrid {
-    if elig == ELIG_NO && spec_wanted { Hybrid::Spectate } else { Hybrid::GameDeath }
+/// The pure decision of the dead-step detour: with spectating wanted, always phase B
+/// (`Spectate`), even when Resurrect is on offer; without it, the game's own death screen.
+fn hybrid_decision(spec_wanted: bool) -> Hybrid {
+    if spec_wanted { Hybrid::Spectate } else { Hybrid::GameDeath }
 }
 
 /// How long a death with both resurrection window fields closed waits for the game to open
@@ -990,7 +1001,7 @@ fn dead_idle_due(idle: Duration) -> bool {
 /// Does a rest release / wake us? Waiting: always. Otherwise only a dead player (a
 /// rest does nothing for a dead one, so the reload is forced instead).
 fn should_release(state: u8, dead: bool, rest: bool) -> bool {
-    rest && (matches!(state, SPEC_WAITING | SPEC_SPECTATE) || (dead && matches!(state, SPEC_OFF | SPEC_RELEASING)))
+    rest && (matches!(state, SPEC_WAITING | SPEC_SPECTATE) || (dead && matches!(state, SPEC_OFF | SPEC_RELEASING | SPEC_RESURRECT)))
 }
 
 /// The wait is older than `SPECTATE_MAX`.
@@ -1338,12 +1349,15 @@ fn alive_wait_over(state: u8, alive_for: Duration) -> bool {
 /// The overlay line of a wait. Phase A (the death screen) shows nothing of the world: the
 /// camera follows the friend behind it ("spectate sometimes goes to a black screen"), so the
 /// text says what the dark screen is.
-fn wait_overlay(phase_a: bool, name: &str, f8: bool) -> String {
+fn wait_overlay(phase_a: bool, name: &str, resurrect: bool, f8: bool) -> String {
     let mut s = if phase_a {
         format!("Waiting for {name} to end the boss fight\nThe screen stays dark until then; you will revive when it ends")
     } else {
         format!("Spectating {name}")
     };
+    if resurrect {
+        s.push_str(" - [F9] Resurrect");
+    }
     if f8 {
         s.push_str(" - [F8] wake at idol");
     }
@@ -1471,6 +1485,11 @@ pub struct BossRules {
     no_player_since: Option<Instant>,
     // Waiting on the death screen.
     f8_down: bool,
+    /// Edge detector for `[F9] Resurrect` in phase B.
+    f9_down: bool,
+    /// `[F9] Resurrect` is currently on offer (shown in the phase B overlay).
+    resurrect_hint: bool,
+    resurrect_hint_at: Option<Instant>,
     spec_since: Option<Instant>,
     defer_logged: u32,
     defer_log_at: Option<Instant>,
@@ -1751,6 +1770,24 @@ fn postpone_release(
 fn f8_down() -> bool {
     let state = unsafe { GetAsyncKeyState(VK_F8) };
     tuning::debug_hotkeys() && state as u16 & 0x8000 != 0
+}
+
+/// F9 is the public "Resurrect" request while spectating dead in phase B (only works while
+/// the game's Resurrect conditions and window fields are still open). Not gated by debug_hotkeys.
+fn f9_down() -> bool {
+    let state = unsafe { GetAsyncKeyState(VK_F9) };
+    state as u16 & 0x8000 != 0
+}
+
+/// Fresh check before opening the game's death screen: the game's Resurrect conditions still
+/// hold (skill 2000, lock 0, a temporary node / node not blocked, PGD+0x178 clear).
+/// Deliberately does NOT require `no_revive_window()`: the chr window fields (0x212C/0x2138)
+/// are opened by the game's CSDeadStep / death screen, which phase B deliberately suppresses,
+/// so requiring them here would deadlock `[F9]` forever. Letting CSDeadStep through lets the
+/// game open its own window and offer Resurrect (as it did on the first dead frame in v1.3.7.1).
+/// Reads game memory; frame task only.
+fn resurrect_offer_now() -> bool {
+    read_resurrect_eligible() == Some(true)
 }
 
 impl BossRules {
@@ -2143,6 +2180,20 @@ impl BossRules {
         watch_no_revive(dead);
         stale_no_revive_step(alive, in_world_for);
         SPEC_B_OK.store(wanted_if_dead && HYBRID_B_LIVE && cam_mode == tuning::SPECTATE_CAM_PHASE_B, Ordering::Release);
+        // Phase B with Resurrect still possible: refresh the `[F9] Resurrect` hint (and the
+        // F9 handler checks the same condition freshly before opening the game's death screen).
+        if dead && SPEC_STATE.load(Ordering::Acquire) == SPEC_SPECTATE {
+            if self.resurrect_hint_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(250)) {
+                self.resurrect_hint_at = Some(now);
+                self.resurrect_hint = resurrect_offer_now();
+            }
+        } else {
+            self.resurrect_hint_at = None;
+            self.resurrect_hint = false;
+        }
+        let f9 = f9_down();
+        let f9_edge = f9 && !self.f9_down;
+        self.f9_down = f9;
         // v8.15: once per death, on its first frame: the resurrection fields and why a phase A
         // wait did or did not start (live 2026-10-25: a death next to a miniboss with the host
         // alive started none). `dead` here is the same bit that arms SPEC_WANTED.
@@ -2241,7 +2292,19 @@ impl BossRules {
             }
         }
 
-        if self.spectate_step(&mut net, world, peers, &engaged, here, connected, wake, release, now) {
+        // The player opened the game's death screen with [F9] and resurrected.
+        if alive && state_now == SPEC_RESURRECT {
+            log::line("spectate: alive again after [F9] (the game's Resurrect went through)");
+            self.cam.release("resurrected");
+            self.clear_stream_anchor();
+            hand_back("resurrected after [F9]", false);
+            self.overlay = None;
+            self.spec_since = None;
+            self.watch.clear();
+            self.cam_target = None;
+            self.f9_down = false;
+        }
+        if self.spectate_step(&mut net, world, peers, &engaged, here, connected, wake, release, now, f9_edge) {
             return true;
         }
         self.dead_watchdog(dead, now);
@@ -2419,6 +2482,7 @@ impl BossRules {
         wake: bool,
         mut release: Option<&'static str>,
         now: Instant,
+        f9_edge: bool,
     ) -> bool {
         let started_a = SPEC_STARTED.swap(false, Ordering::AcqRel);
         let started_b = SPEC_B_STARTED.swap(false, Ordering::AcqRel);
@@ -2586,6 +2650,28 @@ impl BossRules {
 
         match SPEC_STATE.load(Ordering::Acquire) {
             SPEC_WAITING | SPEC_SPECTATE => {
+                // Phase B, Resurrect still on offer, [F9]: let the game's CSDeadStep through so
+                // its own death screen appears and the player can Resurrect normally.
+                if SPEC_STATE.load(Ordering::Acquire) == SPEC_SPECTATE && f9_edge {
+                    if main_player_hp().is_some_and(|hp| hp <= 0) && resurrect_offer_now() {
+                        if SPEC_STATE
+                            .compare_exchange(SPEC_SPECTATE, SPEC_RESURRECT, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            log::line("spectate: [F9] Resurrect: opening the game's death screen (Resurrect still available)");
+                            self.cam.release("resurrect key");
+                            self.clear_stream_anchor();
+                            self.overlay = None;
+                            self.watch.clear();
+                            self.cam_target = None;
+                            send(net, world::EV_DOWN, 0, 0);
+                            return false;
+                        }
+                    } else {
+                        log::line("spectate: [F9] pressed, but Resurrect is no longer on offer; staying on the live camera");
+                        notice("回生窗口已关闭".to_string(), 3);
+                    }
+                }
                 let defers = DEFER_COUNT.load(Ordering::Relaxed);
                 if defers != 0
                     && defers != self.defer_logged && self.defer_log_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
@@ -2621,6 +2707,7 @@ impl BossRules {
                 self.overlay = Some(wait_overlay(
                     SPEC_STATE.load(Ordering::Acquire) == SPEC_WAITING && !self.cam.is_engaged(),
                     &name,
+                    self.resurrect_hint,
                     tuning::debug_hotkeys(),
                 ));
 
@@ -3229,13 +3316,11 @@ impl BossRules {
 mod tests {
     #[test]
     fn hybrid_decision_table() {
-        use super::{Hybrid::*, hybrid_decision as d, *};
-        assert_eq!(d(ELIG_YES, true), GameDeath);
-        assert_eq!(d(ELIG_YES, false), GameDeath);
-        assert_eq!(d(ELIG_NO, true), Spectate);
-        assert_eq!(d(ELIG_NO, false), GameDeath);
-        assert_eq!(d(ELIG_UNKNOWN, true), GameDeath);
-        assert_eq!(d(ELIG_UNKNOWN, false), GameDeath);
+        use super::{Hybrid::*, hybrid_decision as d};
+        // With spectating wanted, always phase B (live camera) — also with Resurrect on offer;
+        // [F9] opens the game's death screen from there.
+        assert_eq!(d(true), Spectate);
+        assert_eq!(d(false), GameDeath);
     }
 
     #[test]
@@ -3577,10 +3662,11 @@ mod tests {
 
     #[test]
     fn phase_a_says_the_screen_is_dark() {
-        assert_eq!(wait_overlay(false, "Kuro", false), "Spectating Kuro");
-        assert!(wait_overlay(true, "Kuro", false).contains("stays dark"));
-        assert!(wait_overlay(true, "Kuro", false).contains("will revive"));
-        assert!(wait_overlay(true, "Kuro", true).ends_with("[F8] wake at idol"));
+        assert_eq!(wait_overlay(false, "Kuro", false, false), "Spectating Kuro");
+        assert_eq!(wait_overlay(false, "Kuro", true, false), "Spectating Kuro - [F9] Resurrect");
+        assert!(wait_overlay(true, "Kuro", false, false).contains("stays dark"));
+        assert!(wait_overlay(true, "Kuro", false, false).contains("will revive"));
+        assert!(wait_overlay(true, "Kuro", false, true).ends_with("[F8] wake at idol"));
     }
 
     #[test]

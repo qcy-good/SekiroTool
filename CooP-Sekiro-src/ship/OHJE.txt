@@ -1,4 +1,4 @@
-COOP SEKIRO 1.3.7.1 (by xCløuD, forked from Sekiro Together / Tihvert) - ohje pelaajille
+COOP SEKIRO 1.3.7.2 (by xCløuD, forked from Sekiro Together / Tihvert) - ohje pelaajille
 ==========================================================
 
 MONIPELI 2-6 PELAAJAA: yksi pelaaja on host, kaikki muut liittyvat hostin
@@ -149,6 +149,9 @@ elavien pelaajien valilla: hiiren sivunappi X1 (spectate_switch_key, oletus
 (pelaajajarjestys tunnuksen mukaan). Jos katsottu pelaaja kuolee tai yhteys
 katkeaa, kamera siirtyy heti toiseen elavaan. Hienosaato: spectate_orbit_speed,
 spectate_lock_height, spectate_recenter_s.
+Jos sinulla on heratys (Resurrect) kaytettavissa, ruudulla naytaa `[F9] Resurrect`:
+paina F9 avataksesi pelin oman kuolinruudun ja valitaksesi heratyksen. Ilman F9
+jatkat suoraa katsomista (ei mustaa kuolinruutua).
 
 PARTY-HP-PALKIT: jokaisella muulla pelaajalla on oma HP-palkki
 (party_hp_bars = 1). party_hp_position = head (palkki pelaajan nimikyltin
