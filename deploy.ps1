@@ -29,7 +29,7 @@ $root = $PSScriptRoot
 # (Windows PowerShell 5.1 reads BOM-less scripts as ANSI).
 $CN_SAVE     = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x5B58, 0x6863, 0x7BA1, 0x7406, 0x5668))
 $CN_LAUNCHER = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x6A21, 0x7EC4, 0x542F, 0x52A8, 0x5668))
-$CN_BOSSDOUBLE = ([string]::Join('', [char[]]@(0x4E3B, 0x7EBF))) + 'Boss' + ([string]::Join('', [char[]]@(0x53CC, 0x500D)))
+$CN_BOSSDOUBLE = ([string]::Join('', [char[]]@(0x5168))) + 'Boss' + ([string]::Join('', [char[]]@(0x5168, 0x7CBE, 0x82F1, 0x53CC, 0x500D)))
 
 # id -> project (source dir name = default config key), build output, deployed file name
 # Dir = $true means Src is a folder synced into the target folder itself.
