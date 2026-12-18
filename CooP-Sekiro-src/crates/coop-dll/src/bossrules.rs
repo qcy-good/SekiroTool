@@ -280,6 +280,10 @@ const DATA_SECTION_LEN: usize = 0x44FF60;
 /// screen, it has to show up in this object.
 const MENU_SYS_PTR_RVA: usize = 0x3D67410;
 const MENU_SYS_MAX_LEN: usize = 0x140000;
+/// v1.3.7.19: the MenuMan heap object itself (`*(base+0x3D67408)`, state array at `+0x20`).
+/// Diffed like `.data` and the menu system object, so its other fields (0x2d0/0x2d4 hide
+/// flags, 0x1FB0 dialog ctrl, whatever else) also show up in the alive/dead diff.
+const MENU_MAN_MAX_LEN: usize = 0x40000;
 /// `0x8C6BF0(cl)`: the game's own post-death menu restore (CSDeadStep state 6 calls it with 1):
 /// writes MenuMan+0x2d4 = (cl == 0).
 const MENU_RESTORE_FN_RVA: usize = 0x8C6BF0;
@@ -1185,6 +1189,7 @@ struct RegionDiff {
 
 static DATA_DIFF: Mutex<Option<RegionDiff>> = Mutex::new(None);
 static MENU_DIFF: Mutex<Option<RegionDiff>> = Mutex::new(None);
+static MENU_MAN_DIFF: Mutex<Option<RegionDiff>> = Mutex::new(None);
 
 fn data_snapshot() -> Option<(usize, Vec<u8>)> {
     let base = module_base() + DATA_SECTION_RVA;
@@ -1192,16 +1197,16 @@ fn data_snapshot() -> Option<(usize, Vec<u8>)> {
     game::read_bytes(base, &mut buf).then_some((base, buf))
 }
 
-/// The menu system object (`*(base+0x3D67410)`), read in 4 KB chunks until a page fails or
-/// the cap is reached, so a shorter object just gives a shorter snapshot.
-fn menu_snapshot() -> Option<(usize, Vec<u8>)> {
-    let base = read_ptr(module_base() + MENU_SYS_PTR_RVA)?;
+/// A heap object read in 4 KB chunks until a page fails or the cap is reached, so a
+/// shorter object just gives a shorter snapshot.
+fn heap_snapshot(ptr: Option<usize>, max: usize) -> Option<(usize, Vec<u8>)> {
+    let base = ptr?;
     if base < 0x10000 || base >= 0x0000_7FFF_FFFF_0000 {
         return None;
     }
     let mut out = Vec::new();
-    while out.len() < MENU_SYS_MAX_LEN {
-        let n = (MENU_SYS_MAX_LEN - out.len()).min(0x1000);
+    while out.len() < max {
+        let n = (max - out.len()).min(0x1000);
         let mut buf = vec![0u8; n];
         if !game::read_bytes(base + out.len(), &mut buf) {
             break;
@@ -1209,6 +1214,16 @@ fn menu_snapshot() -> Option<(usize, Vec<u8>)> {
         out.extend_from_slice(&buf);
     }
     (out.len() >= 0x1000).then_some((base, out))
+}
+
+/// The menu system object (`*(base+0x3D67410)`).
+fn menu_snapshot() -> Option<(usize, Vec<u8>)> {
+    heap_snapshot(read_ptr(module_base() + MENU_SYS_PTR_RVA), MENU_SYS_MAX_LEN)
+}
+
+/// The MenuMan object (`*(base+0x3D67408)`).
+fn menu_man_snapshot() -> Option<(usize, Vec<u8>)> {
+    heap_snapshot(read_ptr(module_base() + MENU_MAN_RVA), MENU_MAN_MAX_LEN)
 }
 
 /// Changed runs of two snapshots; `rva_base` is added to the printed offset (the module RVA
@@ -1356,12 +1371,43 @@ fn region_mark_restore(
 fn data_diff_step(dead: bool, wanted: bool) {
     region_step(&DATA_DIFF, data_snapshot, "data", DATA_SECTION_RVA, dead, wanted);
     region_step(&MENU_DIFF, menu_snapshot, "menu", 0, dead, wanted);
+    region_step(&MENU_MAN_DIFF, menu_man_snapshot, "menuman", 0, dead, wanted);
 }
 
 /// Snapshot right before `restore_live_world` writes anything (the death screen is fully up).
 fn data_diff_mark_restore() {
     region_mark_restore(&DATA_DIFF, data_snapshot, "data", DATA_SECTION_RVA);
     region_mark_restore(&MENU_DIFF, menu_snapshot, "menu", 0);
+    region_mark_restore(&MENU_MAN_DIFF, menu_man_snapshot, "menuman", 0);
+}
+
+/// v1.3.7.19: watch the CSDeadStep wrapper and its inner object every frame while dead.
+/// Logs one line whenever their first dwords change, so the log shows the step's own state
+/// machine sequence (state field, counters, refs) without hooking its handlers; after the
+/// wrapper is destroyed it logs that too.
+fn dead_step_trace(dead: bool, wanted: bool) {
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    if !dead || !wanted {
+        if let Ok(mut g) = LAST.lock() {
+            *g = None;
+        }
+        return;
+    }
+    let step = INGAME_STEP.load(Ordering::Acquire);
+    let w = if step != 0 { read_ptr(step + DEAD_STEP_SLOT) } else { None };
+    let line = match w {
+        Some(w) => {
+            let inner = read_ptr(w + 0x20).unwrap_or(0);
+            let inner_words = if inner != 0 { words_hex(inner, 16) } else { String::from("-") };
+            format!("wrapper {w:#x} [{}] inner {inner:#x} [{}]", words_hex(w, 8), inner_words)
+        }
+        None => format!("no wrapper (InGameStep {step:#x})"),
+    };
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.as_deref() != Some(line.as_str()) {
+        log::line(&format!("death-step trace: {line}"));
+        *last = Some(line);
+    }
 }
 
 /// v1.3.7.9: once every 5 s while waiting dead, dump what drives the death visual on this
@@ -1521,6 +1567,12 @@ fn restore_live_world() {
                     words_hex(w, 0x50 / 4),
                     words_hex(inner, 0xC0 / 4)
                 ));
+                // v1.3.7.19: the objects the inner points at (vtables/fields), first 12 dwords.
+                for (name, off) in [("inner+0x28", 0x28usize), ("inner+0x60", 0x60), ("inner+0x90", 0x90), ("inner+0xB8", 0xB8)] {
+                    if let Some(p) = read_ptr(inner + off).filter(|p| *p >= 0x10000 && *p < 0x0000_7FFF_FFFF_0000) {
+                        step_info.push_str(&format!(", {name}->{p:#x} [{}]", words_hex(p, 12)));
+                    }
+                }
             }
             if vt == base + DEAD_STEP_WRAPPER_VTABLE_RVA {
                 if st != Some(3) {
@@ -2454,6 +2506,7 @@ impl BossRules {
         }
         death_visual_diag(dead, wanted_now);
         data_diff_step(dead, wanted_now);
+        dead_step_trace(dead, wanted_now);
     }
 
     fn clear_stream_anchor(&mut self) {
