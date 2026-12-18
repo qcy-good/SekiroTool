@@ -273,6 +273,10 @@ const MENU_RESTORE_FN_RVA: usize = 0x8C6BF0;
 /// `0x8C6BB0(cl)`: normal menu update (`0xA76591`) calls it with 1 before showing the world;
 /// writes MenuMan+0x2d0 = (cl == 0). While MenuMan+0x2d0/0x2d4 are non-zero the screen stays black.
 const MENU_SHOW_FLAG_FN_RVA: usize = 0x8C6BB0;
+/// `void (u32 id, i32 v)`: MenuMan state `id` = v (`MenuMan + 0x20 + 4*id`). The same setter
+/// dialog.rs uses; calling it also lets the menu system tear down the UI it opened, which a
+/// plain array write does not (live 2026-12-18 19:03: 172/173 read 0 while 死 stayed).
+const SET_MENU_STATE_RVA: usize = 0x8C68B0;
 /// Second "hide the world" byte read by the normal menu update `0xA76591`:
 /// `if byte[0x3EA0D70] != 0 || byte[0x3D8A051] != 0 { 0x8C6BF0(0); }`.
 const SECOND_FLAG_RVA: usize = 0x3D8A051;
@@ -1057,6 +1061,12 @@ fn phase_b_surface_bad(active: u8, state0: i32, art: i32, screen: i32, f2d0: i32
     active != 0 || state0 != 1 || art != 0 || screen != 0 || f2d0 != 0 || f2d4 != 0
 }
 
+/// Frames in phase B whose MenuMan death art / screen were non-zero when we looked, and how
+/// many of those we cleared. Equal counters = the game only opens them once; a growing
+/// `ART_SEEN` far above `ART_CLEARED` = it re-opens them every frame (v1.3.7.11).
+static ART_SEEN: AtomicU32 = AtomicU32::new(0);
+static ART_CLEARED: AtomicU32 = AtomicU32::new(0);
+
 fn enforce_phase_b_death_surface() {
     static FIXES: AtomicU32 = AtomicU32::new(0);
     static LOGS: AtomicU32 = AtomicU32::new(0);
@@ -1069,6 +1079,9 @@ fn enforce_phase_b_death_surface() {
     let screen = game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0);
     let f2d0 = game::read::<i32>(m + 0x2d0).unwrap_or(0);
     let f2d4 = game::read::<i32>(m + 0x2d4).unwrap_or(0);
+    if art != 0 || screen != 0 {
+        ART_SEEN.fetch_add(1, Ordering::Relaxed);
+    }
     if !phase_b_surface_bad(active, state0, art, screen, f2d0, f2d4) {
         return;
     }
@@ -1080,9 +1093,11 @@ fn enforce_phase_b_death_surface() {
     }
     if art != 0 {
         game::write(m + MENU_STATES + 4 * MENU_DEATH_ART, 0i32);
+        ART_CLEARED.fetch_add(1, Ordering::Relaxed);
     }
     if screen != 0 {
         game::write(m + MENU_STATES + 4 * MENU_DEATH_SCREEN, 0i32);
+        ART_CLEARED.fetch_add(1, Ordering::Relaxed);
     }
     if f2d0 != 0 {
         let show_fn: extern "C" fn(u8) = unsafe { std::mem::transmute(base + MENU_SHOW_FLAG_FN_RVA) };
@@ -1128,6 +1143,18 @@ fn death_visual_diag(dead: bool, wanted: bool) {
             game::read::<i32>(m + 0x2d4).unwrap_or(-1),
         ]
     });
+    // v1.3.7.11: every menu id that is still open, so a log names whatever keeps the death
+    // screen on screen when 172/173 read 0.
+    let open_ids: Vec<String> = read_ptr(base + MENU_MAN_RVA)
+        .map(|m| {
+            (0..=180u32)
+                .filter_map(|id| {
+                    let v = game::read::<i32>(m + MENU_STATES + 4 * id as usize)?;
+                    (v != 0).then(|| format!("{id}={v}"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let sp = game::player().map(|p| {
         let ids = crate::statelog::sp_ids(p.0);
         (
@@ -1137,11 +1164,14 @@ fn death_visual_diag(dead: bool, wanted: bool) {
         )
     });
     log::line(&format!(
-        "death-visual diag: state {}, phase B {}, suppress {}, active {}, MenuMan 0/172/173/2d0/2d4 {menu:?}, death SpEffect 8002/8007/hp present {sp:?}",
+        "death-visual diag: state {}, phase B {}, suppress {}, active {}, MenuMan 0/172/173/2d0/2d4 {menu:?}, open ids [{ids}], 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}",
         SPEC_STATE.load(Ordering::Acquire),
         PHASE_B_DEATH.load(Ordering::Acquire),
         suppress_death_visuals(),
-        active
+        active,
+        ids = open_ids.join(" "),
+        seen = ART_SEEN.load(Ordering::Relaxed),
+        cleared = ART_CLEARED.load(Ordering::Relaxed)
     ));
 }
 
@@ -1240,6 +1270,13 @@ fn restore_live_world() {
     // renderer keeps the world hidden even though the death step is gone.
     let show_fn: extern "C" fn(u8) = unsafe { std::mem::transmute(base + MENU_SHOW_FLAG_FN_RVA) };
     show_fn(1);
+    // v1.3.7.11: closing the death art through the game's own state setter, not just by
+    // writing the array. Live 2026-12-18 19:03: the array read 172 = 0 / 173 = 0 the whole
+    // phase B wait, yet the red 死 DEATH stayed on the host's screen, so the UI object that
+    // draws it is only torn down by the setter's own close path.
+    let set_state: extern "C" fn(u32, i32) = unsafe { std::mem::transmute(base + SET_MENU_STATE_RVA) };
+    set_state(MENU_DEATH_ART as u32, 0);
+    set_state(MENU_DEATH_SCREEN as u32, 0);
     let menu_now = read_ptr(base + MENU_MAN_RVA).map(|m| {
         let loaded = game::write(m + MENU_STATES, 1i32);
         let art = game::write(m + MENU_STATES + 4 * MENU_DEATH_ART, 0i32);
