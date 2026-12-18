@@ -275,6 +275,11 @@ const DEAD_STATE_TABLE_RVA: usize = 0x3EA0D80;
 /// 21:44 log), so the screen is drawn from something we have not looked at yet.
 const DATA_SECTION_RVA: usize = 0x3AF9000;
 const DATA_SECTION_LEN: usize = 0x44FF60;
+/// v1.3.7.18: `*(base+0x3D67410)` = the game's menu system object (heap; notes §26: the dialog
+/// job `0x140DEA010` is built on it). If CSDeadStep state 1 made a menu job for the death
+/// screen, it has to show up in this object.
+const MENU_SYS_PTR_RVA: usize = 0x3D67410;
+const MENU_SYS_MAX_LEN: usize = 0x140000;
 /// `0x8C6BF0(cl)`: the game's own post-death menu restore (CSDeadStep state 6 calls it with 1):
 /// writes MenuMan+0x2d4 = (cl == 0).
 const MENU_RESTORE_FN_RVA: usize = 0x8C6BF0;
@@ -1156,13 +1161,18 @@ fn menu_state_desc(base: usize) -> String {
     format!("hdr {hdr:?} g {g:?} g88 {g88} ids [{ids}]")
 }
 
-/// v1.3.7.16: `.data` snapshot diff. `alive_cur` is the last 1 s sample taken while alive,
-/// `alive_prev` the one before it (bytes that differ between two alive samples are skipped as
-/// volatile). One snapshot each on the first dead frame, right before `restore_live_world`
-/// (the death screen is up) and in the phase B wait; every diff logs its changed runs as
-/// `+rva len B old->new` (first 8 bytes of the run).
+/// v1.3.7.16/18: snapshot diff of one memory region. `alive_cur` is the last 1 s sample taken
+/// while alive, `alive_prev` the one before it (bytes that differ between two alive samples
+/// are skipped as volatile). One snapshot each on the first dead frame, right before
+/// `restore_live_world` (the death screen is up) and in the phase B wait; every diff logs
+/// ALL its changed runs as `+off len B old->new` (first 8 bytes of the run).
+/// v1.3.7.18: a second region is the menu system object on the heap (`*(base+0x3D67410)`),
+/// where menu jobs (dialog, and maybe the death screen's) are built. `.data` alone showed no
+/// pointer change and nothing in MenuMan on the first dead frame (2026-12-18 22:21 log), so
+/// the screen's switch, if it is a heap object, has to show up here.
 #[derive(Default)]
-struct DataDiff {
+struct RegionDiff {
+    base: usize,
     alive_prev: Vec<u8>,
     alive_cur: Vec<u8>,
     alive_at_ms: u64,
@@ -1173,39 +1183,62 @@ struct DataDiff {
     logged_phase_b: bool,
 }
 
-static DATA_DIFF: Mutex<Option<DataDiff>> = Mutex::new(None);
+static DATA_DIFF: Mutex<Option<RegionDiff>> = Mutex::new(None);
+static MENU_DIFF: Mutex<Option<RegionDiff>> = Mutex::new(None);
 
-fn data_snapshot() -> Option<Vec<u8>> {
+fn data_snapshot() -> Option<(usize, Vec<u8>)> {
+    let base = module_base() + DATA_SECTION_RVA;
     let mut buf = vec![0u8; DATA_SECTION_LEN];
-    game::read_bytes(module_base() + DATA_SECTION_RVA, &mut buf).then_some(buf)
+    game::read_bytes(base, &mut buf).then_some((base, buf))
 }
 
-/// Changed runs of two snapshots. Bytes that changed between `alive` and `prev_alive` too
-/// (volatile while alive) are ignored. A run may bridge up to one unchanged byte.
-fn data_diff_runs(alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, max_runs: usize) -> (usize, String) {
+/// The menu system object (`*(base+0x3D67410)`), read in 4 KB chunks until a page fails or
+/// the cap is reached, so a shorter object just gives a shorter snapshot.
+fn menu_snapshot() -> Option<(usize, Vec<u8>)> {
+    let base = read_ptr(module_base() + MENU_SYS_PTR_RVA)?;
+    if base < 0x10000 || base >= 0x0000_7FFF_FFFF_0000 {
+        return None;
+    }
+    let mut out = Vec::new();
+    while out.len() < MENU_SYS_MAX_LEN {
+        let n = (MENU_SYS_MAX_LEN - out.len()).min(0x1000);
+        let mut buf = vec![0u8; n];
+        if !game::read_bytes(base + out.len(), &mut buf) {
+            break;
+        }
+        out.extend_from_slice(&buf);
+    }
+    (out.len() >= 0x1000).then_some((base, out))
+}
+
+/// Changed runs of two snapshots; `rva_base` is added to the printed offset (the module RVA
+/// for `.data`, 0 for the heap object). Bytes that changed between `alive` and `prev_alive`
+/// too (volatile while alive) are ignored. A run may bridge one unchanged byte.
+fn diff_runs(alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, rva_base: usize, max_runs: usize) -> (usize, String) {
+    let len = alive.len().min(other.len());
     let differs = |i: usize| {
         if alive[i] == other[i] {
             return false;
         }
         match prev_alive {
-            Some(p) => p[i] == alive[i],
-            None => true,
+            Some(p) if i < p.len() => p[i] == alive[i],
+            _ => true,
         }
     };
     let mut runs = 0usize;
     let mut out = String::new();
     let mut i = 0usize;
-    while i < DATA_SECTION_LEN {
+    while i < len {
         if !differs(i) {
             i += 1;
             continue;
         }
         let start = i;
         let mut end = i + 1;
-        while end < DATA_SECTION_LEN {
+        while end < len {
             if differs(end) {
                 end += 1;
-            } else if end + 2 < DATA_SECTION_LEN && !differs(end + 1) && differs(end + 2) {
+            } else if end + 2 < len && !differs(end + 1) && differs(end + 2) {
                 end += 3;
             } else {
                 break;
@@ -1218,29 +1251,38 @@ fn data_diff_runs(alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, max_run
             let old: String = alive[start..start + n].iter().map(|b| format!("{b:02x}")).collect();
             let new: String = other[start..start + n].iter().map(|b| format!("{b:02x}")).collect();
             let dots = if len > 8 { ".." } else { "" };
-            out.push_str(&format!("+{:#x} {len}B {old}{dots}->{new}{dots}; ", DATA_SECTION_RVA + start));
+            out.push_str(&format!("+{:#x} {len}B {old}{dots}->{new}{dots}; ", rva_base + start));
         }
         i = end;
     }
     (runs, out)
 }
 
-fn data_diff_line(label: &str, alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, max_runs: usize) {
-    let (runs, text) = data_diff_runs(alive, other, prev_alive, max_runs);
+fn diff_line(tag: &str, label: &str, alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, rva_base: usize, max_runs: usize) {
+    let (runs, text) = diff_runs(alive, other, prev_alive, rva_base, max_runs);
     let more = if runs > max_runs { format!(" (+{} more)", runs - max_runs) } else { String::new() };
-    log::line(&format!("death-data diff {label}: {runs} changed run(s): {text}{more}"));
+    log::line(&format!("death-{tag} diff {label}: {runs} changed run(s): {text}{more}"));
 }
 
-/// Called every frame from `die_restore_step` (after `death_visual_diag`).
-fn data_diff_step(dead: bool, wanted: bool) {
+/// The alive/dead/restore/phase B state machine of one region. `max_runs = usize::MAX`
+/// prints every changed run (v1.3.7.18: nothing is cut off any more).
+fn region_step(
+    slot: &Mutex<Option<RegionDiff>>,
+    snap: fn() -> Option<(usize, Vec<u8>)>,
+    tag: &str,
+    rva_base: usize,
+    dead: bool,
+    wanted: bool,
+) {
     let now = mono_ms();
-    let Ok(mut guard) = DATA_DIFF.lock() else { return };
-    let st = guard.get_or_insert_with(DataDiff::default);
+    let Ok(mut guard) = slot.lock() else { return };
+    let st = guard.get_or_insert_with(RegionDiff::default);
     if !dead || !wanted {
         if now.saturating_sub(st.alive_at_ms) >= 1000 {
             st.alive_at_ms = now;
-            if let Some(s) = data_snapshot() {
-                st.alive_prev = std::mem::replace(&mut st.alive_cur, s);
+            if let Some((base, bytes)) = snap() {
+                st.base = base;
+                st.alive_prev = std::mem::replace(&mut st.alive_cur, bytes);
                 st.dead.clear();
                 st.restore.clear();
                 st.restore_at_ms = 0;
@@ -1253,10 +1295,20 @@ fn data_diff_step(dead: bool, wanted: bool) {
     if st.alive_cur.is_empty() {
         return;
     }
-    let prev = if st.alive_prev.len() == DATA_SECTION_LEN { Some(st.alive_prev.as_slice()) } else { None };
+    let prev = if st.alive_prev.len() == st.alive_cur.len() { Some(st.alive_prev.as_slice()) } else { None };
     if st.dead.is_empty() {
-        if let Some(s) = data_snapshot() {
-            data_diff_line("alive->first dead frame", &st.alive_cur, &s, prev, 32);
+        if let Some((base, s)) = snap() {
+            if base == st.base && s.len() == st.alive_cur.len() {
+                diff_line(tag, "alive->first dead frame", &st.alive_cur, &s, prev, rva_base, usize::MAX);
+            } else {
+                log::line(&format!(
+                    "death-{tag} diff skipped (base/len moved {:#x}/{} -> {:#x}/{})",
+                    st.base,
+                    st.alive_cur.len(),
+                    base,
+                    s.len()
+                ));
+            }
             st.dead = s;
         }
         return;
@@ -1264,32 +1316,52 @@ fn data_diff_step(dead: bool, wanted: bool) {
     if suppress_death_visuals() && !st.logged_phase_b && st.restore_at_ms != 0
         && now.saturating_sub(st.restore_at_ms) >= 2500
     {
-        if let Some(s) = data_snapshot() {
-            st.logged_phase_b = true;
-            data_diff_line("alive->phase B wait", &st.alive_cur, &s, prev, 32);
-            if !st.restore.is_empty() {
-                data_diff_line("chose Die->phase B wait", &st.restore, &s, None, 16);
+        if let Some((base, s)) = snap() {
+            if base == st.base && s.len() == st.alive_cur.len() {
+                st.logged_phase_b = true;
+                diff_line(tag, "alive->phase B wait", &st.alive_cur, &s, prev, rva_base, usize::MAX);
+                if st.restore.len() == s.len() {
+                    diff_line(tag, "chose Die->phase B wait", &st.restore, &s, None, rva_base, usize::MAX);
+                }
             }
         }
     }
 }
 
-/// Snapshot right before `restore_live_world` writes anything (the death screen is fully up).
-fn data_diff_mark_restore() {
-    let Ok(mut guard) = DATA_DIFF.lock() else { return };
+fn region_mark_restore(
+    slot: &Mutex<Option<RegionDiff>>,
+    snap: fn() -> Option<(usize, Vec<u8>)>,
+    tag: &str,
+    rva_base: usize,
+) {
+    let Ok(mut guard) = slot.lock() else { return };
     let Some(st) = guard.as_mut() else { return };
     if st.alive_cur.is_empty() || st.logged_restore {
         return;
     }
-    let Some(s) = data_snapshot() else { return };
+    let Some((base, s)) = snap() else { return };
     st.logged_restore = true;
     st.restore_at_ms = mono_ms();
-    let prev = if st.alive_prev.len() == DATA_SECTION_LEN { Some(st.alive_prev.as_slice()) } else { None };
-    data_diff_line("alive->chose Die (before restore)", &st.alive_cur, &s, prev, 32);
-    if st.dead.len() == DATA_SECTION_LEN {
-        data_diff_line("first dead frame->chose Die", &st.dead, &s, None, 16);
+    if base == st.base && s.len() == st.alive_cur.len() {
+        let prev = if st.alive_prev.len() == st.alive_cur.len() { Some(st.alive_prev.as_slice()) } else { None };
+        diff_line(tag, "alive->chose Die (before restore)", &st.alive_cur, &s, prev, rva_base, usize::MAX);
+        if st.dead.len() == s.len() {
+            diff_line(tag, "first dead frame->chose Die", &st.dead, &s, None, rva_base, usize::MAX);
+        }
     }
     st.restore = s;
+}
+
+/// Called every frame from `die_restore_step` (after `death_visual_diag`).
+fn data_diff_step(dead: bool, wanted: bool) {
+    region_step(&DATA_DIFF, data_snapshot, "data", DATA_SECTION_RVA, dead, wanted);
+    region_step(&MENU_DIFF, menu_snapshot, "menu", 0, dead, wanted);
+}
+
+/// Snapshot right before `restore_live_world` writes anything (the death screen is fully up).
+fn data_diff_mark_restore() {
+    region_mark_restore(&DATA_DIFF, data_snapshot, "data", DATA_SECTION_RVA);
+    region_mark_restore(&MENU_DIFF, menu_snapshot, "menu", 0);
 }
 
 /// v1.3.7.9: once every 5 s while waiting dead, dump what drives the death visual on this
