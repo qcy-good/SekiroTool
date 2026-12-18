@@ -1718,9 +1718,17 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
     // client: us + the host's remote).
     let mut people: Vec<(String, Option<[f32; 3]>)> = vec![("us".to_string(), us_pos)];
     for p in peers.iter() {
-        let pos = p.native.and_then(|c| c.position()).or_else(|| p.snapshot.map(|s| s.pos));
+        let native_pos = p.native.and_then(|c| c.position());
+        let snap_pos = p.snapshot.map(|s| s.pos);
         let label = if p.id.is_host() { "host".to_string() } else { format!("peer{}", p.id.slot()) };
-        people.push((label, pos));
+        people.push((label.clone(), native_pos.or(snap_pos)));
+        // v1.3.7.17: the boss aims at the pinned remote (a snapshot `NATIVE_POS_DELAY_MS`
+        // = 130 ms old + the network one-way + up to one snapshot interval). The newest
+        // snapshot position is the closest we have to where the peer really is now; the
+        // angle gap between `peerN` (pinned) and `peerN_snap` is the lag the boss adds.
+        if native_pos.is_some() && snap_pos.is_some() {
+            people.push((format!("{label}_snap"), snap_pos));
+        }
     }
     for &(id, chr) in &list {
         let facing = facing_due.then(|| diag_facing_desc(chr, &people));
