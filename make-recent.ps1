@@ -7,7 +7,7 @@
 #
 # Derived artifacts, one source (git log):
 #   1. the "recent changes" block inside 交接文档.md (container scope, last N);
-#   2. the "recent changes" block inside docs\handover\<unit>\交接文档.md
+#   2. the "recent changes" block inside docs\handover\<unit>\单元交接页.md
 #      (that unit's commits, last N);
 #   3. docs\变更索引.md (container scope full list);
 #   4. docs\handover\<unit>\变更索引.md (that unit's full list).
@@ -116,12 +116,12 @@ Add-IndexTarget (Join-Path $root 'docs\变更索引.md') 'docs\变更索引.md' 
 foreach ($u in $units) {
     $dirRel = 'docs\handover\' + $u.Path
     $dir = Join-Path $root $dirRel
-    Add-BlockTarget (Join-Path $dir '交接文档.md') ($dirRel + '\交接文档.md') $unitEntries[$u.Id]
+    Add-BlockTarget (Join-Path $dir '单元交接页.md') ($dirRel + '\单元交接页.md') $unitEntries[$u.Id]
     Add-IndexTarget (Join-Path $dir '变更索引.md') ($dirRel + '\变更索引.md') @(
         ('# 变更索引 · {0}（自动生成，勿手改）' -f $u.Id),
         '',
         ('> 由 `make-recent.ps1` 从 `git log` 生成：只收提交标题 scope 为本单元 id（`{0}`）的提交；时间取提交的作者时间（北京时间），按时间倒序，持续累加。' -f $u.Id),
-        '> 本单元最近 10 条同时显示在同目录 `交接文档.md`；跨单元的容器级改动见根目录 `交接文档.md` 与 `docs\变更索引.md`；每版细节见本单元 `CHANGELOG.md`。'
+        '> 本单元最近 10 条同时显示在同目录 `单元交接页.md`；跨单元的容器级改动见根目录 `交接文档.md` 与 `docs\变更索引.md`；每版细节见本单元 `CHANGELOG.md`。'
     ) $unitEntries[$u.Id]
 }
 
