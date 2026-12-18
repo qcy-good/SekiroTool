@@ -998,8 +998,11 @@ fn dead_step_running() -> bool {
 /// this death is handled (`SPEC_OFF`), the fight wants us watching, the game death screen
 /// is up, the player picked "Die" (`SIG_NOT_OFFERED` = SpEffect 110093 without 110090),
 /// and the CSDeadStep wrapper is still alive so we can stop it before its black fade/load.
-fn die_restore_due(dead: bool, wanted: bool, state: u8, signal: u8, death_screen: bool, step_running: bool) -> bool {
-    dead && wanted && state == SPEC_OFF && signal == SIG_NOT_OFFERED && death_screen && step_running
+fn die_restore_due(dead: bool, wanted: bool, state: u8, signal: u8, step_running: bool) -> bool {
+    dead && wanted
+        && matches!(state, SPEC_OFF | SPEC_WAITING)
+        && signal == SIG_NOT_OFFERED
+        && step_running
 }
 
 /// Ends the game's death sequence after the player chose "Die" on the death screen and its
@@ -1920,26 +1923,35 @@ impl BossRules {
     /// runs, and let the wait continue as a live phase B spectate (the same state as a death
     /// with no Resurrect left). No keys added, the original Resurrect/Die choice is untouched.
     fn die_restore_step(&mut self, dead: bool, wanted_now: bool, now: Instant) {
+        let state_before = SPEC_STATE.load(Ordering::Acquire);
         let due = die_restore_due(
             dead,
             wanted_now,
-            SPEC_STATE.load(Ordering::Acquire),
+            state_before,
             RES_SIGNAL.load(Ordering::Acquire),
-            menu_death_screen(),
             dead_step_running(),
         );
-        if due
-            && SPEC_STATE
-                .compare_exchange(SPEC_OFF, SPEC_SPECTATE, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            restore_live_world();
-            SPEC_B_STARTED.store(true, Ordering::Release);
-            PHASE_B_DEATH.store(true, Ordering::Release);
-            self.early_restore_until = Some(now + Duration::from_millis(1500));
-            log::line(
-                "spectate: chose Die on the death screen -> ended CSDeadStep before its fade/load, live phase B spectate (no black screen)",
-            );
+        if due && matches!(state_before, SPEC_OFF | SPEC_WAITING) {
+            let restored = if state_before == SPEC_WAITING {
+                SPEC_STATE
+                    .compare_exchange(SPEC_WAITING, SPEC_SPECTATE, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            } else {
+                SPEC_STATE
+                    .compare_exchange(SPEC_OFF, SPEC_SPECTATE, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            };
+            if restored {
+                restore_live_world();
+                if state_before == SPEC_OFF {
+                    SPEC_B_STARTED.store(true, Ordering::Release);
+                }
+                PHASE_B_DEATH.store(true, Ordering::Release);
+                self.early_restore_until = Some(now + Duration::from_millis(2000));
+                log::line(
+                    "spectate: chose Die on the death screen -> ended CSDeadStep before its fade/load, live phase B spectate (no black screen)",
+                );
+            }
         }
         if let Some(until) = self.early_restore_until {
             if !dead || now >= until {
@@ -2804,6 +2816,7 @@ impl BossRules {
                         // so the wait continues as a live phase B spectate (v1.3.7.3).
                         restore_live_world();
                         PHASE_B_DEATH.store(true, Ordering::Release);
+                        self.early_restore_until = Some(now + Duration::from_millis(2000));
                         log::line("spectate: dismissed phase A death screen -> live spectate camera (CSDeadStep ended, live world restored)");
                     }
                 }
@@ -3846,16 +3859,16 @@ mod tests {
         use super::{SPEC_OFF, SPEC_SPECTATE, SPEC_WAITING, SIG_NOT_OFFERED, SIG_OFFERED, SIG_UNDECIDED, die_restore_due};
         // The live failure: dead, wanted, no wait armed yet, 110093 (not offered), death
         // screen up, CSDeadStep still attached -> restore before the fade runs.
-        assert!(die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true, true));
-        // Resurrect offered (or still undecided), or death screen not up yet: untouched.
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_OFFERED, true, true));
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_UNDECIDED, true, true));
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, false, true));
-        // The death step is already gone (the old late path), not wanted, or wait already armed.
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true, false));
-        assert!(!die_restore_due(true, false, SPEC_OFF, SIG_NOT_OFFERED, true, true));
-        assert!(!die_restore_due(false, true, SPEC_OFF, SIG_NOT_OFFERED, true, true));
-        assert!(!die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, true, true));
-        assert!(!die_restore_due(true, true, SPEC_SPECTATE, SIG_NOT_OFFERED, true, true));
+        assert!(die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true));
+        // Resurrect offered (or still undecided): untouched.
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_OFFERED, true));
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_UNDECIDED, true));
+        // The death step is already gone (the old late path) or not wanted.
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, false));
+        assert!(!die_restore_due(true, false, SPEC_OFF, SIG_NOT_OFFERED, true));
+        assert!(!die_restore_due(false, true, SPEC_OFF, SIG_NOT_OFFERED, true));
+        // The load hook armed the phase A wait before this frame ran: still restore.
+        assert!(die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, true));
+        assert!(!die_restore_due(true, true, SPEC_SPECTATE, SIG_NOT_OFFERED, true));
     }
 }

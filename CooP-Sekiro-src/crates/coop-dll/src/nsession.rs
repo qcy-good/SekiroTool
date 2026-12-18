@@ -3622,6 +3622,18 @@ pub(crate) mod ownfill {
                     continue;
                 };
                 if me_down {
+                    // Shared boss bodies stay with the host while it waits dead: the client
+                    // refuses to own them (`shared boss: the host owns the body` below), so
+                    // dropping them here leaves the boss ownerless and without type70
+                    // records (Genichiro live 2026-12-18: target/manipulator split).
+                    let shared_boss_body = !dblock::boss_local()
+                        && (dblock::boss_body_net(n)
+                            || c.entity_id().is_some_and(crate::livesync::is_local_boss_body));
+                    if me == 0 && shared_boss_body {
+                        *conflict = None;
+                        *beyond = None;
+                        continue;
+                    }
                     drop.push((n, "we are dead (spectating): a living player takes it"));
                     continue;
                 }
