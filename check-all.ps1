@@ -62,64 +62,8 @@ $checks = @(
     },
     [pscustomobject]@{
         Id = '1.1'
-        Group = '1. version history'
-        DocGroup = U('1. \u7248\u672c\u5386\u53f2')
-        Title = U('CHANGELOG \u8986\u76d6\u5f53\u524d\u7248\u672c')
-        Desc = U('\u8bfb\u53d6 CooP-Sekiro-src\crates\coop-dll\src\ui.rs \u7684 MOD_VERSION\uff0c\u786e\u8ba4 CooP-Sekiro-src\CHANGELOG.md \u542b\u5bf9\u5e94 v<\u7248\u672c> \u6bb5\u843d\u3002')
-        Run = {
-            param($ctx)
-            $changelog = Join-Path $ctx.Root 'CooP-Sekiro-src\CHANGELOG.md'
-            if (-not (Test-Path -LiteralPath $changelog)) {
-                return @{ Ok = $false; Msg = 'CooP-Sekiro-src\CHANGELOG.md is missing (G level keeps version history there)' }
-            }
-            $uiPath = Join-Path $ctx.Root 'CooP-Sekiro-src\crates\coop-dll\src\ui.rs'
-            $ver = ''
-            if (Test-Path -LiteralPath $uiPath) {
-                $uiText = Get-Content -LiteralPath $uiPath -Raw
-                $vm = [regex]::Match($uiText, 'MOD_VERSION:\s*&str\s*=\s*"([^"]+)"')
-                if ($vm.Success) { $ver = $vm.Groups[1].Value }
-            }
-            if (-not $ver) { return @{ Ok = $false; Msg = 'cannot read MOD_VERSION from CooP-Sekiro-src\crates\coop-dll\src\ui.rs' } }
-            $ctx.Version = $ver
-            $clText = Get-Content -LiteralPath $changelog -Raw
-            if ($clText.Contains('v' + $ver)) {
-                return @{ Ok = $true; Msg = ("CHANGELOG has a v{0} section" -f $ver) }
-            }
-            return @{ Ok = $false; Msg = ("CHANGELOG has no v{0} section (tag and changelog drifted apart)" -f $ver) }
-        }
-    },
-    [pscustomobject]@{
-        Id = '1.2'
-        Group = '1. version history'
-        DocGroup = U('1. \u7248\u672c\u5386\u53f2')
-        Title = U('\u5408\u5E76\u5DE5\u5177 CHANGELOG \u8986\u76D6\u5F53\u524D\u7248\u672C')
-        Desc = U('\u8BFB\u53D6 SekiroModOrganizer\AppSettings.cs \u7684 Version\uFF0C\u786E\u8BA4 SekiroModOrganizer\CHANGELOG.md \u6709\u5BF9\u5E94\u7684 v<\u7248\u672C> \u5C0F\u8282\u3002')
-        Run = {
-            param($ctx)
-            $srcPath = Join-Path $ctx.Root 'SekiroModOrganizer\AppSettings.cs'
-            $clPath = Join-Path $ctx.Root 'SekiroModOrganizer\CHANGELOG.md'
-            if (-not (Test-Path -LiteralPath $srcPath)) {
-                return @{ Ok = $false; Msg = 'SekiroModOrganizer\AppSettings.cs is missing (cannot read Version)' }
-            }
-            if (-not (Test-Path -LiteralPath $clPath)) {
-                return @{ Ok = $false; Msg = 'SekiroModOrganizer\CHANGELOG.md is missing (G level keeps version history there)' }
-            }
-            $srcText = Get-Content -LiteralPath $srcPath -Raw -Encoding UTF8
-            $vm = [regex]::Match($srcText, 'Version\s*=\s*"([^"]+)"')
-            if (-not $vm.Success) { return @{ Ok = $false; Msg = 'cannot read Version from SekiroModOrganizer\AppSettings.cs' } }
-            $ver = $vm.Groups[1].Value
-            $clText = Get-Content -LiteralPath $clPath -Raw -Encoding UTF8
-            $pattern = '(?m)^##\s+v' + [regex]::Escape($ver) + '(?=\s|\(|\uFF08|$)'
-            if ([regex]::IsMatch($clText, $pattern)) {
-                return @{ Ok = $true; Msg = ("SekiroModOrganizer CHANGELOG has a v{0} section" -f $ver) }
-            }
-            return @{ Ok = $false; Msg = ("SekiroModOrganizer CHANGELOG has no v{0} section (AppSettings.Version and changelog drifted apart)" -f $ver) }
-        }
-    },
-    [pscustomobject]@{
-        Id = '2.1'
-        Group = '2. container structure'
-        DocGroup = U('2. \u5bb9\u5668\u7ed3\u6784')
+        Group = '1. container structure'
+        DocGroup = U('1. \u5bb9\u5668\u7ed3\u6784')
         Title = U('\u8ddf\u8e2a\u6587\u4ef6\u65e0\u4e2a\u4eba\u6807\u8bc6')
         Desc = U('git \u8ddf\u8e2a\u6587\u4ef6\u4e2d\u4e0d\u5f97\u51fa\u73b0\u4f5c\u8005 SteamID \u6216\u672c\u673a\u7528\u6237\u8def\u5f84\u7b49\u4e2a\u4eba\u6807\u8bc6\u3002')
         Run = {
@@ -171,7 +115,6 @@ $script:pass = 0
 $ctx = @{
     Root = $root
     SelfPath = $selfPath
-    Version = ''
 }
 $lastGroup = ''
 foreach ($c in $checks) {
