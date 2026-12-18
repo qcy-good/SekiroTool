@@ -1723,7 +1723,7 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
         people.push((label, pos));
     }
     for &(id, chr) in &list {
-        let facing = facing_due.then(|| diag_facing_desc(&*en, chr, &people));
+        let facing = facing_due.then(|| diag_facing_desc(chr, &people));
         let target = match netai::net_id(chr)
             .and_then(netai::entry)
             .and_then(|t| netai::read_record(t.behavior, NETAI_BEHAVIOR_LEN))
@@ -1822,15 +1822,20 @@ fn diag_manip_desc(chr: Chr, players: &[(u16, PeerId)]) -> String {
     }
 }
 
-    /// Diagnostic (v1.3.7.12): is the boss actually turned toward a player? Uses the yaw
-/// convention learned from the local player (`Facing`), so `off` is the angle between the
-/// boss's own facing and the direction to that player: 0 deg = straight at them,
-/// 180 = back turned. `conv` is the learned convention index (`?` = not learned yet).
-fn diag_facing_desc(en: &Enemies, chr: Chr, people: &[(String, Option<[f32; 3]>)]) -> String {
+    /// Diagnostic (v1.3.7.12): is the boss actually turned toward a player? `off` is the angle
+/// between the boss's own facing and the direction to that player: 0 deg = straight at them,
+/// 180 = back turned. v1.3.7.15: the yaw convention is fixed to `Facing::candidates` index 3
+/// ((-sin yaw, -cos yaw)). The learned `Facing::best()` flipped between candidates while a
+/// locked-on player strafed / backed off (live 2026-12-18: the client log showed conv 0/1/4/6
+/// and `off` values that matched nothing), while index 3 is the only self-consistent one on
+/// the host (68 samples: off to the boss's target ~0 deg) and in the spectate camera.
+const FACING_CONV: usize = 3;
+
+fn diag_facing_desc(chr: Chr, people: &[(String, Option<[f32; 3]>)]) -> String {
     let (Some(boss_pos), Some(yaw)) = (chr.position(), chr.angle()) else {
         return "no pos/yaw".to_string();
     };
-    let conv = en.facing.best().map_or_else(|| "?".to_string(), |i| i.to_string());
+    let conv = FACING_CONV;
     let mut out = format!("conv {conv}");
     for (label, pos) in people {
         let Some(p) = *pos else { continue };
@@ -1840,13 +1845,9 @@ fn diag_facing_desc(en: &Enemies, chr: Chr, people: &[(String, Option<[f32; 3]>)
             continue;
         }
         let (ux, uz) = (dx / len, dz / len);
-        let off = match en.facing.forward(yaw) {
-            Some(f) => {
-                let dot = (f[0] * ux + f[1] * uz).clamp(-1.0, 1.0);
-                format!("{:.0}", dot.acos().to_degrees())
-            }
-            None => "-".to_string(),
-        };
+        let f = Facing::candidates(yaw)[conv];
+        let dot = (f[0] * ux + f[1] * uz).clamp(-1.0, 1.0);
+        let off = format!("{:.0}", dot.acos().to_degrees());
         out.push_str(&format!(" | {label} d {len:.1} off {off}"));
     }
     out
