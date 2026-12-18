@@ -1704,24 +1704,34 @@ fn hit_victim(t: u8, p: &[u8]) -> Option<u16> {
     .filter(|&n| n != 0 && n != u16::MAX)
 }
 
-/// Byte offset of the HP damage (`i16`) in a type 21 hit packet
+/// Byte offsets of the two damage fields in a type 21 hit packet
 /// `{u32 victim chr+0x78, i16 HP, i16 posture, i16, u8 flag, u8, u32 attacker}`.
-/// v1.3.7.21: the receiver's game applies it; the mod applies the same HP through its
-/// DamageReport, so a passed-through 21 must carry 0 here or every hit is doubled.
+/// v1.3.7.21/22: the receiver's game applies BOTH — the HP at 0x04 and the posture at
+/// 0x06 — while the mod's DamageReport already applies the same HP and posture. Passing
+/// the packet unchanged made every client hit count twice (live logs: HP 2347 -> 2297 by
+/// the mod, then 2297 -> 2247 by the PASSed 21; posture 903 -> 866 by the mod, then
+/// 866 -> 829 by the PASSed 21). Both fields must be 0 when passed on; the rest of the
+/// packet (victim, attacker, flags) stays so the native hit reaction / aggro remains.
 const BOSS_HIT_DAMAGE_AT: usize = 0x04;
+const BOSS_HIT_POSTURE_AT: usize = 0x06;
 
-/// v1.3.7.21: zero the HP damage of a received type 21 packet about to be passed to the
-/// game. Returns the original damage if it was non-zero. Other types are left alone.
-fn strip_boss_hit_damage(t: u8, p: &mut [u8]) -> Option<u16> {
+/// v1.3.7.22: zero the HP and posture damage of a received type 21 packet about to be
+/// passed to the game. Returns `(hp, posture)` if either was non-zero. Other types are
+/// left alone.
+fn strip_boss_hit_damage(t: u8, p: &mut [u8]) -> Option<(u16, u16)> {
     if t != T_DAMAGE {
         return None;
     }
-    let d = get_u16(p, BOSS_HIT_DAMAGE_AT)?;
-    if d == 0 {
+    let hp = get_u16(p, BOSS_HIT_DAMAGE_AT)?;
+    let posture = get_u16(p, BOSS_HIT_POSTURE_AT).unwrap_or(0);
+    if hp == 0 && posture == 0 {
         return None;
     }
     put_u16(p, BOSS_HIT_DAMAGE_AT, 0);
-    Some(d)
+    if p.len() >= BOSS_HIT_POSTURE_AT + 2 {
+        put_u16(p, BOSS_HIT_POSTURE_AT, 0);
+    }
+    Some((hp, posture))
 }
 
 static BOSS_HIT_DROPS: AtomicU32 = AtomicU32::new(0);
@@ -1760,9 +1770,10 @@ struct BossHitCheck {
     entity: i32,
     hp: Option<i32>,
     lives: Option<i32>,
-    /// v1.3.7.21: posture (value, max) before the packet went in, and the HP damage zeroed.
+    /// v1.3.7.21/22: posture (value, max) before the packet went in, and the zeroed
+    /// (hp, posture) damage.
     posture: Option<(i32, i32)>,
-    zeroed: Option<u16>,
+    zeroed: Option<(u16, u16)>,
 }
 
 static BOSS_HIT_CHECKS: Mutex<Vec<BossHitCheck>> = Mutex::new(Vec::new());
@@ -1779,7 +1790,7 @@ fn flush_boss_hit_checks() {
         }
         let c = g.swap_remove(i);
         let chr = boss_chr_by_net(c.net);
-        let extra = c.zeroed.map_or_else(String::new, |d| format!(", zeroed dmg {d}"));
+        let extra = c.zeroed.map_or_else(String::new, |(d, ps)| format!(", zeroed dmg {d} posture {ps}"));
         log::line(&format!(
             "nsession: boss hit check type {} netId {:#x} ent {} after {} ms{}: hp {:?} -> {:?}, lives {:?} -> {:?}, posture {:?} -> {:?}",
             c.t,
@@ -1862,7 +1873,7 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
             let n = BOSS_HIT_PASSED.fetch_add(1, Ordering::Relaxed) + 1;
             if BOSS_HIT_PASS_LOGS.fetch_add(1, Ordering::Relaxed) < 80 {
                 let hex: Vec<String> = p.iter().take(32).map(|b| format!("{b:02x}")).collect();
-                let zd = zeroed.map_or_else(String::new, |d| format!("; hp damage {d} -> 0"));
+                let zd = zeroed.map_or_else(String::new, |(d, ps)| format!("; hp damage {d} -> 0, posture {ps} -> 0"));
                 log::line(&format!(
                     "nsession: boss native hit PASS type {t} netId {net:#x} ent {entity} to the game (boss HP still mod-synced; before hp {hp:?} lives {lives:?}{zd}; {n} passed): {}",
                     hex.join(" ")
@@ -7380,23 +7391,33 @@ mod tests {
     }
 
     #[test]
-    fn a_passed_type_21_loses_its_hp_damage_and_keeps_victim_posture_attacker() {
+    fn a_passed_type_21_loses_hp_and_posture_damage_and_keeps_victim_attacker() {
         // 21 = {u32 victim@0x00, i16 HP@0x04, i16 posture@0x06, ..., u32 attacker@0x0C}
         let mut p = vec![0u8; 0x20];
         put_u16(&mut p, 0x00, 0x1111);
         put_u16(&mut p, 0x04, 50);
-        put_u16(&mut p, 0x06, 6);
+        put_u16(&mut p, 0x06, 37);
+        put_u16(&mut p, 0x0A, 1);
         put_u16(&mut p, 0x0C, 0xa001);
-        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), Some(50));
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), Some((50, 37)));
         assert_eq!(get_u16(&p, 0x04), Some(0), "HP damage zeroed: the mod's report owns HP");
-        assert_eq!(get_u16(&p, 0x06), Some(6), "posture field untouched");
+        assert_eq!(get_u16(&p, 0x06), Some(0), "posture damage zeroed: the mod's report owns posture");
+        assert_eq!(get_u16(&p, 0x0A), Some(1), "flags untouched");
         assert_eq!(get_u16(&p, 0x00), Some(0x1111), "victim untouched");
         assert_eq!(get_u16(&p, 0x0C), Some(0xa001), "attacker untouched");
         assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), None, "already zero");
+        // posture-only packet (HP 0, posture 6): still stripped, HP stays 0.
+        let mut r = vec![0u8; 0x20];
+        put_u16(&mut r, 0x04, 0);
+        put_u16(&mut r, 0x06, 6);
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut r), Some((0, 6)));
+        assert_eq!(get_u16(&r, 0x06), Some(0));
         let mut q = vec![0u8; 0x20];
         put_u16(&mut q, 0x04, 0x1111);
+        put_u16(&mut q, 0x06, 0x2222);
         assert_eq!(strip_boss_hit_damage(T_HIT2, &mut q), None, "type 28 not touched");
         assert_eq!(get_u16(&q, 0x04), Some(0x1111));
+        assert_eq!(get_u16(&q, 0x06), Some(0x2222));
     }
 
     #[test]
