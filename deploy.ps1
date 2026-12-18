@@ -10,7 +10,7 @@
 #   "boss double project":   "C:\\path\\to\\me3 bundle\\packages\\boss double"
 # }
 # Short aliases are accepted as keys and as -Unit values:
-#   coop, hpnumbers, fpsunlock, savemanager, launcher, bossdouble
+#   coop, hpnumbers, fpsunlock, savemanager, launcher, bossdouble, modorganizer
 # Usage:
 #   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output
 #   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit
@@ -39,6 +39,7 @@ $units = [ordered]@{
     fpsunlock   = @{ Project = 'FPSUnlock-src';          Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';                Name = 'SekiroFPSUnlock.dll' }
     savemanager = @{ Project = $CN_SAVE;                 Src = $CN_SAVE + '\' + $CN_SAVE + '.exe';                      Name = $CN_SAVE + '.exe' }
     launcher    = @{ Project = $CN_LAUNCHER;             Src = $CN_LAUNCHER + '\' + $CN_LAUNCHER + '.exe';              Name = $CN_LAUNCHER + '.exe' }
+    modorganizer = @{ Project = 'SekiroModOrganizer';   Src = 'SekiroModOrganizer\SekiroModOrganizer.exe';             Name = 'SekiroModOrganizer.exe' }
     bossdouble  = @{ Project = $CN_BOSSDOUBLE;           Src = $CN_BOSSDOUBLE;                                          Name = $CN_BOSSDOUBLE; Dir = $true }
 }
 $allIds = @($units.Keys)

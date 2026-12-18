@@ -1,0 +1,481 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+
+namespace SekiroModOrganizer
+{
+    // 新加的清单条目（扫描 / 拖放导入 / 还原删除 都用它）
+    public struct NewEntry
+    {
+        public string Section;   // "natives" | "packages"
+        public string Path;      // 相对 baseDir 的路径（正斜杠）
+        public string Id;
+        public string Title;
+    }
+
+    // 模组页的纯逻辑操作（从原启动器迁过来，口径不变）。
+    // 弹窗一律由调用方用回调注入，方便单独测试 / 以后复用。
+    public static class ModOps
+    {
+        public static readonly string[] DataDirs = new string[]
+        {
+            "param", "chr", "parts", "event", "map", "msg", "script", "action",
+            "sound", "sfx", "mtd", "anim", "menu", "font", "shader"
+        };
+
+        public enum DropKind { Unknown, Native, Package }
+
+        public delegate bool ConfirmReplaceDelegate(string destDir, string name, string kind);
+
+        public class ImportResult
+        {
+            public List<NewEntry> Adds = new List<NewEntry>();
+            public List<string> Said = new List<string>();
+        }
+
+        // ---------- 基础判断 ----------
+
+        // 一个目录像什么 mod：有资源子目录 → 资源包；有 dll/asi → native；都没有 → 认不出
+        public static DropKind KindOf(string dir, out List<string> dlls)
+        {
+            dlls = new List<string>();
+            foreach (string d in DataDirs)
+            {
+                if (Directory.Exists(Path.Combine(dir, d))) return DropKind.Package;
+            }
+            foreach (string ext in new string[] { "*.dll", "*.asi" })
+            {
+                foreach (string f in Directory.GetFiles(dir, ext)) dlls.Add(f);
+            }
+            if (dlls.Count > 0) return DropKind.Native;
+            return DropKind.Unknown;
+        }
+
+        public static bool LooksLikeMod(string dir)
+        {
+            foreach (string d in DataDirs) if (Directory.Exists(Path.Combine(dir, d))) return true;
+            return Directory.GetFiles(dir, "*.dll").Length > 0 || Directory.GetFiles(dir, "*.asi").Length > 0;
+        }
+
+        // 压缩包里常见的"套一层同名文件夹"：剥到真正的内容目录。
+        // 只在当前目录"还不像 mod"时往下走——否则 chr/param 这种单目录包会被剥穿。
+        public static string UnwrapSingleDir(string dir)
+        {
+            for (int guard = 0; guard < 4; guard++)
+            {
+                if (LooksLikeMod(dir)) break;
+                string[] files = Directory.GetFiles(dir);
+                string[] dirs = Directory.GetDirectories(dir);
+                if (files.Length == 0 && dirs.Length == 1) { dir = dirs[0]; continue; }
+                break;
+            }
+            return dir;
+        }
+
+        public static void CopyDir(string src, string dst)
+        {
+            Directory.CreateDirectory(dst);
+            foreach (string f in Directory.GetFiles(src))
+                File.Copy(f, Path.Combine(dst, Path.GetFileName(f)), true);
+            foreach (string d in Directory.GetDirectories(src))
+                CopyDir(d, Path.Combine(dst, Path.GetFileName(d)));
+        }
+
+        public static bool IsSameOrUnder(string path, string root)
+        {
+            string a = Path.GetFullPath(path).TrimEnd('\\') + "\\";
+            string b = Path.GetFullPath(root).TrimEnd('\\') + "\\";
+            return a.StartsWith(b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // ---------- 清单行辅助 ----------
+
+        // 清单里 path 用单引号包，所以路径里的 ' 要处理掉（Windows 路径一般没有，防御性写）
+        public static string EscapeSingle(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("'", "");
+        }
+
+        // 清单里 id 用双引号包；引号与反斜杠不能出现在 id 里
+        public static string EscapeDouble(string s)
+        {
+            if (s == null) return "";
+            return s.Replace("\"", "").Replace("\\", "");
+        }
+
+        // me3 的 id 直接用名字（实测支持中文 id），只去掉会让 TOML 引号出问题的字符；
+        // 唯一性靠 used 集合保证：重名才加 -2 / -3 后缀。
+        public static string UniqueId(string name, List<ModEntry> entries)
+        {
+            string baseId = (name ?? "").Trim();
+            baseId = baseId.Replace("\"", "").Replace("'", "").Replace("\\", "").Replace("/", "").Trim();
+            if (baseId.Length == 0) baseId = "mod";
+
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ModEntry e in entries) if (!string.IsNullOrEmpty(e.Id)) used.Add(e.Id.Trim());
+            string cand = baseId;
+            int n = 2;
+            while (used.Contains(cand)) { cand = baseId + "-" + n; n++; }
+            return cand;
+        }
+
+        // 同一次拖进来的多个 dll 会各发一个 id，这里统一去重（清单里已有 + 本次新加）
+        public static void DedupeIds(List<NewEntry> adds, List<ModEntry> entries)
+        {
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ModEntry e in entries) if (!string.IsNullOrEmpty(e.Id)) used.Add(e.Id.Trim());
+            for (int i = 0; i < adds.Count; i++)
+            {
+                NewEntry a = adds[i];
+                string baseId = a.Id;
+                int n = 2;
+                while (used.Contains(a.Id)) { a.Id = baseId + "-" + n; n++; }
+                used.Add(a.Id);
+                adds[i] = a;
+            }
+        }
+
+        public static ModEntry FindEntry(List<ModEntry> entries, string section, string relPath)
+        {
+            string b = (relPath ?? "").Replace('/', '\\').Trim();
+            foreach (ModEntry e in entries)
+            {
+                if (e.Section != section) continue;
+                if (string.Equals((e.Path ?? "").Replace('/', '\\').Trim(), b, StringComparison.OrdinalIgnoreCase))
+                    return e;
+            }
+            return null;
+        }
+
+        public static NewEntry NewEntryOf(string section, string relPath, string nameForId, string title, List<ModEntry> entries)
+        {
+            NewEntry n = new NewEntry();
+            n.Section = section;
+            n.Path = relPath;
+            n.Id = UniqueId(nameForId, entries);
+            n.Title = title;
+            return n;
+        }
+
+        // 落点在某张卡上且同区段 → 插到那张卡前面；否则插到本区段最后一块后面；
+        // 本区段还没有条目 → 插到另一区段前面（保住"先 native 后资源包"的观感）
+        public static int InsertionIndex(List<ModEntry> entries, List<string> lines, string section, int at)
+        {
+            if (at >= 0 && at < entries.Count && entries[at].Section == section)
+                return entries[at].BlockStart;
+            int lastEnd = -1;
+            foreach (ModEntry e in entries) if (e.Section == section && e.BlockEnd > lastEnd) lastEnd = e.BlockEnd;
+            if (lastEnd >= 0) return Math.Min(lastEnd + 1, lines.Count);
+            foreach (ModEntry e in entries) if (e.Section != section) return e.BlockStart;
+            return lines.Count;
+        }
+
+        // ---------- 扫描未登记的 mod ----------
+
+        // 列出 baseDir\natives 与 baseDir\packages 里还没写进清单的 mod。
+        // 已登记的条目：natives 的 path 是「目录/文件.dll」两级，packages 是一级目录。
+        // 所以不能只比目录名，要同时记「完整相对路径」和「所属目录」，任一命中就算已登记。
+        public static List<NewEntry> ScanCandidates(string baseDir, List<ModEntry> entries)
+        {
+            List<NewEntry> found = new List<NewEntry>();
+            HashSet<string> knownFull = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (ModEntry e in entries)
+            {
+                if (string.IsNullOrEmpty(e.Path)) continue;
+                string p = e.Path.Replace('/', '\\').Trim().ToLowerInvariant();
+                knownFull.Add(p);
+            }
+
+            foreach (string section in new string[] { "natives", "packages" })
+            {
+                string root = Path.Combine(baseDir, section);
+                if (!Directory.Exists(root)) continue;
+                foreach (string dir in Directory.GetDirectories(root))
+                {
+                    string name = Path.GetFileName(dir);
+                    if (name.StartsWith(".")) continue;
+                    string relDir = (section + "\\" + name).ToLowerInvariant();
+
+                    // 整个目录已登记（packages 的正常形态）→ 跳过
+                    if (knownFull.Contains(relDir)) continue;
+                    if (!LooksLikeMod(dir)) continue;      // 不像 mod 的目录跳过
+
+                    bool isPackage = false;
+                    foreach (string dd in DataDirs)
+                        if (Directory.Exists(Path.Combine(dir, dd))) { isPackage = true; break; }
+
+                    if (isPackage)
+                    {
+                        NewEntry n = new NewEntry();
+                        n.Section = "packages";
+                        n.Title = name;
+                        n.Path = section + "/" + name;
+                        n.Id = UniqueId(name, entries);
+                        found.Add(n);
+                    }
+                    else
+                    {
+                        // natives：目录里每个 dll/asi 各算一条，但要跳过已经登记过的那个文件
+                        List<string> all = new List<string>(Directory.GetFiles(dir, "*.dll"));
+                        all.AddRange(Directory.GetFiles(dir, "*.asi"));
+                        foreach (string lib in all)
+                        {
+                            string fileName = Path.GetFileName(lib);
+                            string relFile = (relDir + "\\" + fileName).ToLowerInvariant();
+                            if (knownFull.Contains(relFile)) continue;   // 这个 dll 已经在清单里
+
+                            NewEntry n = new NewEntry();
+                            n.Section = "natives";
+                            n.Title = name + " · " + fileName;
+                            n.Path = section + "/" + name + "/" + fileName;
+                            n.Id = UniqueId(name + "-" + Path.GetFileNameWithoutExtension(lib), entries);
+                            found.Add(n);
+                        }
+                    }
+                }
+            }
+            return found;
+        }
+
+        // ---------- 拖放导入 ----------
+
+        // 把拖进来的东西（mod 目录 / .zip / 单个 .dll|.asi）整理到 baseDir\natives|packages 下，
+        // 返回要写进清单的新条目。confirmReplace 返回 false 表示用户拒绝覆盖，跳过该项。
+        public static ImportResult ImportPaths(string baseDir, string[] paths, ConfirmReplaceDelegate confirmReplace,
+            Action<string> info, Action<string> error)
+        {
+            ImportResult res = new ImportResult();
+            if (paths == null || paths.Length == 0) return res;
+            string packagesRoot = Path.Combine(baseDir, "packages");
+            string nativesRoot = Path.Combine(baseDir, "natives");
+
+            foreach (string raw in paths)
+            {
+                string p = (raw ?? "").Trim().Trim('"');
+                if (p.Length == 0) continue;
+                string temp = null;
+                string label = "";
+                string zipLabel = null;   // 包里没有外层文件夹时，用压缩包文件名当 mod 名
+                try
+                {
+                    string src = p;
+                    if (File.Exists(p))
+                    {
+                        string ext = Path.GetExtension(p).ToLowerInvariant();
+                        if (ext == ".zip")
+                        {
+                            temp = Path.Combine(Path.GetTempPath(), "sekiro-mo-" + Guid.NewGuid().ToString("N"));
+                            ZipFile.ExtractToDirectory(p, temp);
+                            string unwrapped = UnwrapSingleDir(temp);
+                            if (string.Equals(unwrapped, temp, StringComparison.OrdinalIgnoreCase))
+                                zipLabel = Path.GetFileNameWithoutExtension(p);
+                            src = unwrapped;
+                        }
+                        else if (ext == ".dll" || ext == ".asi")
+                        {
+                            // 单个 dll：放进 natives\<文件名>\，清单里只加这一个文件
+                            string baseName = Path.GetFileNameWithoutExtension(p);
+                            string dstDir = Path.Combine(nativesRoot, baseName);
+                            if (!confirmReplace(dstDir, baseName, "native")) continue;
+                            Directory.CreateDirectory(dstDir);
+                            File.Copy(p, Path.Combine(dstDir, Path.GetFileName(p)), true);
+                            res.Adds.Add(NewEntryOf("natives", "natives/" + baseName + "/" + Path.GetFileName(p), baseName, baseName, new List<ModEntry>()));
+                            res.Said.Add(Path.GetFileName(p));
+                            continue;
+                        }
+                        else
+                        {
+                            info("认不出这个文件：" + Path.GetFileName(p) + "\n支持 mod 文件夹、.zip、单个 .dll。");
+                            continue;
+                        }
+                    }
+                    if (!Directory.Exists(src))
+                    {
+                        info("找不到路径：" + p);
+                        continue;
+                    }
+
+                    List<string> dlls;
+                    DropKind kind = KindOf(src, out dlls);
+                    label = zipLabel != null ? zipLabel : Path.GetFileName(src.TrimEnd('\\'));
+                    if (kind == DropKind.Unknown)
+                    {
+                        info("认不出 mod 类型：" + label + "\n里面没有资源目录或 .dll。");
+                        continue;
+                    }
+
+                    if (label.Length == 0) label = "mod";
+                    string root = kind == DropKind.Package ? packagesRoot : nativesRoot;
+                    string destDir = Path.Combine(root, label);
+                    // 拖进来的本来就是 packages\X / natives\X 里的东西：不再拷一遍，只补清单
+                    if (!IsSameOrUnder(src, root))
+                    {
+                        if (!confirmReplace(destDir, label, kind == DropKind.Package ? "资源包" : "native")) continue;
+                        CopyDir(src, destDir);
+                    }
+                    else destDir = src;
+
+                    if (kind == DropKind.Package)
+                    {
+                        res.Adds.Add(NewEntryOf("packages", "packages/" + label, label, label, new List<ModEntry>()));
+                    }
+                    else
+                    {
+                        List<string> got;
+                        KindOf(destDir, out got);
+                        foreach (string dll in got)
+                        {
+                            string title = got.Count > 1 ? label + " · " + Path.GetFileNameWithoutExtension(dll) : label;
+                            res.Adds.Add(NewEntryOf("natives", "natives/" + label + "/" + Path.GetFileName(dll), label, title, new List<ModEntry>()));
+                        }
+                    }
+                    res.Said.Add(label);
+                }
+                catch (Exception ex)
+                {
+                    error("添加失败：" + ex.Message);
+                }
+                finally
+                {
+                    if (temp != null) { try { Directory.Delete(temp, true); } catch { } }
+                }
+            }
+            return res;
+        }
+
+        // ---------- 改名 ----------
+
+        // 改名：只改清单显示（注释）、id、以及可选的磁盘文件夹名。
+        // 成功返回 null 并把写回结果交给调用方重新读取；失败返回给用户看的提示（此时清单未改动，
+        // 除非写清单那一步才失败——那时文件夹已经改完，提示里会说明）。
+        public static string Rename(string profilePath, string[] lines, ModEntry e, List<ModEntry> all,
+            string newTitle, string newId, bool renameFolder, string newFolder, out string doneText)
+        {
+            doneText = "";
+            newTitle = (newTitle ?? "").Trim();
+            newId = (newId ?? "").Trim();
+            newFolder = (newFolder ?? "").Trim();
+            string oldTitle = e.Title == null ? "" : e.Title;
+            string oldId = e.Id == null ? "" : e.Id;
+            if (newTitle.Length == 0) return "标题不能为空，已取消";
+            if (newId.Length == 0) return "id 不能为空，已取消";
+
+            string baseDir = Path.GetDirectoryName(profilePath);
+            string rel = e.Path == null ? "" : e.Path.Replace('/', '\\');
+            string full = rel.Length == 0 ? null : Path.GetFullPath(Path.Combine(baseDir, rel));
+            string oldFolder = full == null ? "" : Path.GetFileName(full);
+            bool doFolder = renameFolder && newFolder.Length > 0 && newFolder != oldFolder;
+
+            // id 重复会静默吞掉条目（me3 用 IndexMap 按 id 收集），必须先拦
+            if (!string.Equals(newId, oldId, StringComparison.Ordinal))
+            {
+                foreach (ModEntry o in all)
+                {
+                    if (o == e || string.IsNullOrEmpty(o.Id)) continue;
+                    if (string.Equals(o.Id.Trim(), newId, StringComparison.OrdinalIgnoreCase))
+                        return "id「" + newId + "」已被其他条目占用，换一个。";
+                }
+            }
+
+            // 改文件夹名：先重命名目录，成功才改清单（失败就什么都不改）
+            string newRel = rel;
+            if (doFolder)
+            {
+                if (full == null || !Directory.Exists(full))
+                    return "找不到文件夹：" + rel;
+                try
+                {
+                    string parent = Path.GetDirectoryName(full);
+                    string dst = Path.Combine(parent, newFolder);
+                    if (Directory.Exists(dst) || File.Exists(dst))
+                        return "目标文件夹已存在：" + dst + "\n换个名字。";
+                    Directory.Move(full, dst);
+                    // path 里只替换最后一段，保留原来的分隔符风格
+                    int cut = rel.LastIndexOf('\\');
+                    newRel = cut >= 0 ? rel.Substring(0, cut + 1) + newFolder : newFolder;
+                }
+                catch (Exception ex)
+                {
+                    return "重命名失败，清单未改动：" + ex.Message;
+                }
+            }
+
+            // 改清单：标题行、id 行、path 行
+            List<string> copy = new List<string>(lines);
+            int titleLine = -1;
+            for (int i = e.BlockStart; i <= e.BlockEnd && i < copy.Count; i++)
+            {
+                string t = copy[i].Trim();
+                if (t.StartsWith("#")) { titleLine = i; break; }
+                if (t.StartsWith("[[")) break;
+            }
+            if (titleLine >= 0) copy[titleLine] = "# " + newTitle;
+            else copy.Insert(e.BlockStart, "# " + newTitle);
+
+            // 上一步可能插了一行，块尾跟着挪一位
+            int scanTo = Math.Min(copy.Count - 1, e.BlockEnd + (copy.Count - lines.Length));
+            for (int i = e.BlockStart; i <= scanTo; i++)
+            {
+                string t = copy[i].Trim();
+                if (t.StartsWith("id"))
+                    copy[i] = "id = \"" + EscapeDouble(newId) + "\"";
+                else if (t.StartsWith("path") && newRel != rel)
+                    copy[i] = "path = '" + EscapeSingle(newRel.Replace('\\', '/')) + "'";
+            }
+
+            try
+            {
+                File.WriteAllText(profilePath, string.Join("\r\n", copy.ToArray()) + "\r\n", new UTF8Encoding(false));
+            }
+            catch (Exception ex)
+            {
+                return "写清单失败：" + ex.Message + (doFolder ? "\n（文件夹已改名，清单未改动）" : "");
+            }
+
+            List<string> done = new List<string>();
+            if (newTitle != oldTitle) done.Add("标题");
+            if (newId != oldId) done.Add("id");
+            if (doFolder) done.Add("文件夹");
+            doneText = done.Count == 0 ? "无变化" : string.Join("、", done.ToArray());
+            return null;
+        }
+
+        // ---------- 删除记录（供「还原删除」用） ----------
+
+        // 删除记录存在合并后的设置目录：%LOCALAPPDATA%\SekiroTool\SekiroModOrganizer\删除记录.txt
+        // 每行：时间|section|相对路径|绝对路径|标题。最多留 20 条。
+        public static string DeletedLogPath()
+        {
+            return Path.Combine(AppSettings.SettingsDir(), "删除记录.txt");
+        }
+
+        public static void RememberDeleted(string title, string section, string rel, string full)
+        {
+            try
+            {
+                string logPath = DeletedLogPath();
+                List<string> keep = new List<string>();
+                if (File.Exists(logPath))
+                {
+                    try
+                    {
+                        foreach (string ln in File.ReadAllLines(logPath, Encoding.UTF8))
+                        {
+                            string[] p = ln.Split('|');
+                            // 保留"文件还在回收站里"的记录；已经还原的（磁盘上又有了）丢掉
+                            if (p.Length >= 4 && !(File.Exists(p[3]) || Directory.Exists(p[3]))) keep.Add(ln);
+                        }
+                    }
+                    catch { }
+                }
+                keep.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "|" + section + "|" + rel + "|" + full + "|" + title);
+                while (keep.Count > 20) keep.RemoveAt(0);
+                File.WriteAllLines(logPath, keep.ToArray(), new UTF8Encoding(false));
+            }
+            catch { }   // 记不上不影响删除本身
+        }
+    }
+}
