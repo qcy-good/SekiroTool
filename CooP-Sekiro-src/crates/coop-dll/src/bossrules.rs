@@ -267,6 +267,14 @@ const DEAD_STEP_WRAPPER_VTABLE_RVA: usize = 0x2A43270;
 /// `0xA76591` calls `0x8C6BF0(0)` every frame (MenuMan state 0 = 0, black/no-world) and
 /// `0x8CB306` skips its normal branch. Cleared on load and by our forced death-step end.
 const DEAD_ACTIVE_BYTE_RVA: usize = 0x3EA0D70;
+/// v1.3.7.16: CSDeadStep state handler table (qword per state id, RVAs).
+const DEAD_STATE_TABLE_RVA: usize = 0x3EA0D80;
+/// v1.3.7.16: the game module's `.data` section (PE header on disk: VA 0x3AF9000, vsize
+/// 0x44FF64). A snapshot diff alive vs death screen shows which global(s) the screen is
+/// made of: the MenuMan state array and the death byte read identical to alive (2026-12-18
+/// 21:44 log), so the screen is drawn from something we have not looked at yet.
+const DATA_SECTION_RVA: usize = 0x3AF9000;
+const DATA_SECTION_LEN: usize = 0x44FF60;
 /// `0x8C6BF0(cl)`: the game's own post-death menu restore (CSDeadStep state 6 calls it with 1):
 /// writes MenuMan+0x2d4 = (cl == 0).
 const MENU_RESTORE_FN_RVA: usize = 0x8C6BF0;
@@ -1148,6 +1156,142 @@ fn menu_state_desc(base: usize) -> String {
     format!("hdr {hdr:?} g {g:?} g88 {g88} ids [{ids}]")
 }
 
+/// v1.3.7.16: `.data` snapshot diff. `alive_cur` is the last 1 s sample taken while alive,
+/// `alive_prev` the one before it (bytes that differ between two alive samples are skipped as
+/// volatile). One snapshot each on the first dead frame, right before `restore_live_world`
+/// (the death screen is up) and in the phase B wait; every diff logs its changed runs as
+/// `+rva len B old->new` (first 8 bytes of the run).
+#[derive(Default)]
+struct DataDiff {
+    alive_prev: Vec<u8>,
+    alive_cur: Vec<u8>,
+    alive_at_ms: u64,
+    dead: Vec<u8>,
+    restore: Vec<u8>,
+    restore_at_ms: u64,
+    logged_restore: bool,
+    logged_phase_b: bool,
+}
+
+static DATA_DIFF: Mutex<Option<DataDiff>> = Mutex::new(None);
+
+fn data_snapshot() -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; DATA_SECTION_LEN];
+    game::read_bytes(module_base() + DATA_SECTION_RVA, &mut buf).then_some(buf)
+}
+
+/// Changed runs of two snapshots. Bytes that changed between `alive` and `prev_alive` too
+/// (volatile while alive) are ignored. A run may bridge up to one unchanged byte.
+fn data_diff_runs(alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, max_runs: usize) -> (usize, String) {
+    let differs = |i: usize| {
+        if alive[i] == other[i] {
+            return false;
+        }
+        match prev_alive {
+            Some(p) => p[i] == alive[i],
+            None => true,
+        }
+    };
+    let mut runs = 0usize;
+    let mut out = String::new();
+    let mut i = 0usize;
+    while i < DATA_SECTION_LEN {
+        if !differs(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i + 1;
+        while end < DATA_SECTION_LEN {
+            if differs(end) {
+                end += 1;
+            } else if end + 2 < DATA_SECTION_LEN && !differs(end + 1) && differs(end + 2) {
+                end += 3;
+            } else {
+                break;
+            }
+        }
+        runs += 1;
+        if runs <= max_runs {
+            let len = end - start;
+            let n = len.min(8);
+            let old: String = alive[start..start + n].iter().map(|b| format!("{b:02x}")).collect();
+            let new: String = other[start..start + n].iter().map(|b| format!("{b:02x}")).collect();
+            let dots = if len > 8 { ".." } else { "" };
+            out.push_str(&format!("+{:#x} {len}B {old}{dots}->{new}{dots}; ", DATA_SECTION_RVA + start));
+        }
+        i = end;
+    }
+    (runs, out)
+}
+
+fn data_diff_line(label: &str, alive: &[u8], other: &[u8], prev_alive: Option<&[u8]>, max_runs: usize) {
+    let (runs, text) = data_diff_runs(alive, other, prev_alive, max_runs);
+    let more = if runs > max_runs { format!(" (+{} more)", runs - max_runs) } else { String::new() };
+    log::line(&format!("death-data diff {label}: {runs} changed run(s): {text}{more}"));
+}
+
+/// Called every frame from `die_restore_step` (after `death_visual_diag`).
+fn data_diff_step(dead: bool, wanted: bool) {
+    let now = mono_ms();
+    let Ok(mut guard) = DATA_DIFF.lock() else { return };
+    let st = guard.get_or_insert_with(DataDiff::default);
+    if !dead || !wanted {
+        if now.saturating_sub(st.alive_at_ms) >= 1000 {
+            st.alive_at_ms = now;
+            if let Some(s) = data_snapshot() {
+                st.alive_prev = std::mem::replace(&mut st.alive_cur, s);
+                st.dead.clear();
+                st.restore.clear();
+                st.restore_at_ms = 0;
+                st.logged_restore = false;
+                st.logged_phase_b = false;
+            }
+        }
+        return;
+    }
+    if st.alive_cur.is_empty() {
+        return;
+    }
+    let prev = if st.alive_prev.len() == DATA_SECTION_LEN { Some(st.alive_prev.as_slice()) } else { None };
+    if st.dead.is_empty() {
+        if let Some(s) = data_snapshot() {
+            data_diff_line("alive->first dead frame", &st.alive_cur, &s, prev, 32);
+            st.dead = s;
+        }
+        return;
+    }
+    if suppress_death_visuals() && !st.logged_phase_b && st.restore_at_ms != 0
+        && now.saturating_sub(st.restore_at_ms) >= 2500
+    {
+        if let Some(s) = data_snapshot() {
+            st.logged_phase_b = true;
+            data_diff_line("alive->phase B wait", &st.alive_cur, &s, prev, 32);
+            if !st.restore.is_empty() {
+                data_diff_line("chose Die->phase B wait", &st.restore, &s, None, 16);
+            }
+        }
+    }
+}
+
+/// Snapshot right before `restore_live_world` writes anything (the death screen is fully up).
+fn data_diff_mark_restore() {
+    let Ok(mut guard) = DATA_DIFF.lock() else { return };
+    let Some(st) = guard.as_mut() else { return };
+    if st.alive_cur.is_empty() || st.logged_restore {
+        return;
+    }
+    let Some(s) = data_snapshot() else { return };
+    st.logged_restore = true;
+    st.restore_at_ms = mono_ms();
+    let prev = if st.alive_prev.len() == DATA_SECTION_LEN { Some(st.alive_prev.as_slice()) } else { None };
+    data_diff_line("alive->chose Die (before restore)", &st.alive_cur, &s, prev, 32);
+    if st.dead.len() == DATA_SECTION_LEN {
+        data_diff_line("first dead frame->chose Die", &st.dead, &s, None, 16);
+    }
+    st.restore = s;
+}
+
 /// v1.3.7.9: once every 5 s while waiting dead, dump what drives the death visual on this
 /// machine so a host log can show whether suppression runs and what keeps re-asserting it.
 fn death_visual_diag(dead: bool, wanted: bool) {
@@ -1193,8 +1337,20 @@ fn death_visual_diag(dead: bool, wanted: bool) {
             p.hp(),
         )
     });
+    // v1.3.7.16: CSDeadStep state handler table, once per death (first dead frame).
+    let step_table = if first {
+        let t: Vec<String> = (0..12)
+            .filter_map(|i| {
+                game::read::<usize>(base + DEAD_STATE_TABLE_RVA + 8 * i)
+                    .map(|v| format!("{:#x}", v.wrapping_sub(base)))
+            })
+            .collect();
+        format!(", dead step table [{}]", t.join(" "))
+    } else {
+        String::new()
+    };
     log::line(&format!(
-        "death-visual diag{}: state {}, phase B {}, suppress {}, active {}, latch {}, mask {}, now {now_state} | alive {alive_state} | 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}",
+        "death-visual diag{}: state {}, phase B {}, suppress {}, active {}, latch {}, mask {}, now {now_state} | alive {alive_state} | 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}{step_table}",
         if first { " (first dead frame)" } else { "" },
         SPEC_STATE.load(Ordering::Acquire),
         PHASE_B_DEATH.load(Ordering::Acquire),
@@ -1256,8 +1412,18 @@ fn die_restore_due(dead: bool, wanted: bool, state: u8, signal: u8, step_running
 ///    state 173 = 0, like CSDeadStep state 6's cleanup (`0x11D4220`) plus the normal menu
 ///    update's world-show call (`0xA76591`). Both `+0x2d0` and `+0x2d4` must be 0 for the
 ///    renderer to show the world.
+/// v1.3.7.16: `n` dwords at `addr` as hex, for dumping a game object into the log.
+fn words_hex(addr: usize, n: usize) -> String {
+    (0..n)
+        .filter_map(|i| game::read::<u32>(addr + 4 * i))
+        .map(|v| format!("{v:08x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn restore_live_world() {
     let base = module_base();
+    data_diff_mark_restore();
     let flags_before = (
         game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0),
         game::read::<u8>(base + SECOND_FLAG_RVA).unwrap_or(0),
@@ -1277,6 +1443,13 @@ fn restore_live_world() {
                 vt.wrapping_sub(base),
                 inner_vt.wrapping_sub(base)
             );
+            if inner != 0 {
+                step_info.push_str(&format!(
+                    ", wrapper words [{}], inner words [{}]",
+                    words_hex(w, 0x50 / 4),
+                    words_hex(inner, 0xC0 / 4)
+                ));
+            }
             if vt == base + DEAD_STEP_WRAPPER_VTABLE_RVA {
                 if st != Some(3) {
                     if game::write(w + 0x10, 3i32) {
@@ -2208,6 +2381,7 @@ impl BossRules {
             enforce_phase_b_death_surface();
         }
         death_visual_diag(dead, wanted_now);
+        data_diff_step(dead, wanted_now);
     }
 
     fn clear_stream_anchor(&mut self) {
