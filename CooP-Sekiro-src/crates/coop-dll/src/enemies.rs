@@ -83,6 +83,8 @@ const STATS_EVERY: Duration = Duration::from_secs(20);
 const AGGRO_DIAG_EVERY: Duration = Duration::from_secs(2);
 /// Diagnostic: at most one target-change line per boss in this window (stops flapping spam).
 const AGGRO_DIAG_MIN_GAP: Duration = Duration::from_millis(300);
+/// Diagnostic (v1.3.7.12): how often a boss's own facing is logged against every player.
+const FACING_DIAG_EVERY: Duration = Duration::from_secs(2);
 
 /// Host, per enemy: what was sent, to send records only when they change.
 #[derive(Default)]
@@ -255,6 +257,8 @@ pub struct Enemies {
     /// Diagnostic (v1.3.6.8): host boss target logs, independent of NetAI/native session.
     boss_diag: HashMap<i32, BossDiag>,
     boss_diag_at: Option<Instant>,
+    /// Diagnostic (v1.3.7.12): which player each boss is actually turned toward.
+    facing_diag_at: Option<Instant>,
     client_ai: HashMap<i32, ClientAi>,
     /// Client: enemies we set CompletelyNoMove on (fallback option).
     no_move: HashSet<i32>,
@@ -1706,7 +1710,20 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
         .collect();
     let us_pos = player.position();
     let us_hp = player.hp().unwrap_or(-1);
+    let facing_due = en.facing_diag_at.is_none_or(|t| now.duration_since(t) >= FACING_DIAG_EVERY);
+    if facing_due {
+        en.facing_diag_at = Some(now);
+    }
+    // v1.3.7.12: every player this side can see, for the facing line (host: us + peers,
+    // client: us + the host's remote).
+    let mut people: Vec<(String, Option<[f32; 3]>)> = vec![("us".to_string(), us_pos)];
+    for p in peers.iter() {
+        let pos = p.native.and_then(|c| c.position()).or_else(|| p.snapshot.map(|s| s.pos));
+        let label = if p.id.is_host() { "host".to_string() } else { format!("peer{}", p.id.slot()) };
+        people.push((label, pos));
+    }
     for &(id, chr) in &list {
+        let facing = facing_due.then(|| diag_facing_desc(&*en, chr, &people));
         let target = match netai::net_id(chr)
             .and_then(netai::entry)
             .and_then(|t| netai::read_record(t.behavior, NETAI_BEHAVIOR_LEN))
@@ -1727,6 +1744,14 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
             .collect();
         let hp = chr.hp().unwrap_or(-1);
         let lives = crate::posture::lives(chr).unwrap_or(-1);
+        if let Some(f) = &facing {
+            log::line(&format!(
+                "facing diag: {} boss {id} hp {hp} lives {lives} standin {} yaw {:.3} {f}; target {target}",
+                if host { "host" } else { "client" },
+                crate::bosses::is_stand_in(id),
+                chr.angle().unwrap_or(f32::NAN),
+            ));
+        }
         let d = en.boss_diag.entry(id).or_default();
         if hp == 1 && lives > 0 {
             let since = *d.hp1_at.get_or_insert(now);
@@ -1795,6 +1820,36 @@ fn diag_manip_desc(chr: Chr, players: &[(u16, PeerId)]) -> String {
         netai::TARGET_NONE => "manip none".to_string(),
         other => format!("manip mode {other}"),
     }
+}
+
+    /// Diagnostic (v1.3.7.12): is the boss actually turned toward a player? Uses the yaw
+/// convention learned from the local player (`Facing`), so `off` is the angle between the
+/// boss's own facing and the direction to that player: 0 deg = straight at them,
+/// 180 = back turned. `conv` is the learned convention index (`?` = not learned yet).
+fn diag_facing_desc(en: &Enemies, chr: Chr, people: &[(String, Option<[f32; 3]>)]) -> String {
+    let (Some(boss_pos), Some(yaw)) = (chr.position(), chr.angle()) else {
+        return "no pos/yaw".to_string();
+    };
+    let conv = en.facing.best().map_or_else(|| "?".to_string(), |i| i.to_string());
+    let mut out = format!("conv {conv}");
+    for (label, pos) in people {
+        let Some(p) = *pos else { continue };
+        let (dx, dz) = (p[0] - boss_pos[0], p[2] - boss_pos[2]);
+        let len = (dx * dx + dz * dz).sqrt();
+        if len < 0.05 {
+            continue;
+        }
+        let (ux, uz) = (dx / len, dz / len);
+        let off = match en.facing.forward(yaw) {
+            Some(f) => {
+                let dot = (f[0] * ux + f[1] * uz).clamp(-1.0, 1.0);
+                format!("{:.0}", dot.acos().to_degrees())
+            }
+            None => "-".to_string(),
+        };
+        out.push_str(&format!(" | {label} d {len:.1} off {off}"));
+    }
+    out
 }
 
     /// Diagnostic (v1.3.6.7): describe a host AI behavior record's target without rewriting it.
