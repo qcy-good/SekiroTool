@@ -1169,13 +1169,17 @@ fn dead_step_running() -> bool {
 
 /// Pure decision for `BossRules::die_restore_step`: we are dead, still waiting to see how
 /// this death is handled (`SPEC_OFF`), the fight wants us watching, the game death screen
-/// is up, the player picked "Die" (`SIG_NOT_OFFERED` = SpEffect 110093 without 110090),
-/// and the CSDeadStep wrapper is still alive so we can stop it before its black fade/load.
-fn die_restore_due(dead: bool, wanted: bool, state: u8, signal: u8, step_running: bool) -> bool {
+/// is up or was up, and the player picked "Die" (`SIG_NOT_OFFERED` = SpEffect 110093
+/// without 110090). v1.3.7.10: the CSDeadStep wrapper may already be gone (the game
+/// destroyed it during the fade) while its death screen stays on our screen forever; the
+/// live screenshot of 2026-12-18 18:32 showed exactly that (red 死 DEATH, no choice, the
+/// host stuck in the phase A wait). Acting then is still right: the wrapper part of
+/// `restore_live_world` is skipped, the menu part clears the screen.
+fn die_restore_due(dead: bool, wanted: bool, state: u8, signal: u8, step_running: bool, death_screen: bool) -> bool {
     dead && wanted
         && matches!(state, SPEC_OFF | SPEC_WAITING)
         && signal == SIG_NOT_OFFERED
-        && step_running
+        && (step_running || death_screen)
 }
 
 /// Ends the game's death sequence after the player chose "Die" on the death screen and its
@@ -2098,12 +2102,14 @@ impl BossRules {
     /// with no Resurrect left). No keys added, the original Resurrect/Die choice is untouched.
     fn die_restore_step(&mut self, dead: bool, wanted_now: bool, _now: Instant) {
         let state_before = SPEC_STATE.load(Ordering::Acquire);
+        let step_running = dead_step_running();
         let due = die_restore_due(
             dead,
             wanted_now,
             state_before,
             RES_SIGNAL.load(Ordering::Acquire),
-            dead_step_running(),
+            step_running,
+            menu_death_screen(),
         );
         if due && matches!(state_before, SPEC_OFF | SPEC_WAITING) {
             let restored = if state_before == SPEC_WAITING {
@@ -2122,9 +2128,10 @@ impl BossRules {
                 }
                 PHASE_B_DEATH.store(true, Ordering::Release);
                 clear_local_death_effects_step();
-                log::line(
-                    "spectate: chose Die on the death screen -> ended CSDeadStep before its fade/load, live phase B spectate (no black screen)",
-                );
+                log::line(&format!(
+                    "spectate: chose Die on the death screen -> ended the death surface, live phase B spectate (no black screen){}",
+                    if step_running { "" } else { "; the CSDeadStep was already gone, the stuck death screen was cleared instead" }
+                ));
             }
         }
         if dead && suppress_death_visuals() {
@@ -4027,17 +4034,21 @@ mod tests {
         use super::{SPEC_OFF, SPEC_SPECTATE, SPEC_WAITING, SIG_NOT_OFFERED, SIG_OFFERED, SIG_UNDECIDED, die_restore_due};
         // The live failure: dead, wanted, no wait armed yet, 110093 (not offered), death
         // screen up, CSDeadStep still attached -> restore before the fade runs.
-        assert!(die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true));
+        assert!(die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, true, true));
         // Resurrect offered (or still undecided): untouched.
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_OFFERED, true));
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_UNDECIDED, true));
-        // The death step is already gone (the old late path) or not wanted.
-        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, false));
-        assert!(!die_restore_due(true, false, SPEC_OFF, SIG_NOT_OFFERED, true));
-        assert!(!die_restore_due(false, true, SPEC_OFF, SIG_NOT_OFFERED, true));
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_OFFERED, true, true));
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_UNDECIDED, true, true));
+        // Nothing left to clear: no death step and no death screen.
+        assert!(!die_restore_due(true, true, SPEC_OFF, SIG_NOT_OFFERED, false, false));
+        assert!(!die_restore_due(true, false, SPEC_OFF, SIG_NOT_OFFERED, true, true));
+        assert!(!die_restore_due(false, true, SPEC_OFF, SIG_NOT_OFFERED, true, true));
         // The load hook armed the phase A wait before this frame ran: still restore.
-        assert!(die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, true));
-        assert!(!die_restore_due(true, true, SPEC_SPECTATE, SIG_NOT_OFFERED, true));
+        assert!(die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, true, true));
+        assert!(!die_restore_due(true, true, SPEC_SPECTATE, SIG_NOT_OFFERED, true, true));
+        // v1.3.7.10, live 2026-12-18 18:32: the game destroyed the CSDeadStep during its
+        // fade but left its death screen (red 死 DEATH) on the screen. Clearing that is
+        // still right, and the wrapper part is skipped.
+        assert!(die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, false, true));
     }
 
     #[test]
