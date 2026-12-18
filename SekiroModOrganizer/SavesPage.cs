@@ -756,10 +756,55 @@ namespace SekiroModOrganizer
         public List<Snap> Items = new List<Snap>();
         private int _selected = -1;
         private int _hover = -1;
-        private bool _pressed, _dragging;
-        private int _dragFrom = -1, _dragStartY, _dropAt = -1;
         private Font _fTitle, _fSub, _fHead;
         private string _emptyText = "还没有存档快照";
+        private System.Windows.Forms.Timer _edge;
+        // 自己管垂直滚动（不用 ScrollableControl.AutoScroll 的像素滚动：
+        // 它滚动时直接挪屏幕像素、只补画露出的一条，会把固定表头留在列表中间）
+        private VScrollBar _vsb;
+        private int _scrollY;
+        private int _contentH;
+        private bool _syncingSb;
+
+        // 拖拽排序（动画与显示形式对齐模组页 ModListView：虚线占位 + 半透浮动卡 + 带折角箭头的插入线）
+        private bool _pressed;
+        private int _pressedIdx = -1;
+        private int _pressY;
+        private int _dragDy;
+        private bool _dragging;
+        private int _dragFrom = -1;
+        private int _dropAt = -1;
+
+        // 拖动时浮动卡的透明度（与模组页共用同一份口径/同一个 透明度.txt）：
+        // 第一行文字层、第二行背景层（0.10~1.00）
+        static float GhostTextAlpha = 1.00f;
+        static float GhostBgAlpha = 0.10f;
+
+        static SnapListView()
+        {
+            try
+            {
+                string p = Path.Combine(AppSettings.SettingsDir(), "透明度.txt");
+                if (!File.Exists(p)) p = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "透明度.txt");
+                if (!File.Exists(p)) return;
+                List<float> vals = new List<float>();
+                foreach (string ln in File.ReadAllLines(p, Encoding.UTF8))
+                {
+                    string s = ln.Trim();
+                    if (s.Length == 0 || s.StartsWith(";") || s.StartsWith("#")) continue;
+                    float v;
+                    if (float.TryParse(s, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out v))
+                    {
+                        if (v >= 0.10f && v <= 1.0f) vals.Add(v);
+                    }
+                    if (vals.Count >= 2) break;
+                }
+                if (vals.Count >= 1) GhostTextAlpha = vals[0];
+                if (vals.Count >= 2) GhostBgAlpha = vals[1];
+            }
+            catch { }
+        }
         public event EventHandler RestoreRequested;
         public event EventHandler NoteRequested;
         public event EventHandler DeleteRequested;
@@ -770,22 +815,53 @@ namespace SekiroModOrganizer
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
                 | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             BackColor = Ui.Page;
-            AutoScroll = true;
+            AutoScroll = false;
             TabStop = true;
             _fTitle = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
             _fSub = new Font("Microsoft YaHei UI", 9f);
             _fHead = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Bold);
+
+            _vsb = new VScrollBar();
+            _vsb.Dock = DockStyle.Right;
+            _vsb.Width = SystemInformation.VerticalScrollBarWidth;
+            _vsb.Visible = false;
+            _vsb.TabStop = false;
+            _vsb.ValueChanged += delegate
+            {
+                if (_syncingSb) return;
+                int v = _vsb.Value;
+                if (v != _scrollY) { _scrollY = v; Invalidate(); }
+            };
+            Controls.Add(_vsb);
+
+            _edge = new System.Windows.Forms.Timer();
+            _edge.Interval = 40;
+            _edge.Tick += delegate { EdgeScroll(); };
         }
 
         protected override void Dispose(bool disposing)
         {
             if (disposing)
             {
+                if (_edge != null) { _edge.Dispose(); _edge = null; }
+                if (_vsb != null) { _vsb.Dispose(); _vsb = null; }
                 if (_fTitle != null) _fTitle.Dispose();
                 if (_fSub != null) _fSub.Dispose();
                 if (_fHead != null) _fHead.Dispose();
             }
             base.Dispose(disposing);
+        }
+
+        void ResetDrag()
+        {
+            if (_edge != null) _edge.Stop();
+            _pressed = false;
+            _pressedIdx = -1;
+            _dragging = false;
+            _dragFrom = -1;
+            _dropAt = -1;
+            if (Capture) Capture = false;
+            if (Cursor == Cursors.SizeAll) Cursor = Cursors.Default;
         }
 
         public int SnapCount { get { return Items.Count; } }
@@ -798,6 +874,7 @@ namespace SekiroModOrganizer
 
         public void SetItems(List<Snap> items, string selectDir)
         {
+            ResetDrag();
             Items = items ?? new List<Snap>();
             _selected = -1;
             _hover = -1;
@@ -817,36 +894,92 @@ namespace SekiroModOrganizer
                     if (!Items[i].IsLive) { _selected = i; break; }
             }
             if (_selected < 0 && Items.Count > 0) _selected = 0;
-            AutoScrollPosition = new Point(0, 0);
+            _scrollY = 0;
             Relayout();
         }
 
         protected override void OnResize(EventArgs e) { base.OnResize(e); Relayout(); }
 
+        int ScrollReserve()
+        {
+            return (_vsb != null && _vsb.Visible) ? _vsb.Width : 0;
+        }
+
+        void SyncScrollBar()
+        {
+            if (_vsb == null) return;
+            int h = Math.Max(1, ClientSize.Height);
+            int max = Math.Max(0, _contentH - h);
+            if (_scrollY > max) _scrollY = max;
+            if (_scrollY < 0) _scrollY = 0;
+            _syncingSb = true;
+            try
+            {
+                if (max <= 0)
+                {
+                    _vsb.Visible = false;
+                    _vsb.Value = 0;
+                }
+                else
+                {
+                    _vsb.Visible = true;
+                    _vsb.Minimum = 0;
+                    _vsb.SmallChange = CardH;
+                    _vsb.LargeChange = h;
+                    _vsb.Maximum = max + h - 1;
+                    _vsb.Value = _scrollY;
+                }
+            }
+            finally { _syncingSb = false; }
+        }
+
+        void SetScrollY(int y)
+        {
+            int max = Math.Max(0, _contentH - Math.Max(1, ClientSize.Height));
+            if (y < 0) y = 0;
+            if (y > max) y = max;
+            if (y == _scrollY) return;
+            _scrollY = y;
+            if (_vsb != null && _vsb.Visible && _vsb.Value != y)
+            {
+                _syncingSb = true;
+                try { _vsb.Value = y; }
+                finally { _syncingSb = false; }
+            }
+            Invalidate();
+        }
+
         private int CardWidth()
         {
-            int w = ClientSize.Width - Side * 2;
+            int w = ClientSize.Width - Side * 2 - ScrollReserve();
             if (w < 200) w = 200;
             return w;
         }
 
+        private Rectangle CardRectContent(int i)
+        {
+            int y = HeaderH + 6 + i * (CardH + Gap);
+            return new Rectangle(Side, y, CardWidth(), CardH);
+        }
+
         private Rectangle CardRect(int i)
         {
-            int y = HeaderH + 6 + i * (CardH + Gap) + AutoScrollPosition.Y;
-            return new Rectangle(Side, y, CardWidth(), CardH);
+            Rectangle r = CardRectContent(i);
+            r.Offset(0, -_scrollY);
+            return r;
         }
 
         private void Relayout()
         {
-            int total = HeaderH + 6 + Items.Count * (CardH + Gap) + 6;
-            AutoScrollMinSize = new Size(0, total);
+            _contentH = HeaderH + 6 + Items.Count * (CardH + Gap) + 6;
+            SyncScrollBar();
             Invalidate();
         }
 
         private int HitIndex(int y)
         {
             if (y < HeaderH) return -1;
-            int cy = y - AutoScrollPosition.Y;
+            int cy = y + _scrollY;
             for (int i = 0; i < Items.Count; i++)
             {
                 int top = HeaderH + 6 + i * (CardH + Gap);
@@ -859,11 +992,11 @@ namespace SekiroModOrganizer
         {
             int top = HeaderH + 6 + i * (CardH + Gap);
             int bottom = top + CardH;
-            int scrollY = -AutoScrollPosition.Y;
+            int scrollY = _scrollY;
             int h = ClientSize.Height;
             if (top < scrollY + HeaderH) scrollY = Math.Max(0, top - HeaderH);
             else if (bottom > scrollY + h) scrollY = bottom - h;
-            AutoScrollPosition = new Point(0, scrollY);
+            SetScrollY(scrollY);
         }
 
         private void SelectIndex(int idx)
@@ -872,24 +1005,66 @@ namespace SekiroModOrganizer
             if (_selected != idx) { _selected = idx; Invalidate(); }
         }
 
-        private int SnapDropIndex(int y)
+        // 拖拽落点：鼠标客户区 Y 对应的插入缝（1..Items.Count），live 卡（0）固定第一不可越过。
+        // 返回 i 表示插到 Items[i] 前面；Items.Count 表示插到最后一份快照之后。
+        // 跟模组页一致：同一落点（原位置前后）不画线；松手弹回逻辑由 dropAt 对齐保证。
+        private int DropIndexAt(int clientY)
         {
-            int snapCount = Math.Max(0, Items.Count - 1);
+            int cy = clientY + _scrollY;
             for (int i = 1; i < Items.Count; i++)
             {
-                Rectangle r = CardRect(i);
-                if (y < r.Top + r.Height / 2) return i - 1;
+                Rectangle r = CardRectContent(i);
+                if (cy < r.Top + r.Height / 2) return i;
             }
-            return snapCount;
+            int at = Items.Count;
+            if (at < 1) at = 1;
+            return at;
+        }
+
+        void UpdateDrop(Point p)
+        {
+            int at = DropIndexAt(p.Y);
+            if (at < 1) at = 1;
+            if (at > Items.Count) at = Items.Count;
+            _dropAt = at;
+            Invalidate();
+        }
+
+        // 拖到上下边缘时自动滚动，长列表也能拖到底（口径同模组页，顶部让开表头）
+        void EdgeScroll()
+        {
+            if (!_dragging) { _edge.Stop(); return; }
+            int y = PointToClient(Cursor.Position).Y;
+            int step = 0;
+            if (y < HeaderH + 22) step = -14;
+            else if (y > ClientSize.Height - 26) step = 14;
+            if (step == 0) return;
+            SetScrollY(_scrollY + step);
+            UpdateDrop(PointToClient(Cursor.Position));
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (_pressed && _dragFrom >= 0)
+            if (_dragging)
             {
-                if (!_dragging && Math.Abs(e.Y - _dragStartY) > 4) { _dragging = true; Cursor = Cursors.SizeAll; }
-                if (_dragging) { _dropAt = SnapDropIndex(e.Y); Invalidate(); return; }
+                UpdateDrop(e.Location);
+                return;
+            }
+            if (_pressed && _pressedIdx >= 1)
+            {
+                if (Math.Abs(e.Y - _pressY) > 4)
+                {
+                    _dragging = true;
+                    _dragFrom = _pressedIdx;
+                    _dropAt = _dragFrom;
+                    _hover = -1;
+                    Capture = true;
+                    Cursor = Cursors.SizeAll;
+                    if (_edge != null) _edge.Start();
+                    UpdateDrop(e.Location);
+                    return;
+                }
             }
             int idx = HitIndex(e.Y);
             if (idx != _hover) { _hover = idx; Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
@@ -898,7 +1073,8 @@ namespace SekiroModOrganizer
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (!_dragging && _hover != -1) { _hover = -1; Cursor = Cursors.Default; Invalidate(); }
+            if (_dragging || _pressed) return;
+            if (_hover != -1) { _hover = -1; Cursor = Cursors.Default; Invalidate(); }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -911,11 +1087,13 @@ namespace SekiroModOrganizer
             SelectIndex(idx);
             if (idx > 0)   // live 卡固定第一，不参与拖动
             {
+                Rectangle content = CardRectContent(idx);
+                int cy = e.Y + _scrollY;
                 _pressed = true;
-                _dragFrom = idx;
-                _dragStartY = e.Y;
-                _dragging = false;
-                _dropAt = idx - 1;
+                _pressedIdx = idx;
+                _pressY = e.Y;
+                _dragDy = cy - content.Top;
+                _dropAt = idx;
             }
         }
 
@@ -931,23 +1109,37 @@ namespace SekiroModOrganizer
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
-            if (_dragging && _dragFrom >= 1)
+
+            bool wasDrag = _dragging;
+            int from = _dragFrom, to = _dropAt;
+            if (_edge != null) _edge.Stop();
+            _pressed = false;
+            _pressedIdx = -1;
+            _dragging = false;
+            _dragFrom = -1;
+            _dropAt = -1;
+            if (Capture) Capture = false;
+            if (wasDrag && Cursor == Cursors.SizeAll) Cursor = Cursors.Default;
+
+            if (wasDrag)
             {
-                int target = _dropAt;
-                if (target > _dragFrom - 1) target--;
-                target = Math.Max(0, Math.Min(Items.Count - 2, target));
-                Snap moved = Items[_dragFrom];
-                Items.RemoveAt(_dragFrom);
-                Items.Insert(target + 1, moved);
-                _selected = target + 1;
-                _dragging = false; _pressed = false; _dragFrom = -1;
-                Cursor = Cursors.Default;
                 Invalidate();
-                EventHandler h = OrderChanged;
-                if (h != null) h(this, EventArgs.Empty);
+                if (from >= 1 && to >= 1 && to <= Items.Count && from < Items.Count)
+                {
+                    if (to > from) to--;
+                    if (to != from && to >= 1)
+                    {
+                        Snap moved = Items[from];
+                        Items.RemoveAt(from);
+                        Items.Insert(to, moved);
+                        _selected = to;
+                        Invalidate();
+                        EventHandler h = OrderChanged;
+                        if (h != null) h(this, EventArgs.Empty);
+                    }
+                }
                 return;
             }
-            _pressed = false; _dragging = false; _dragFrom = -1; Cursor = Cursors.Default;
             if (idx >= 0) SelectIndex(idx);
         }
 
@@ -972,14 +1164,25 @@ namespace SekiroModOrganizer
             base.OnKeyDown(e);
             if (e.KeyCode == Keys.Escape && _dragging)
             {
-                _dragging = false; _pressed = false; _dragFrom = -1;
-                Cursor = Cursors.Default; Invalidate(); e.Handled = true; return;
+                // Esc 取消本次拖动，卡片回原位
+                ResetDrag();
+                Invalidate();
+                e.Handled = true;
+                return;
             }
             if (e.KeyCode == Keys.Down && _selected + 1 < Items.Count) { SelectIndex(_selected + 1); EnsureVisible(_selected); e.Handled = true; }
             else if (e.KeyCode == Keys.Up && _selected > 0) { SelectIndex(_selected - 1); EnsureVisible(_selected); e.Handled = true; }
             else if (e.KeyCode == Keys.F2) { EventHandler h = NoteRequested; if (h != null) h(this, EventArgs.Empty); e.Handled = true; }
             else if (e.KeyCode == Keys.Delete) { EventHandler h = DeleteRequested; if (h != null) h(this, EventArgs.Empty); e.Handled = true; }
             else if (e.KeyCode == Keys.Enter) { EventHandler h = RestoreRequested; if (h != null) h(this, EventArgs.Empty); e.Handled = true; }
+        }
+
+        // 滚轮按卡片步长滚（口径同模组页），每次滚动整块重绘，避免留下重复表头
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (_dragging) return;
+            int step = e.Delta > 0 ? -(CardH + Gap) * 2 : (CardH + Gap) * 2;
+            SetScrollY(_scrollY + step);
         }
 
         private int[] ColWidths(int cardW)
@@ -1024,6 +1227,11 @@ namespace SekiroModOrganizer
                     Snap s = Items[i];
                     Rectangle r = CardRect(i);
                     if (r.Bottom < HeaderH || r.Top > ClientSize.Height) continue;
+                    if (_dragging && i == _dragFrom)
+                    {
+                        DrawPlaceholder(g, r);
+                        continue;
+                    }
                     bool sel = i == _selected;
                     bool hover = i == _hover && !sel;
                     using (GraphicsPath p = Ui.Round(r, 8))
@@ -1057,14 +1265,9 @@ namespace SekiroModOrganizer
                     DrawCell(g, s.Name, _fSub, Ui.TextSub, new Rectangle(x, y, Math.Max(20, r.Right - 12 - x), h));
                 }
             }
-            if (_dragging && _dropAt >= 0 && Items.Count > 1)
-            {
-                int lineY;
-                if (_dropAt <= 0) lineY = CardRect(1).Top - Gap / 2;
-                else lineY = CardRect(Math.Min(_dropAt, Items.Count - 1)).Bottom + Gap / 2;
-                using (Pen pen = new Pen(Ui.Accent, 2f))
-                    g.DrawLine(pen, Side + 10, lineY, Side + CardWidth() - 10, lineY);
-            }
+            // 顺序同模组页：先画（几乎全透的）浮动卡、再画插入线，线永远在上面不被卡片盖住
+            if (_dragging) DrawGhost(g);
+            if (_dragging) DrawInsertLine(g, -_scrollY);
             g.ResetClip();
 
             using (SolidBrush hb = new SolidBrush(Ui.Page))
@@ -1074,14 +1277,207 @@ namespace SekiroModOrganizer
             int hy = 4;
             int hh = HeaderH - 6;
             string[] heads = { "当前", "备注", "备份时间", "类型", "存档写入", "大小", "文件夹" };
+            int usableW = ClientSize.Width - ScrollReserve();
             for (int c = 0; c < heads.Length; c++)
             {
-                int cw = c == heads.Length - 1 ? Math.Max(20, ClientSize.Width - Side - 12 - hx) : hw[c];
+                int cw = c == heads.Length - 1 ? Math.Max(20, usableW - Side - 12 - hx) : hw[c];
                 DrawCell(g, heads[c], _fHead, Ui.TextSub, new Rectangle(hx, hy, cw, hh));
                 hx += hw[c] + 8;
             }
             using (Pen line = new Pen(Color.FromArgb(214, 219, 226)))
-                g.DrawLine(line, 0, HeaderH - 1, ClientSize.Width, HeaderH - 1);
+                g.DrawLine(line, 0, HeaderH - 1, usableW, HeaderH - 1);
+        }
+
+        // 被拖走的卡片原位留虚线占位（口径同模组页：只画虚线框，不填底不写字）
+        void DrawPlaceholder(Graphics g, Rectangle r)
+        {
+            using (GraphicsPath p = Ui.Round(r, 8))
+            using (Pen pen = new Pen(Color.FromArgb(198, 203, 210)))
+            {
+                pen.DashStyle = DashStyle.Dash;
+                g.DrawPath(pen, p);
+            }
+        }
+
+        // 算出插入线的 Y（客户区坐标 + oy）。原位置前后不画线；返回 int.MinValue 表示不画。
+        int InsertLineY(int oy)
+        {
+            if (_dragFrom >= 1 && (_dropAt == _dragFrom || _dropAt == _dragFrom + 1)) return int.MinValue;
+            if (_dropAt < 1 || Items.Count <= 1) return int.MinValue;
+            if (_dropAt >= Items.Count)
+            {
+                Rectangle last = CardRectContent(Items.Count - 1);
+                return last.Bottom + oy + Gap / 2;
+            }
+            Rectangle s = CardRectContent(_dropAt);
+            return s.Top + oy - Gap / 2;
+        }
+
+        // 插入线：细横线 1.5px + 左端实心折角箭头（样式、尺寸、落缝口径同模组页）
+        void DrawInsertLine(Graphics g, int oy)
+        {
+            int y = InsertLineY(oy);
+            if (y == int.MinValue) return;
+            Rectangle anchor = _dropAt >= Items.Count
+                ? CardRectContent(Items.Count - 1)
+                : CardRectContent(_dropAt);
+            int lx = anchor.X + 8;
+            int lw = anchor.Width - 16;
+            if (lw < 40) lw = 40;
+            Color lineColor = Ui.Accent;
+
+            using (SolidBrush b = new SolidBrush(lineColor))
+                g.FillRectangle(b, lx, y - 0.75f, lw, 1.5f);
+            using (GraphicsPath gp = new GraphicsPath())
+            {
+                gp.AddLines(new PointF[] {
+                    new PointF(lx - 1f, y - 3f),
+                    new PointF(lx + 3f, y),
+                    new PointF(lx - 1f, y + 3f) });
+                gp.CloseFigure();
+                using (SolidBrush b = new SolidBrush(lineColor))
+                    g.FillPath(b, gp);
+            }
+        }
+
+        // 浮动卡片：跟着光标走，位置不夹紧（可以拖到列表外）。
+        // 两层分开合成（同模组页）：背景层按 GhostBgAlpha 贴（默认 0.10，几乎全透）并给线让缝；
+        // 文字层按 GhostTextAlpha 贴（默认 1.0，保证可读），绝不切线。
+        void DrawGhost(Graphics g)
+        {
+            if (_dragFrom < 1 || _dragFrom >= Items.Count) return;
+            Rectangle src = CardRectContent(_dragFrom);
+            Point cp = PointToClient(Cursor.Position);
+            int top = cp.Y - _dragDy;
+            Rectangle r = new Rectangle(src.X, top, src.Width, src.Height);
+            Snap s = Items[_dragFrom];
+
+            int pad = 10;
+            int bw = r.Width + pad * 2;
+            int bh = r.Height + pad * 2;
+            Rectangle inner = new Rectangle(pad, pad, r.Width, r.Height);
+
+            // ---------- 层1：阴影 + 卡面 + 描边 ----------
+            using (Bitmap bgBmp = new Bitmap(bw, bh, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (Graphics bg = Graphics.FromImage(bgBmp))
+                {
+                    bg.SmoothingMode = SmoothingMode.AntiAlias;
+                    bg.Clear(Color.Transparent);
+
+                    for (int k = 3; k >= 1; k--)
+                    {
+                        Rectangle sh = new Rectangle(inner.X + k / 2, inner.Y + k + 1,
+                                                     inner.Width, inner.Height);
+                        using (GraphicsPath p = Ui.Round(sh, 10))
+                        using (SolidBrush b = new SolidBrush(Color.FromArgb(14 + k * 5, 0, 0, 0)))
+                            bg.FillPath(b, p);
+                    }
+
+                    using (GraphicsPath p = Ui.Round(inner, 8))
+                    using (SolidBrush b = new SolidBrush(Color.White))
+                        bg.FillPath(b, p);
+                    using (GraphicsPath p = Ui.Round(inner, 8))
+                    using (Pen pen = new Pen(Color.FromArgb(150, 160, 172), 1.4f))
+                        bg.DrawPath(pen, p);
+                }
+                BlitWithAlpha(g, bgBmp, r, pad, bw, bh, GhostBgAlpha, true);
+            }
+
+            // ---------- 层2：文字（GDI+ 画到透明位图，避免 TextRenderer 在 alpha 上刷白底） ----------
+            using (Bitmap fgBmp = new Bitmap(bw, bh, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (Graphics fg = Graphics.FromImage(fgBmp))
+                {
+                    fg.SmoothingMode = SmoothingMode.AntiAlias;
+                    fg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    fg.Clear(Color.Transparent);
+                    DrawCardTextGdi(fg, s, inner);
+                }
+                BlitWithAlpha(g, fgBmp, r, pad, bw, bh, GhostTextAlpha, false);
+            }
+        }
+
+        void DrawCardTextGdi(Graphics g, Snap s, Rectangle r)
+        {
+            using (StringFormat sf = new StringFormat())
+            {
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Alignment = StringAlignment.Near;
+
+                int[] ws = ColWidths(r.Width);
+                int x = r.X + 12;
+                int y = r.Y + 4;
+                int h = r.Height - 8;
+                string state = s.IsCurrent ? "✔" : "";
+                DrawGhostCell(g, state, _fSub, s.IsLive || s.IsCurrent ? Ui.Accent : Ui.TextSub,
+                    new Rectangle(x, y, ws[0], h), sf);
+                x += ws[0] + 8;
+                string title = s.IsLive ? "游戏里的当前存档" : (string.IsNullOrEmpty(s.Note) ? "无备注" : s.Note);
+                DrawGhostCell(g, title, _fTitle, Ui.TextMain, new Rectangle(x, y, ws[1], h), sf);
+                x += ws[1] + 8;
+                DrawGhostCell(g, s.IsLive ? "—" : s.Time.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
+                    new Rectangle(x, y, ws[2], h), sf);
+                x += ws[2] + 8;
+                DrawGhostCell(g, s.Kind, _fSub, Ui.TextMain, new Rectangle(x, y, ws[3], h), sf);
+                x += ws[3] + 8;
+                DrawGhostCell(g, s.SavedAt.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
+                    new Rectangle(x, y, ws[4], h), sf);
+                x += ws[4] + 8;
+                DrawGhostCell(g, SaveStore.SizeText(s.Size), _fSub, Ui.TextMain, new Rectangle(x, y, ws[5], h), sf);
+                x += ws[5] + 8;
+                DrawGhostCell(g, s.Name, _fSub, Ui.TextSub, new Rectangle(x, y, Math.Max(20, r.Right - 12 - x), h), sf);
+            }
+        }
+
+        void DrawGhostCell(Graphics g, string text, Font font, Color color, Rectangle rect, StringFormat sf)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            using (SolidBrush b = new SolidBrush(color))
+                g.DrawString(text, font, b, new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), sf);
+        }
+
+        // 把离屏位图按 alpha 贴到目标 Graphics；cutForLine=true（背景层专用）时在线所在处切一条缝。
+        void BlitWithAlpha(Graphics g, Bitmap bmp, Rectangle r, int pad, int bw, int bh,
+                           float alpha, bool cutForLine)
+        {
+            int cutTop = -1, cutH = 0;
+            if (cutForLine)
+            {
+                int lineY = InsertLineY(-_scrollY);
+                if (lineY != int.MinValue && lineY >= r.Y && lineY <= r.Bottom)
+                {
+                    cutTop = lineY - 4 - (r.Y - pad);
+                    cutH = 9;
+                    if (cutTop < 0) { cutH += cutTop; cutTop = 0; }
+                    if (cutTop + cutH > bh) cutH = bh - cutTop;
+                }
+            }
+
+            System.Drawing.Imaging.ColorMatrix cm = new System.Drawing.Imaging.ColorMatrix();
+            cm.Matrix33 = alpha;
+            using (System.Drawing.Imaging.ImageAttributes ia = new System.Drawing.Imaging.ImageAttributes())
+            {
+                ia.SetColorMatrix(cm);
+                if (cutH <= 0)
+                {
+                    g.DrawImage(bmp, new Rectangle(r.X - pad, r.Y - pad, bw, bh),
+                        0, 0, bw, bh, GraphicsUnit.Pixel, ia);
+                }
+                else
+                {
+                    if (cutTop > 0)
+                        g.DrawImage(bmp, new Rectangle(r.X - pad, r.Y - pad, bw, cutTop),
+                            0, 0, bw, cutTop, GraphicsUnit.Pixel, ia);
+                    int restY = cutTop + cutH;
+                    int restH = bh - restY;
+                    if (restH > 0)
+                        g.DrawImage(bmp, new Rectangle(r.X - pad, r.Y - pad + restY, bw, restH),
+                            0, restY, bw, restH, GraphicsUnit.Pixel, ia);
+                }
+            }
         }
     }
 }
