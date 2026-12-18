@@ -43,7 +43,23 @@ $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 function Read-Text([string]$path) { return [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) }
 function Write-Text([string]$path, [string]$text) { [IO.File]::WriteAllText($path, $text, $utf8NoBom) }
 
+function Assert-CheckAllEncoding {
+    # check-all.ps1 含中文，必须 UTF-8 带 BOM。BOM 一旦被抹掉，5.1 会把中文按 GBK 读成
+    # 乱码并直接语法报错（Unexpected token），那时脚本内部的检查根本跑不到——所以这道
+    # 守卫只能在文件外，不能靠 check-all.ps1 自己。
+    $p = Join-Path $root 'check-all.ps1'
+    if (-not (Test-Path -LiteralPath $p)) { return }
+    $bytes = [IO.File]::ReadAllBytes($p)
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { return }
+    $firstAt = -1
+    for ($i = 0; $i -lt $bytes.Length; $i++) { if ($bytes[$i] -gt 0x7F) { $firstAt = $i; break } }
+    if ($firstAt -lt 0) { return }   # 无 BOM 但纯 ASCII：合法状态
+    throw (("check-all.ps1 has non-ASCII bytes (first at byte {0}) but no UTF-8 BOM. " -f $firstAt) +
+           'Re-save it as UTF-8 with BOM, otherwise PowerShell 5.1 reads the Chinese as GBK and the self-check dies with a parse error.')
+}
+
 function Invoke-Gate([string]$phase) {
+    Assert-CheckAllEncoding
     & (Join-Path $root 'check-all.ps1') *> $null
     $code = $LASTEXITCODE
     if ($code -ne 0) {
