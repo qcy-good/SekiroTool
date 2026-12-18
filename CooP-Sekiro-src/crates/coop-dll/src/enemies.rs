@@ -1708,6 +1708,7 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
         .into_iter()
         .filter_map(|(c, id)| Some((netai::net_id_of(c)?, id)))
         .collect();
+    let me = peers.me();
     let us_pos = player.position();
     let us_hp = player.hp().unwrap_or(-1);
     let facing_due = en.facing_diag_at.is_none_or(|t| now.duration_since(t) >= FACING_DIAG_EVERY);
@@ -1736,7 +1737,7 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
             .and_then(netai::entry)
             .and_then(|t| netai::read_record(t.behavior, NETAI_BEHAVIOR_LEN))
         {
-            Some(raw) if raw[netai::BEH_VALID] != 0 => diag_target_desc(&raw, &by_net, &players),
+            Some(raw) if raw[netai::BEH_VALID] != 0 => diag_target_desc(&raw, &by_net, &players, me),
             Some(_) => "no behavior (valid=0)".to_string(),
             None => "no behavior record".to_string(),
         };
@@ -1787,7 +1788,7 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
             } else {
                 format!("unchanged: {target}")
             };
-            let manip = diag_manip_desc(chr, &players);
+            let manip = diag_manip_desc(chr, &players, me);
             log::line(&format!(
                 "aggro diag: {} boss {id} hp {hp} lives {lives} us_hp {us_hp} us_d {:.1}{peer_info} target {what}; {manip}",
                 if host { "host" } else { "client" },
@@ -1809,13 +1810,13 @@ fn diag_dist(a: Option<[f32; 3]>, b: Option<[f32; 3]>) -> f32 {
 /// Diagnostic (v1.3.7.5): what the boss's active NetAIManipulator itself is tracking
 /// (`+0x420` mode, `+0x430` position, `+0x440` target netId; `0x7EA1F0` resolves mode 1
 /// through `0xA4CD80`). Shows whether the client copy really points at the local player.
-fn diag_manip_desc(chr: Chr, players: &[(u16, PeerId)]) -> String {
+fn diag_manip_desc(chr: Chr, players: &[(u16, PeerId)], me: PeerId) -> String {
     let Some(manip) = game::read_ptr(chr.0 + 0x58) else { return "manip ?".to_string() };
     match game::read::<i32>(manip + 0x420).unwrap_or(-1) {
         netai::TARGET_CHR => {
             let nid = game::read::<u16>(manip + 0x440).unwrap_or(0xFFFF);
             let who = if let Some(id) = mode4::player_of_net_id(nid, players) {
-                if id.is_host() { "host player".to_string() } else { format!("peer {} player", id.slot()) }
+                diag_player_label(id, me)
             } else {
                 "not a player".to_string()
             };
@@ -1861,19 +1862,30 @@ fn diag_facing_desc(chr: Chr, people: &[(String, Option<[f32; 3]>)]) -> String {
     out
 }
 
+    /// Player label for the aggro / manip diagnostics (v1.3.7.23): `us` for this side's own
+/// player. The netId table lists our own player under our own slot, so on a client
+/// (slot 1) the old "peer 1 player" for the local player read as if it were someone
+/// else — and on the host "host player" was just ourselves. The other side: `host player`
+/// or `peer N player`.
+fn diag_player_label(id: PeerId, me: PeerId) -> String {
+    if id == me {
+        "us".to_string()
+    } else if id.is_host() {
+        "host player".to_string()
+    } else {
+        format!("peer {} player", id.slot())
+    }
+}
+
     /// Diagnostic (v1.3.6.7): describe a host AI behavior record's target without rewriting it.
-fn diag_target_desc(rec: &[u8], by_net: &HashMap<u16, i32>, players: &[(u16, PeerId)]) -> String {
+fn diag_target_desc(rec: &[u8], by_net: &HashMap<u16, i32>, players: &[(u16, PeerId)], me: PeerId) -> String {
     match netai::get_i32(rec, netai::BEH_TARGET_MODE) {
         netai::TARGET_CHR => {
             let nid = netai::get_i32(rec, netai::BEH_TARGET) as u16;
             if let Some(&entity) = by_net.get(&nid) {
                 format!("chr netId={nid:#x} (enemy {entity})")
             } else if let Some(id) = mode4::player_of_net_id(nid, players) {
-                if id.is_host() {
-                    format!("chr netId={nid:#x} (host player)")
-                } else {
-                    format!("chr netId={nid:#x} (peer {} player)", id.slot())
-                }
+                format!("chr netId={nid:#x} ({})", diag_player_label(id, me))
             } else {
                 format!("chr netId={nid:#x} (unknown)")
             }
@@ -2667,33 +2679,54 @@ mod tests {
     fn aggro_diag_names_host_peer_enemy_and_pos_targets() {
         let by_net: HashMap<u16, i32> = [(0x2005u16, 1100800)].into_iter().collect();
         let players = [(0xA000, PeerId(0)), (0xA001, PeerId(1))];
+        let me = PeerId(0);
         assert_eq!(
-            diag_target_desc(&chr_target(0xA000), &by_net, &players),
-            "chr netId=0xa000 (host player)"
+            diag_target_desc(&chr_target(0xA000), &by_net, &players, me),
+            "chr netId=0xa000 (us)"
         );
         assert_eq!(
-            diag_target_desc(&chr_target(0xA001), &by_net, &players),
+            diag_target_desc(&chr_target(0xA001), &by_net, &players, me),
             "chr netId=0xa001 (peer 1 player)"
         );
         assert_eq!(
-            diag_target_desc(&chr_target(0x2005), &by_net, &players),
+            diag_target_desc(&chr_target(0x2005), &by_net, &players, me),
             "chr netId=0x2005 (enemy 1100800)"
         );
         assert_eq!(
-            diag_target_desc(&chr_target(0xA009), &by_net, &players),
+            diag_target_desc(&chr_target(0xA009), &by_net, &players, me),
             "chr netId=0xa009 (unknown)"
         );
         let mut pos = vec![0u8; NETAI_BEHAVIOR_LEN];
         netai::put_i32(&mut pos, netai::BEH_TARGET_MODE, netai::TARGET_POS);
         netai::put_pos(&mut pos, netai::BEH_TARGET, [1.5, -2.0, 3.5]);
-        assert_eq!(diag_target_desc(&pos, &by_net, &players), "pos (1.5,-2.0,3.5)");
+        assert_eq!(diag_target_desc(&pos, &by_net, &players, me), "pos (1.5,-2.0,3.5)");
         let mut none = vec![0u8; NETAI_BEHAVIOR_LEN];
-        assert_eq!(diag_target_desc(&none, &by_net, &players), "none");
+        assert_eq!(diag_target_desc(&none, &by_net, &players, me), "none");
         // Diag must be read-only: the record is not turned into wire codes.
         netai::put_i32(&mut none, netai::BEH_TARGET_MODE, netai::TARGET_CHR);
         let before = none.clone();
-        let _ = diag_target_desc(&none, &by_net, &players);
+        let _ = diag_target_desc(&none, &by_net, &players, me);
         assert_eq!(none, before);
+    }
+
+    #[test]
+    fn aggro_diag_on_a_client_calls_its_own_player_us_and_the_host_host_player() {
+        // v1.3.7.23 live log (client, slot 1): the netId table reads [0xa001, 0xa000, ...],
+        // so 0xa000 is the client's own player (PeerId(1)) and 0xa001 the host (PeerId(0)).
+        let by_net: HashMap<u16, i32> = HashMap::new();
+        let players = [(0xA000, PeerId(1)), (0xA001, PeerId(0))];
+        let me = PeerId(1);
+        assert_eq!(
+            diag_target_desc(&chr_target(0xA000), &by_net, &players, me),
+            "chr netId=0xa000 (us)"
+        );
+        assert_eq!(
+            diag_target_desc(&chr_target(0xA001), &by_net, &players, me),
+            "chr netId=0xa001 (host player)"
+        );
+        assert_eq!(diag_player_label(PeerId(2), me), "peer 2 player");
+        assert_eq!(diag_player_label(PeerId(0), PeerId(0)), "us", "host side: itself");
+        assert_eq!(diag_player_label(PeerId(0), PeerId(1)), "host player");
     }
 
     #[test]

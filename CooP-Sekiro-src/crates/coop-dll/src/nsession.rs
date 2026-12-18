@@ -1712,14 +1712,23 @@ fn hit_victim(t: u8, p: &[u8]) -> Option<u16> {
 /// the mod, then 2297 -> 2247 by the PASSed 21; posture 903 -> 866 by the mod, then
 /// 866 -> 829 by the PASSed 21). Both fields must be 0 when passed on; the rest of the
 /// packet (victim, attacker, flags) stays so the native hit reaction / aggro remains.
+/// v1.3.7.23: exception — a body with lives 0 (last deathblow counted) keeps the packet
+/// as it is, the deathblow's own HP damage is what finishes it (see `strip_boss_hit_damage`).
 const BOSS_HIT_DAMAGE_AT: usize = 0x04;
 const BOSS_HIT_POSTURE_AT: usize = 0x06;
 
 /// v1.3.7.22: zero the HP and posture damage of a received type 21 packet about to be
 /// passed to the game. Returns `(hp, posture)` if either was non-zero. Other types are
 /// left alone.
-fn strip_boss_hit_damage(t: u8, p: &mut [u8]) -> Option<(u16, u16)> {
-    if t != T_DAMAGE {
+///
+/// v1.3.7.23: a body whose last deathblow is already counted (`lives == Some(0)`) is
+/// finished by this hit itself — the deathblow packet carries the body's remaining HP
+/// as damage — so that packet is left untouched. Zeroing it kept 1400474 at hp 1 /
+/// lives 0 for good (live 2026-12-19 00:24: `zeroed dmg 2659 posture 0: hp Some(1) ->
+/// Some(1), lives Some(0) -> Some(0)`, the boss bar sat at HP 1 until the client
+/// warped to an idol). A body with deathblow marks left is stripped as before.
+fn strip_boss_hit_damage(t: u8, p: &mut [u8], lives: Option<i32>) -> Option<(u16, u16)> {
+    if t != T_DAMAGE || lives == Some(0) {
         return None;
     }
     let hp = get_u16(p, BOSS_HIT_DAMAGE_AT)?;
@@ -1869,11 +1878,16 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
             let entity = chr.and_then(|c| c.entity_id()).unwrap_or(-1);
             // v1.3.7.21: hand over a 0-damage 21 — the mod's DamageReport already took the
             // HP off; the game's native reaction / aggro comes from the hit itself.
-            let zeroed = strip_boss_hit_damage(t as u8, &mut p);
+            // v1.3.7.23: lives 0 = the last deathblow is counted, this hit is the finish.
+            let zeroed = strip_boss_hit_damage(t as u8, &mut p, lives);
             let n = BOSS_HIT_PASSED.fetch_add(1, Ordering::Relaxed) + 1;
             if BOSS_HIT_PASS_LOGS.fetch_add(1, Ordering::Relaxed) < 80 {
                 let hex: Vec<String> = p.iter().take(32).map(|b| format!("{b:02x}")).collect();
-                let zd = zeroed.map_or_else(String::new, |(d, ps)| format!("; hp damage {d} -> 0, posture {ps} -> 0"));
+                let zd = if lives == Some(0) {
+                    "; lives 0: finishing hit kept as-is (damage not zeroed)".to_string()
+                } else {
+                    zeroed.map_or_else(String::new, |(d, ps)| format!("; hp damage {d} -> 0, posture {ps} -> 0"))
+                };
                 log::line(&format!(
                     "nsession: boss native hit PASS type {t} netId {net:#x} ent {entity} to the game (boss HP still mod-synced; before hp {hp:?} lives {lives:?}{zd}; {n} passed): {}",
                     hex.join(" ")
@@ -5191,6 +5205,17 @@ impl Frame<'_> {
     fn block_of(&self, id: PeerId) -> Option<i32> {
         self.peer(id).and_then(PeerFrame::block)
     }
+
+    /// That peer is dead here: its visible snapshots read hp <= 0 (now or earlier,
+    /// `dead_since`), or its death was committed. native.rs creates a native remote only
+    /// for a peer alive in our block (`want_rule`: hp > 0), so a dead peer has none to
+    /// wait for. Live 2026-12-19 00:24: the host was dead in spectate, the client warped
+    /// back to an idol and its reloaded world had no host remote; the handshake waited
+    /// for that remote until its 30 s timeout and never engaged (engines gen 3 vs 2).
+    fn peer_dead(&self, id: PeerId) -> bool {
+        let Some(p) = self.peer(id) else { return false };
+        p.dead_since.is_some() || p.death_at.is_some() || p.snapshot.is_some_and(|s| !s.hidden && s.hp <= 0)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -5869,7 +5894,8 @@ impl Engine {
             Some("both sides think they are the host / the client".into())
         } else if block != l.block || f.here != Some(l.block) || peer_block.is_some_and(|b| b != l.block) {
             Some(format!("blocks differ (ours {:?} at hello {}, peer's hello {block}, snapshot {peer_block:?})", f.here, l.block))
-        } else if f.remote_of(l.id).is_none() {
+        } else if f.remote_of(l.id).is_none() && !f.peer_dead(l.id) {
+            // A dead peer has no native remote to wait for (v1.3.7.23, see `peer_dead`).
             Some("the peer's native remote (native_remote = 1, same block)".into())
         } else {
             None
@@ -6177,6 +6203,10 @@ impl Engine {
         }
         match f.remote_of(l.id) {
             Some(_) => l.no_remote_since = None,
+            // v1.3.7.23: a dead peer has no native remote (native.rs `want_rule`: hp > 0);
+            // being without it while it is dead is not a failure — the remote comes back
+            // when it revives (then this timer applies again).
+            None if f.peer_dead(l.id) => l.no_remote_since = None,
             None => {
                 let t = *l.no_remote_since.get_or_insert_with(Instant::now);
                 if t.elapsed() >= NO_REMOTE_GRACE {
@@ -7399,25 +7429,80 @@ mod tests {
         put_u16(&mut p, 0x06, 37);
         put_u16(&mut p, 0x0A, 1);
         put_u16(&mut p, 0x0C, 0xa001);
-        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), Some((50, 37)));
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p, Some(1)), Some((50, 37)));
         assert_eq!(get_u16(&p, 0x04), Some(0), "HP damage zeroed: the mod's report owns HP");
         assert_eq!(get_u16(&p, 0x06), Some(0), "posture damage zeroed: the mod's report owns posture");
         assert_eq!(get_u16(&p, 0x0A), Some(1), "flags untouched");
         assert_eq!(get_u16(&p, 0x00), Some(0x1111), "victim untouched");
         assert_eq!(get_u16(&p, 0x0C), Some(0xa001), "attacker untouched");
-        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), None, "already zero");
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p, Some(1)), None, "already zero");
         // posture-only packet (HP 0, posture 6): still stripped, HP stays 0.
         let mut r = vec![0u8; 0x20];
         put_u16(&mut r, 0x04, 0);
         put_u16(&mut r, 0x06, 6);
-        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut r), Some((0, 6)));
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut r, None), Some((0, 6)));
         assert_eq!(get_u16(&r, 0x06), Some(0));
         let mut q = vec![0u8; 0x20];
         put_u16(&mut q, 0x04, 0x1111);
         put_u16(&mut q, 0x06, 0x2222);
-        assert_eq!(strip_boss_hit_damage(T_HIT2, &mut q), None, "type 28 not touched");
+        assert_eq!(strip_boss_hit_damage(T_HIT2, &mut q, Some(1)), None, "type 28 not touched");
         assert_eq!(get_u16(&q, 0x04), Some(0x1111));
         assert_eq!(get_u16(&q, 0x06), Some(0x2222));
+    }
+
+    #[test]
+    fn a_finishing_hit_on_a_body_with_lives_0_is_passed_untouched() {
+        // v1.3.7.23: the last deathblow's own hit carries the remaining HP (2659 on
+        // 1400474) and is what kills the body: it must reach the game as it is.
+        let mut p = vec![0u8; 0x20];
+        put_u16(&mut p, 0x00, 0x1114);
+        put_u16(&mut p, 0x04, 2659);
+        put_u16(&mut p, 0x06, 0);
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p, Some(0)), None, "lives 0: kept");
+        assert_eq!(get_u16(&p, 0x04), Some(2659), "HP damage stays");
+        // The same packet on a body with a deathblow mark left is still stripped.
+        let mut q = vec![0u8; 0x20];
+        put_u16(&mut q, 0x04, 2659);
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut q, Some(1)), Some((2659, 0)));
+        assert_eq!(get_u16(&q, 0x04), Some(0));
+    }
+
+    #[test]
+    fn a_dead_peer_has_no_native_remote_to_wait_for() {
+        // v1.3.7.23: the client reloaded while the host was dead in spectate; its new
+        // world never got a host remote (native.rs: hp > 0 only) and the handshake sat
+        // on "the peer's native remote" until the 30 s timeout.
+        let mut set = PeerSet::new(PeerId(1), false);
+        set.push(PeerFrame::bare(PeerId::HOST));
+        fn frame(set: &PeerSet) -> Frame<'_> {
+            Frame {
+                player: Chr(0),
+                peers: set,
+                connected: true,
+                is_host: false,
+                in_world_for: Duration::from_secs(10),
+                here: Some(2),
+            }
+        }
+        assert!(!frame(&set).peer_dead(PeerId::HOST), "nothing known: not dead");
+        assert!(!frame(&set).peer_dead(PeerId(2)), "unknown peer: not dead");
+        let snap = |hp: i32, hidden: bool| Some(coop_net::Snapshot { hp, block: 2, hidden, ..Default::default() });
+        // Visible snapshot with hp <= 0.
+        set.push(PeerFrame { snapshot: snap(0, false), ..PeerFrame::bare(PeerId::HOST) });
+        assert!(frame(&set).peer_dead(PeerId::HOST));
+        // Alive over the wire (hp > 0, hidden = it is loading/dead in its own game).
+        set.push(PeerFrame { snapshot: None, ..PeerFrame::bare(PeerId::HOST) });
+        assert!(!frame(&set).peer_dead(PeerId::HOST));
+        set.push(PeerFrame { snapshot: snap(480, false), ..PeerFrame::bare(PeerId::HOST) });
+        assert!(!frame(&set).peer_dead(PeerId::HOST));
+        set.push(PeerFrame { snapshot: snap(0, true), ..PeerFrame::bare(PeerId::HOST) });
+        assert!(!frame(&set).peer_dead(PeerId::HOST), "a hidden snapshot alone says nothing");
+        // dead_since set, snapshot gone (hidden/lost): still dead.
+        set.push(PeerFrame { dead_since: Some(Instant::now()), ..PeerFrame::bare(PeerId::HOST) });
+        assert!(frame(&set).peer_dead(PeerId::HOST));
+        // Only the committed death (death_at) known: dead too.
+        set.push(PeerFrame { dead_since: None, death_at: Some(Instant::now()), ..PeerFrame::bare(PeerId::HOST) });
+        assert!(frame(&set).peer_dead(PeerId::HOST));
     }
 
     #[test]
