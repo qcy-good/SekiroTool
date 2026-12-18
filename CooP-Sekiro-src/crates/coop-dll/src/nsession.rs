@@ -3324,6 +3324,32 @@ pub(crate) mod ownfill {
         yield_on && mod_alive && n != NO_NET_ID && !is_player
     }
 
+    /// Shared-mode boss body: encounter member or learned stand-in. The host keeps authority
+    /// over these even while it waits dead; only ordinary enemies are yielded to the client.
+    pub fn is_shared_boss_body(boss_local: bool, boss_net: bool, local_boss_entity: bool) -> bool {
+        !boss_local && (boss_net || local_boss_entity)
+    }
+
+    fn is_shared_boss(n: u16, entity: i32) -> bool {
+        is_shared_boss_body(
+            dblock::boss_local(),
+            dblock::boss_body_net(n),
+            crate::livesync::is_local_boss_body(entity),
+        )
+    }
+
+    /// IsOwnedHere answer override: a forced shared boss stays owned here even while the host
+    /// spectates; every other non-player enemy is yielded during the dead wait.
+    fn owned_override(yield_on: bool, mod_alive: bool, n: u16, is_player: bool, is_forced: bool) -> Option<u8> {
+        if is_forced && mod_alive {
+            Some(1)
+        } else if should_yield_owned_here(yield_on, mod_alive, n, is_player) {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
     pub const NEAR_M: f32 = 75.0;
     /// Hysteresis: we take at <= `NEAR_M`, and let one go only beyond `NEAR_M + GIVE_BACK_EXTRA_M` ...
     pub const GIVE_BACK_EXTRA_M: f32 = 12.0;
@@ -3361,11 +3387,14 @@ pub(crate) mod ownfill {
 
     extern "C" fn detour(w: usize, n: u16) -> u8 {
         let alive = crate::mod_alive();
-        if should_yield_owned_here(SPECTATE_YIELD.load(Ordering::Acquire), alive, n, is_player_net(n)) {
-            return 0;
-        }
-        if forced(n) && alive {
-            return 1;
+        if let Some(answer) = owned_override(
+            SPECTATE_YIELD.load(Ordering::Acquire),
+            alive,
+            n,
+            is_player_net(n),
+            forced(n),
+        ) {
+            return answer;
         }
         game_owned(w, n)
     }
@@ -3541,6 +3570,25 @@ pub(crate) mod ownfill {
     }
 
     impl Fill {
+        /// Shared boss netIds we currently hold (host authority), sorted.
+        pub fn shared_boss_nets(&self) -> Vec<u16> {
+            let mut v: Vec<u16> = self
+                .ours
+                .iter()
+                .filter_map(|(&n, v)| is_shared_boss(n, v.0).then_some(n))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+
+        /// True if `n` is one of our shared boss bodies (or in the shared boss netId table).
+        pub fn is_shared_boss_net(&self, n: u16) -> bool {
+            !dblock::boss_local()
+                && (dblock::boss_body_net(n)
+                    || self.ours.get(&n).is_some_and(|v| is_shared_boss(n, v.0)))
+        }
+
         pub fn reset(&mut self) {
             clear_all();
             set_spectate_yield(false);
@@ -3626,10 +3674,7 @@ pub(crate) mod ownfill {
                     // refuses to own them (`shared boss: the host owns the body` below), so
                     // dropping them here leaves the boss ownerless and without type70
                     // records (Genichiro live 2026-12-18: target/manipulator split).
-                    let shared_boss_body = !dblock::boss_local()
-                        && (dblock::boss_body_net(n)
-                            || c.entity_id().is_some_and(crate::livesync::is_local_boss_body));
-                    if me == 0 && shared_boss_body {
+                    if me == 0 && is_shared_boss(n, c.entity_id().unwrap_or(-1)) {
                         *conflict = None;
                         *beyond = None;
                         continue;
@@ -3775,7 +3820,10 @@ pub(crate) mod ownfill {
                 for (&n, &(c, p)) in &alive_ids {
                     let (d_me, ds) = dists(p);
                     let puppet = d_me <= 60.0 && crate::statelog::owner_team_state(c.0).is_some_and(|(_, on)| on);
-                    if !puppet && self.cooldown.contains_key(&n) {
+                    let e = c.entity_id().unwrap_or(-1);
+                    let shared_boss = is_shared_boss(n, e);
+                    let host_shared_boss = me == 0 && shared_boss;
+                    if !puppet && !host_shared_boss && self.cooldown.contains_key(&n) {
                         continue;
                     }
                     let boss = is_boss(c);
@@ -3800,15 +3848,19 @@ pub(crate) mod ownfill {
                     // 第 84 条: a boss body is taken here even when the game or the friend
                     // already lists it: our copy of it must run on this machine.
                     // 第 86 条: with `boss_local` = 0 the host's copies are the shared ones
-                    // again, so the normal claim rules apply.
+                    // again, so the normal claim rules apply. In shared mode the host takes
+                    // every shared boss body (stand-in included) even if a client listed it.
                     let boss_body = dblock::boss_local() && dblock::boss_body_net(n);
                     if self.ours.contains_key(&n)
-                        || (!puppet && !boss_body && ((game_owned(w, n) != 0 && !host_boss) || !owners_of(n).is_empty()))
+                        || (!puppet
+                            && !boss_body
+                            && !host_shared_boss
+                            && ((game_owned(w, n) != 0 && !host_boss) || !owners_of(n).is_empty()))
                     {
                         continue;
                     }
                     let rivals = boss_rivals(&ds, down);
-                    let take = if puppet || boss_body {
+                    let take = if puppet || boss_body || host_shared_boss {
                         true
                     } else if boss {
                         wanted_boss(me, d_me, &rivals, game_owned(w, n) != 0)
@@ -3819,15 +3871,15 @@ pub(crate) mod ownfill {
                         continue;
                     }
                     set(n, true);
-                    let e = c.entity_id().unwrap_or(-1);
                     if boss {
                         self.native.insert(n, game_owned(w, n));
                         self.log(format!(
-                            "ownfill: BOSS (boss) netId {n:#x} ent {e} take why=wanted_boss game_owned={} forced={} d_me={d_me:.0} others={:?} pos={p:?} hp={:?} owners=[]",
+                            "ownfill: BOSS (boss) netId {n:#x} ent {e} take why=wanted_boss game_owned={} forced={} d_me={d_me:.0} others={:?} pos={p:?} hp={:?} owners={:?}",
                             game_owned(w, n),
                             forced(n),
                             ds,
-                            c.hp()
+                            c.hp(),
+                            owners_of(n)
                         ));
                     }
                     self.ours.insert(n, (e, now, None, None));
@@ -3842,30 +3894,35 @@ pub(crate) mod ownfill {
                 }
             }
             // Host: publish the boss members we hold forced (`host_candidates` strips them
-            // from every client's candidate list). Clear immediately while spectating dead.
+            // from every client's candidate list). While spectating dead only the shared
+            // boss bodies stay published; ordinary enemies are yielded to the living player.
             if me == 0 {
-                let held: Vec<u16> = if me_down {
-                    Vec::new()
-                } else {
-                    self.ours
-                        .iter()
-                        .filter(|&(n, v)| {
-                            // 第 84 条: boss bodies are not published: each machine keeps
-                            // its own two, so the friend must not be told they are ours.
-                            // 第 86 条: with `boss_local` = 0 they are published as before.
-                            if dblock::boss_local() && dblock::boss_body_net(*n) {
-                                return false;
-                            }
-                            let boss = crate::bosses::encounter_of(v.0).is_some()
-                                || alive_ids.get(n).is_some_and(|&(c, _)| is_boss(c));
-                            let yielded_now = yielded.binary_search(n).is_ok()
-                                && !dblock::our_lock_active(*n)
-                                && alive_ids.get(n).is_some_and(|&(c, _)| chr_is_client_yieldable_boss(c, gauge));
-                            boss && !yielded_now
-                        })
-                        .map(|(&n, _)| n)
-                        .collect()
-                };
+                let held: Vec<u16> = self
+                    .ours
+                    .iter()
+                    .filter(|&(n, v)| {
+                        // 第 84 条: boss bodies are not published: each machine keeps
+                        // its own two, so the friend must not be told they are ours.
+                        if dblock::boss_local() && dblock::boss_body_net(*n) {
+                            return false;
+                        }
+                        // 第 86 条: in shared mode the host's bodies are the only ones;
+                        // keep them forced even while it waits on the death screen.
+                        if is_shared_boss(*n, v.0) {
+                            return true;
+                        }
+                        if me_down {
+                            return false;
+                        }
+                        let boss = crate::bosses::encounter_of(v.0).is_some()
+                            || alive_ids.get(n).is_some_and(|&(c, _)| is_boss(c));
+                        let yielded_now = yielded.binary_search(n).is_ok()
+                            && !dblock::our_lock_active(*n)
+                            && alive_ids.get(n).is_some_and(|&(c, _)| chr_is_client_yieldable_boss(c, gauge));
+                        boss && !yielded_now
+                    })
+                    .map(|(&n, _)| n)
+                    .collect();
                 set_boss_forced(held);
             }
         }
@@ -3882,6 +3939,28 @@ pub(crate) mod ownfill {
             assert!(!should_yield_owned_here(true, false, 0x0812, false));
             assert!(!should_yield_owned_here(true, true, NO_NET_ID, false));
             assert!(!should_yield_owned_here(true, true, 0xA000, true));
+        }
+
+        #[test]
+        fn forced_shared_boss_beats_spectate_yield() {
+            // Host waiting dead: its forced shared boss still answers owned here.
+            assert_eq!(owned_override(true, true, 0x1113, false, true), Some(1));
+            // Ordinary enemies are still yielded while spectating.
+            assert_eq!(owned_override(true, true, 0x0812, false, false), Some(0));
+            // The host's own player is never yielded; nothing is overridden otherwise.
+            assert_eq!(owned_override(true, true, 0xA000, true, false), None);
+            assert_eq!(owned_override(false, true, 0x1113, false, true), Some(1));
+            // Mod not alive: neither branch applies, fall through to the game's answer.
+            assert_eq!(owned_override(true, false, 0x1113, false, true), None);
+        }
+
+        #[test]
+        fn shared_boss_body_only_in_shared_mode() {
+            assert!(is_shared_boss_body(false, true, false));
+            assert!(is_shared_boss_body(false, false, true)); // learned stand-in
+            assert!(is_shared_boss_body(false, true, true));
+            assert!(!is_shared_boss_body(true, true, true)); // local mode
+            assert!(!is_shared_boss_body(false, false, false)); // ordinary enemy
         }
 
         #[test]
@@ -6194,7 +6273,15 @@ impl Engine {
         if self.stage >= 2 && (owned_due || owned_check) {
             self.owned_check_at = Some(now);
             let mut ids = if crate::bossrules::spectating() {
-                Vec::new()
+                if self.host {
+                    // v1.3.7.7: the host still owns the shared boss bodies while it waits
+                    // dead; publishing an empty list made the client see them ownerless.
+                    let mut v = self.fill.shared_boss_nets();
+                    v.retain(|n| !self.handed.contains(n));
+                    v
+                } else {
+                    Vec::new()
+                }
             } else {
                 let mut v = owned_ids();
                 v.retain(|n| !self.handed.contains(n));
@@ -6363,7 +6450,26 @@ impl Engine {
             return;
         }
         let (ours, boss_forced) = if crate::bossrules::spectating() {
-            (Vec::new(), Vec::new())
+            // v1.3.7.7: shared boss bodies stay in the host's claims/forced list while it
+            // waits dead; clearing these also emptied BOSS_FORCED and let the client keep
+            // candidates for the boss (host type70 stopped, ownerless again).
+            let forced: Vec<u16> = BOSS_FORCED
+                .try_lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&n| self.fill.is_shared_boss_net(n))
+                .collect();
+            let mut shared: Vec<u16> = claims_now()
+                .into_iter()
+                .filter(|&n| self.fill.is_shared_boss_net(n))
+                .collect();
+            for n in self.fill.shared_boss_nets() {
+                if !shared.contains(&n) {
+                    shared.push(n);
+                }
+            }
+            (shared, forced)
         } else {
             (claims_now(), BOSS_FORCED.try_lock().map(|g| g.clone()).unwrap_or_default())
         };

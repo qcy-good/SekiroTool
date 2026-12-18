@@ -623,9 +623,11 @@ fn hybrid_decision(elig: u8, spec_wanted: bool) -> Hybrid {
 /// How long a death with both resurrection window fields closed waits for the game to open
 /// one before it counts as not offered (v8.49).
 const RES_WINDOW_GRACE_MS: u64 = 1500;
+/// SpEffect 8002: the red death visual ("死") the game puts on the dead player.
 /// SpEffect 8007: in every "not offered" dump of 2026-10-27, but also in an OFFERED one and
 /// alternating with 8002 on every dead player. Only logged since v8.57.
-const SP_NO_RESURRECT: i32 = 8007;
+pub(crate) const SP_DEATH_ART: i32 = 8002;
+pub(crate) const SP_NO_RESURRECT: i32 = 8007;
 
 /// The eligibility the dead-step detour acts on (ELIG_*), None = no death step yet, ask again
 /// next frame. The inventory conditions failing: no; holding: yes at once (the game's own death
@@ -970,6 +972,43 @@ pub fn install() {
 /// We wait for the friend: on the death screen (phase A) or dead in the world (phase B).
 pub fn spectating() -> bool {
     matches!(SPEC_STATE.load(Ordering::Acquire), SPEC_WAITING | SPEC_SPECTATE)
+}
+
+/// v1.3.7.7: only a phase B dead wait suppresses the game's death visual. Phase A keeps
+/// the vanilla death screen and the Resurrect/Die choice untouched.
+fn suppress_death_visuals_state(state: u8, phase_b_death: bool) -> bool {
+    state == SPEC_SPECTATE && phase_b_death
+}
+
+pub(crate) fn suppress_death_visuals() -> bool {
+    suppress_death_visuals_state(
+        SPEC_STATE.load(Ordering::Acquire),
+        PHASE_B_DEATH.load(Ordering::Acquire),
+    )
+}
+
+/// Remove the game's death SpEffects (8002 "死" art / 8007) from the local player while
+/// a phase B wait is live. Called every frame because the dead player's animation keeps
+/// re-applying them after CSDeadStep was ended on the Die choice (live 2026-12-18:
+/// 8002 reappeared 53 times during the 80 s spectate and the screenshot still showed 死).
+fn clear_local_death_effects_step() {
+    static REMOVED: AtomicU32 = AtomicU32::new(0);
+    static LOGS: AtomicU32 = AtomicU32::new(0);
+    static LAST_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    let n = crate::speffect::clear_player_death_effects();
+    if n == 0 {
+        return;
+    }
+    let total = REMOVED.fetch_add(n, Ordering::Relaxed) + n;
+    let now = mono_ms();
+    if LOGS.fetch_add(1, Ordering::Relaxed) < 4
+        || now.saturating_sub(LAST_LOG_MS.load(Ordering::Relaxed)) >= 10_000
+    {
+        LAST_LOG_MS.store(now, Ordering::Relaxed);
+        log::line(&format!(
+            "spectate: removed {n} death SpEffect(s) from the local player in phase B (total {total})"
+        ));
+    }
 }
 
 /// The death screen is up (MenuMan menu state 173 or its 172 art != 0).
@@ -1948,10 +1987,14 @@ impl BossRules {
                 }
                 PHASE_B_DEATH.store(true, Ordering::Release);
                 self.early_restore_until = Some(now + Duration::from_millis(2000));
+                clear_local_death_effects_step();
                 log::line(
                     "spectate: chose Die on the death screen -> ended CSDeadStep before its fade/load, live phase B spectate (no black screen)",
                 );
             }
+        }
+        if dead && suppress_death_visuals() {
+            clear_local_death_effects_step();
         }
         if let Some(until) = self.early_restore_until {
             if !dead || now >= until {
@@ -2816,6 +2859,7 @@ impl BossRules {
                         // so the wait continues as a live phase B spectate (v1.3.7.3).
                         restore_live_world();
                         PHASE_B_DEATH.store(true, Ordering::Release);
+                        clear_local_death_effects_step();
                         self.early_restore_until = Some(now + Duration::from_millis(2000));
                         log::line("spectate: dismissed phase A death screen -> live spectate camera (CSDeadStep ended, live world restored)");
                     }
@@ -3870,5 +3914,17 @@ mod tests {
         // The load hook armed the phase A wait before this frame ran: still restore.
         assert!(die_restore_due(true, true, SPEC_WAITING, SIG_NOT_OFFERED, true));
         assert!(!die_restore_due(true, true, SPEC_SPECTATE, SIG_NOT_OFFERED, true));
+    }
+
+    #[test]
+    fn death_visuals_are_suppressed_only_in_phase_b() {
+        use super::{SPEC_OFF, SPEC_SPECTATE, SPEC_WAITING, suppress_death_visuals_state};
+        // Phase A death screen keeps the native "死" and Resurrect/Die choice.
+        assert!(!suppress_death_visuals_state(SPEC_WAITING, false));
+        assert!(!suppress_death_visuals_state(SPEC_WAITING, true));
+        assert!(!suppress_death_visuals_state(SPEC_OFF, true));
+        // Live phase B (after Die or no Resurrect) suppresses the death SpEffects.
+        assert!(suppress_death_visuals_state(SPEC_SPECTATE, true));
+        assert!(!suppress_death_visuals_state(SPEC_SPECTATE, false));
     }
 }

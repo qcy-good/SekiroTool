@@ -2101,6 +2101,13 @@ fn boss_handoff_allowed(is_boss: bool, reason: &str) -> bool {
     !(is_boss && matches!(reason, "behind" | "above"))
 }
 
+/// v1.3.7.7: in shared-boss mode a shared boss body (table member or learned stand-in)
+/// never stays on the client's stealth AI. Only its posture-broken deathblow window is
+/// allowed to claim it locally.
+fn shared_boss_claim_blocked(boss_local: bool, shared_boss: bool, posture_ready: bool) -> bool {
+    !boss_local && shared_boss && !posture_ready
+}
+
 /// Starts with two or more lives (NpcParam deathblows): a boss or a miniboss, also one that
 /// is missing from the bosses table and shows no gauge here (Headless, live 2026-10-27).
 fn boss_like_lives(chr: Chr) -> bool {
@@ -2268,6 +2275,13 @@ impl Enemies {
             // local deathblow prompt (live 2026-12-10 20:40: HP 1 / posture 0 on
             // 1000810, the client could not deathblow it, the host took it 24 s later).
             let posture_ready = game::distance(pp, ep) < 8.0 && posture_broken(chr);
+            // v1.3.7.7: a learned shared-boss stand-in (e.g. Genichiro's copy 1400474)
+            // must never stay on the client's stealth AI. Only the local posture-break
+            // deathblow window may claim a shared boss body.
+            let shared_boss = crate::livesync::is_local_boss_body(id);
+            if shared_boss_claim_blocked(crate::nsession::dblock::boss_local(), shared_boss, posture_ready) {
+                continue;
+            }
             if !is_serpent {
                 // Main table bosses and already-engaged / damaged minibosses stay off
                 // stealth claims; untouched open-world minibosses (e.g. 2nd General
@@ -2309,6 +2323,20 @@ impl Enemies {
         }
         let mut dropped = Vec::new();
         for (&id, c) in self.claims.iter_mut() {
+            // A body that just became a learned shared-boss stand-in loses its old
+            // stealth claim at once; only the posture deathblow reason stays allowed.
+            let shared_boss = crate::livesync::is_local_boss_body(id);
+            if shared_boss && !crate::nsession::dblock::boss_local() {
+                let posture_ready = player.position().zip(game::chr_by_entity_id(id).and_then(|chr| chr.position())).is_some_and(
+                    |(pp, ep)| {
+                        game::distance(pp, ep) < 8.0 && game::chr_by_entity_id(id).is_some_and(posture_broken)
+                    },
+                );
+                if shared_boss_claim_blocked(false, shared_boss, posture_ready) {
+                    dropped.push(id);
+                    continue;
+                }
+            }
             if now.duration_since(c.1) >= CLAIM_LINGER {
                 dropped.push(id);
                 continue;
@@ -2533,6 +2561,17 @@ mod tests {
         assert!(boss_handoff_allowed(true, "posture"));
         assert!(boss_handoff_allowed(false, "behind"));
         assert!(boss_handoff_allowed(false, "above"));
+    }
+
+    #[test]
+    fn shared_boss_standins_stay_off_the_clients_stealth_ai() {
+        // Shared mode: a learned stand-in cannot be claimed by a behind/above approach.
+        assert!(shared_boss_claim_blocked(false, true, false));
+        // Posture broken: the local deathblow window claim is still allowed.
+        assert!(!shared_boss_claim_blocked(false, true, true));
+        // Local mode and ordinary enemies are unchanged.
+        assert!(!shared_boss_claim_blocked(true, true, false));
+        assert!(!shared_boss_claim_blocked(false, false, false));
     }
 
     fn chr_target(nid: u16) -> Vec<u8> {

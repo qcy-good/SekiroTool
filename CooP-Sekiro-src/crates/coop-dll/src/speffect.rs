@@ -501,6 +501,28 @@ impl Effects {
     }
 }
 
+/// Removes the game's death-screen SpEffects (8002 "死" art, 8007) from the local player.
+/// Used while a phase B spectate is live, after choosing Die on the vanilla death screen:
+/// the CSDeadStep is ended but the dead player's animation keeps re-applying these rows.
+/// Returns how many of them were present and marked for removal.
+pub fn clear_player_death_effects() -> u32 {
+    let base = module_base();
+    let Some(player) = read_ptr(base + WORLD_CHR_MAN).and_then(|w| read_ptr(w + WCM_MAIN_PLAYER)) else {
+        return 0;
+    };
+    let Some(list) = read_ptr(player + CHR_SP_LIST) else { return 0 };
+    let has: ListFn = unsafe { std::mem::transmute(base + HAS_RVA) };
+    let remove: RemoveFn = unsafe { std::mem::transmute(base + REMOVE_RVA) };
+    let mut n = 0;
+    for id in [crate::bossrules::SP_DEATH_ART, crate::bossrules::SP_NO_RESURRECT] {
+        if has(list, id) != 0 {
+            remove(list, id);
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Builds our rows from the loaded SpEffectParam, self-tests the hooked
 /// lookup and enables the rows.
 fn build(pct: u32, icon_setting: u32) -> Result<(), Error> {

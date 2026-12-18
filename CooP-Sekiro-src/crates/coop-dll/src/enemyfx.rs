@@ -12,7 +12,7 @@
 //! stun row and whether the game refused it. The hook forwards all 11 arguments unchanged.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::game;
 use crate::hook;
@@ -29,6 +29,8 @@ type ApplyCoreFn = extern "C" fn(usize, i32, usize, usize, u8, u8, usize, f32, u
 
 static LOGGED: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
 const MAX_LOGS: usize = 64;
+static DEATH_FX_BLOCKED: AtomicU32 = AtomicU32::new(0);
+static DEATH_FX_LOGS: AtomicU32 = AtomicU32::new(0);
 
 fn note_effect(chr: usize, id: i32, r8: usize, r9: usize, a: u8, b: u8, vec4: usize, f: f32, c: u8, d: i32, e: u8, ret: u8) {
     let Some(entity) = game::Chr(chr).entity_id() else { return };
@@ -68,6 +70,21 @@ extern "C" fn core_detour(
         return 0;
     }
     let f_orig: ApplyCoreFn = unsafe { std::mem::transmute(t) };
+    // v1.3.7.7: after choosing Die on the vanilla death screen the CSDeadStep is ended
+    // but the dead local player keeps receiving SpEffect 8002 ("死" art) / 8007 during
+    // phase B. Refuse those two on our own player while the phase B wait is live.
+    if (id == crate::bossrules::SP_DEATH_ART || id == crate::bossrules::SP_NO_RESURRECT)
+        && crate::bossrules::suppress_death_visuals()
+        && crate::game::player().is_some_and(|p| p.0 == chr)
+    {
+        let n = DEATH_FX_BLOCKED.fetch_add(1, Ordering::Relaxed) + 1;
+        if DEATH_FX_LOGS.fetch_add(1, Ordering::Relaxed) < 6 {
+            log::line(&format!(
+                "enemyfx: blocked death SpEffect {id} on the local player during phase B spectate (total {n})"
+            ));
+        }
+        return 0;
+    }
     let ret = f_orig(chr, id, r8, r9, a, b, vec4, f, c, d, e);
     let _ = std::panic::catch_unwind(|| note_effect(chr, id, r8, r9, a, b, vec4, f, c, d, e, ret));
     ret
