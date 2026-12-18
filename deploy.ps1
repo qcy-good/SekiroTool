@@ -102,8 +102,17 @@ function Get-DeployTarget {
     return ''
 }
 
+function Get-BlockerNames {
+    $found = @()
+    foreach ($n in @('sekiro', 'SekiroModOrganizer')) {
+        if (@(Get-Process -Name $n -ErrorAction SilentlyContinue).Count -gt 0) { $found += $n }
+    }
+    return $found
+}
+
 $guideRows = @()
 $deployed = 0; $same = 0; $skipped = 0; $would = 0; $failed = 0
+try {
 foreach ($id in $selected) {
     $u = $units[$id]
     $src = Join-Path $root $u.Src
@@ -184,32 +193,45 @@ foreach ($id in $selected) {
             continue
         }
         if (-not $Force) {
-            $running = @(Get-Process -Name sekiro -ErrorAction SilentlyContinue)
-            if ($running.Count -gt 0) {
-                Write-Host "sekiro is running; close the game first (or pass -Force)"
-                exit 4
+            $blockers = @(Get-BlockerNames)
+            if ($blockers.Count -gt 0) {
+                $blockText = $blockers -join ' / '
+                $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('未搬运（请先关闭：' + $blockText + '）') }
+                Write-Host ("[{0}] blocked: close {1} first (or pass -Force)" -f $id, $blockText)
+                $failed++
+                continue
             }
         }
         if (-not (Test-Path -LiteralPath $target)) {
             New-Item -ItemType Directory -Path $target -Force | Out-Null
         }
         $copyOk = $true
+        $copyFailStatus = ''
         foreach ($c in $changed) {
             $parent = Split-Path $c.Dst -Parent
             if ($parent -and -not (Test-Path -LiteralPath $parent)) {
                 New-Item -ItemType Directory -Path $parent -Force | Out-Null
             }
-            Copy-Item -LiteralPath $c.Src -Destination $c.Dst -Force
+            try {
+                Copy-Item -LiteralPath $c.Src -Destination $c.Dst -Force
+            } catch {
+                $errMsg = ($_.Exception.Message -replace "[\r\n]+", ' ')
+                Write-Host ("[{0}] copy failed: {1}: {2}" -f $id, $c.Dst, $errMsg)
+                $copyOk = $false
+                $copyFailStatus = ('搬运失败（' + $c.Rel + ' 被占用或无法写入）')
+                break
+            }
             $sh = (Get-FileHash -LiteralPath $c.Src -Algorithm SHA256).Hash
             $dh = (Get-FileHash -LiteralPath $c.Dst -Algorithm SHA256).Hash
             if ($sh -ne $dh) {
                 Write-Host ("[{0}] copy verification failed: {1}" -f $id, $c.Dst)
                 $copyOk = $false
+                $copyFailStatus = '搬运失败（复制后哈希不一致）'
                 break
             }
         }
         if (-not $copyOk) {
-            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '搬运失败（复制后哈希不一致）' }
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = $copyFailStatus }
             $failed++
             continue
         }
@@ -252,13 +274,24 @@ foreach ($id in $selected) {
         continue
     }
     if (-not $Force) {
-        $running = @(Get-Process -Name sekiro -ErrorAction SilentlyContinue)
-        if ($running.Count -gt 0) {
-            Write-Host "sekiro is running; close the game first (or pass -Force)"
-            exit 4
+        $blockers = @(Get-BlockerNames)
+        if ($blockers.Count -gt 0) {
+            $blockText = $blockers -join ' / '
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('未搬运（请先关闭：' + $blockText + '）') }
+            Write-Host ("[{0}] blocked: close {1} first (or pass -Force)" -f $id, $blockText)
+            $failed++
+            continue
         }
     }
-    Copy-Item -LiteralPath $src -Destination $dst -Force
+    try {
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+    } catch {
+        $errMsg = ($_.Exception.Message -replace "[\r\n]+", ' ')
+        Write-Host ("[{0}] copy failed: {1}: {2}" -f $id, $dst, $errMsg)
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '搬运失败（文件被占用或无法写入）' }
+        $failed++
+        continue
+    }
     $newHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
     if ($newHash -ne $srcHash) {
         $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '搬运失败（复制后哈希不一致）' }
@@ -270,7 +303,12 @@ foreach ($id in $selected) {
     Write-Host ("[{0}] deployed: {1} ({2} bytes, sha256 {3})" -f $id, $dst, (Get-Item -LiteralPath $dst).Length, $newHash)
     $deployed++
 }
-
+} catch {
+    $errMsg = ($_.Exception.Message -replace "[\r\n]+", ' ')
+    Write-Host ("deploy aborted: " + $errMsg)
+    $failed++
+    $guideRows += [pscustomobject]@{ Id = '(aborted)'; From = '—'; To = '—'; Status = ('脚本异常中止：' + $errMsg) }
+} finally {
 $guideLines = @()
 $guideLines += '# deploy说明（deploy.ps1 自动生成，勿手改）'
 $guideLines += ''
@@ -314,6 +352,7 @@ try {
 } catch {
     Write-Host ("failed to write guide: " + $_.Exception.Message)
     $failed++
+}
 }
 Write-Host ("summary: deployed={0} up-to-date={1} skipped={2} would-deploy={3} failed={4}" -f $deployed, $same, $skipped, $would, $failed)
 if ($failed -gt 0) { exit 5 }
