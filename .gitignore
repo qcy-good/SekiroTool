@@ -16,18 +16,13 @@
 !/CooP-Sekiro-src/
 !/SekiroHpNumbers/
 !/全Boss全精英双倍/
-!/只狼存档管理器/
-!/只狼模组启动器/
 !/SekiroModOrganizer/
 !/只狼残影隐藏/
 !/只狼垫步冲刺分离/
 !/me3-src/
 !/FPSUnlock-src/
 
-# 自建工具只提交源码与构建脚本；exe 由 build 脚本重编，界面.ini 是本机窗口状态
-/只狼存档管理器/*.exe
-/只狼存档管理器/界面.ini
-/只狼模组启动器/*.exe
+# 自建工具只提交源码与构建脚本；exe 由 build 脚本重编，运行态文件留在本机
 /SekiroModOrganizer/*.exe
 
 # 残影隐藏只留标定说明，下载/ 里是第三方 ReShade 与 ShaderToggler 安装包

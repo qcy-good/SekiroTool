@@ -1,7 +1,7 @@
 # SekiroModOrganizer（v1.0）
 
 只狼整合工具的新外壳：把「只狼模组启动器」与「只狼存档管理器」合并成一个程序、一个窗口。
-当前已迁入模组页五项常用操作（拖放导入 / 重命名 / 删除+还原 / 扫描新 mod / 拖拽排序）和存档页整套功能（打勾判定 / 读回 / 删除+还原 / 改备注 / 拖拽排序 / 自动备份轮询 / 启动游戏）以及 AHK 垫步脚本联动；文档 / 发版 / 部署台账都还没接，也不影响原有两个工具。
+当前已迁入模组页五项常用操作（拖放导入 / 重命名 / 删除+还原 / 扫描新 mod / 拖拽排序）和存档页整套功能（打勾判定 / 读回 / 删除+还原 / 改备注 / 拖拽排序 / 自动备份轮询 / 启动游戏）以及 AHK 垫步脚本联动；原只狼模组启动器与只狼存档管理器已合并进本工具并从仓库移除（旧交接文档归档在 `docs\archive\`）。
 
 ## 这一版有什么
 
@@ -26,13 +26,16 @@
   （首次运行只读沿用旧存档管理器的 `存档库路径`、旧启动器的 `ahk路径`，不改旧文件；me3.exe 只自动查找，不设手填路径）
 - 只读诊断：`SekiroModOrganizer.exe --probe <输出文件>`（写发现结果，不弹窗）
 
-## 暂未迁入（后续）
+## 已接入仓库流程
 
-- 界面重设计（当前沿用原启动器的观感）
-- 文档与台账：plugins.lock.json、deploy.ps1、交接文档、README 等（都未动）
+- 台账与部署：`plugins.lock.json`（单元 id `modorganizer`）、`deploy.ps1`、`check-all.ps1`、`land.ps1` 均已接入；改完用 `land.ps1 -Unit modorganizer ...` 本地提交
+- 交接文档：`docs\handover\SekiroModOrganizer\交接文档.md`
+- 旧状态目录兼容：只读沿用 `%LOCALAPPDATA%\SekiroTool\存档管理`、`%LOCALAPPDATA%\SekiroTool\模组启动` 里的首次设置，不写旧目录
+- 后续可做：界面重设计（当前沿用原启动器的观感）
 
 ## 构建
 
 双击 `build.bat`，或 `pwsh -NoProfile -File build.ps1`，产物在本目录。
-不自动部署；本版已手动复制到 `D:\Games\Sekiro\mods\SekiroModOrganizer.exe` 先行测试（只放 exe，不动启动器 / 存档管理器 / 清单 / mods 文件）。
-之后重新构建，要更新整合目录里的测试版就手动复制 exe 覆盖（动 `mods\` 前先问）。
+不自动部署；部署走 `pwsh -NoProfile -File .\deploy.ps1 -Unit modorganizer`（目标路径来自本机 `deploy.local.json`，只复制 exe 到整合包根）。
+整合包根目录现在只放 `SekiroModOrganizer.exe`，原 `只狼模组启动器.exe` / `只狼存档管理器.exe` 已移到 `备份\退役旧工具_20261218\`。
+之后重新构建，要更新整合包里的版本就重新跑上面的 deploy（动 `mods\` 前先问）。

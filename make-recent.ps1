@@ -42,6 +42,9 @@ foreach ($u in @($lock.units)) {
     $units += [pscustomobject]@{ Id = $id; Path = [string]$u.path }
     $unitIds[$id] = $true
 }
+# Retired units (removed from plugins.lock.json): skip their old commits so they do not
+# fall through into the container digest/index. Keep in sync with unit removals.
+$retiredScopes = @('launcher', 'savemanager')
 
 $prevEnc = [Console]::OutputEncoding
 try {
@@ -75,6 +78,9 @@ foreach ($row in $log) {
         $line = '- {0} | container | {1}' -f $ts, $matches[1]
     } else {
         $line = '- {0} | container | {1}' -f $ts, $subject
+    }
+    if ($retiredScopes -contains $scope) {
+        continue
     }
     if ($unitIds.ContainsKey($scope)) {
         [void]$unitEntries[$scope].Add($line)

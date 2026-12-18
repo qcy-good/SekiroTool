@@ -5,12 +5,11 @@
 #   "CooP-Sekiro-src":       "C:\\path\\to\\natives\\coop mod folder",
 #   "SekiroHpNumbers":       "C:\\path\\to\\natives\\hp mod folder",
 #   "FPSUnlock-src":         "C:\\path\\to\\natives\\fps mod folder",
-#   "save manager project":  "C:\\path\\to\\me3 bundle",
-#   "launcher project":      "C:\\path\\to\\me3 bundle",
+#   "modorganizer project":  "C:\\path\\to\\me3 bundle",
 #   "boss double project":   "C:\\path\\to\\me3 bundle\\packages\\boss double"
 # }
 # Short aliases are accepted as keys and as -Unit values:
-#   coop, hpnumbers, fpsunlock, savemanager, launcher, bossdouble, modorganizer
+#   coop, hpnumbers, fpsunlock, modorganizer, bossdouble
 # Usage:
 #   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output
 #   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit
@@ -27,8 +26,6 @@ $root = $PSScriptRoot
 
 # Chinese directory/file names from code points so this script stays pure ASCII
 # (Windows PowerShell 5.1 reads BOM-less scripts as ANSI).
-$CN_SAVE     = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x5B58, 0x6863, 0x7BA1, 0x7406, 0x5668))
-$CN_LAUNCHER = [string]::Join('', [char[]]@(0x53EA, 0x72FC, 0x6A21, 0x7EC4, 0x542F, 0x52A8, 0x5668))
 $CN_BOSSDOUBLE = ([string]::Join('', [char[]]@(0x5168))) + 'Boss' + ([string]::Join('', [char[]]@(0x5168, 0x7CBE, 0x82F1, 0x53CC, 0x500D)))
 
 # id -> project (source dir name = default config key), build output, deployed file name
@@ -37,8 +34,6 @@ $units = [ordered]@{
     coop        = @{ Project = 'CooP-Sekiro-src';        Src = 'CooP-Sekiro-src\target\release\sekiro_coop.dll';        Name = 'sekiro_coop.dll' }
     hpnumbers   = @{ Project = 'SekiroHpNumbers';        Src = 'SekiroHpNumbers\build\SekiroHpNumbers.dll';             Name = 'SekiroHpNumbers.dll' }
     fpsunlock   = @{ Project = 'FPSUnlock-src';          Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';                Name = 'SekiroFPSUnlock.dll' }
-    savemanager = @{ Project = $CN_SAVE;                 Src = $CN_SAVE + '\' + $CN_SAVE + '.exe';                      Name = $CN_SAVE + '.exe' }
-    launcher    = @{ Project = $CN_LAUNCHER;             Src = $CN_LAUNCHER + '\' + $CN_LAUNCHER + '.exe';              Name = $CN_LAUNCHER + '.exe' }
     modorganizer = @{ Project = 'SekiroModOrganizer';   Src = 'SekiroModOrganizer\SekiroModOrganizer.exe';             Name = 'SekiroModOrganizer.exe' }
     bossdouble  = @{ Project = $CN_BOSSDOUBLE;           Src = $CN_BOSSDOUBLE;                                          Name = $CN_BOSSDOUBLE; Dir = $true }
 }

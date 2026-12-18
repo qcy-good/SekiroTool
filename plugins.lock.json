@@ -18,28 +18,6 @@
       "release_artifact": "只狼me3整合/natives/联机mod/sekiro_coop.dll"
     },
     {
-      "id": "savemanager",
-      "path": "只狼存档管理器",
-      "kind": "authored",
-      "entry": "SaveManager.cs",
-      "build": "build.ps1",
-      "artifact": "只狼存档管理器.exe",
-      "version": "0.2.0",
-      "changelog": "只狼存档管理器/CHANGELOG.md",
-      "note": "exe 与 界面.ini 不入库，按 build.ps1 重编"
-    },
-    {
-      "id": "launcher",
-      "path": "只狼模组启动器",
-      "kind": "authored",
-      "entry": "Launcher.cs",
-      "build": "build.ps1",
-      "artifact": "只狼模组启动器.exe",
-      "version": "0.1.2",
-      "changelog": "只狼模组启动器/CHANGELOG.md",
-      "note": "exe 不入库"
-    },
-    {
       "id": "modorganizer",
       "path": "SekiroModOrganizer",
       "kind": "authored",
@@ -48,7 +26,7 @@
       "artifact": "SekiroModOrganizer.exe",
       "version": "1.0",
       "changelog": "SekiroModOrganizer/CHANGELOG.md",
-      "note": "合并只狼模组启动器与只狼存档管理器的整合工具（单 exe，.NET Framework 4）；原两个 exe 保留可继续用，状态目录 %LOCALAPPDATA%\\SekiroTool\\SekiroModOrganizer；exe 与运行态文件不入库"
+      "note": "合并原只狼模组启动器与只狼存档管理器的唯一工具（单 exe，.NET Framework 4）；原两个工具已退役并从仓库移除，状态目录 %LOCALAPPDATA%\\SekiroTool\\SekiroModOrganizer；exe 与运行态文件不入库"
     },
     {
       "id": "hpnumbers",
