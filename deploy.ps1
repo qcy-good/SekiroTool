@@ -1,4 +1,4 @@
-# Deploy built artifacts from this repo to this machine's destinations.
+﻿# Deploy built artifacts from this repo to this machine's destinations.
 # <repo>/deploy.local.json is a flat map: key = project name, value = target path
 # (a folder, or a full file path ending in .dll / .exe). Example:
 # {
@@ -10,22 +10,25 @@
 # }
 # Short aliases are accepted as keys and as -Unit values:
 #   coop, hpnumbers, fpsunlock, modorganizer, bossdouble
+# Every run also refreshes the human-readable move guide at <repo>\搬运说明.md,
+# listing for each unit where the file comes from and where it goes.
 # Usage:
-#   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output
-#   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit
-#   pwsh -NoProfile -File .\deploy.ps1 -DryRun         # print what would be copied
+#   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output + refresh guide
+#   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit + refresh guide
+#   pwsh -NoProfile -File .\deploy.ps1 -DryRun         # print what would be copied + refresh guide
+#   pwsh -NoProfile -File .\deploy.ps1 -Guide          # only refresh the move guide, copy nothing
 #   pwsh -NoProfile -File .\deploy.ps1 -Unit coop -DeployDir <folder or file>  # one-off target
 param(
     [string[]]$Unit = @('all'),
     [string]$DeployDir = '',
     [switch]$Force,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Guide
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 
-# Chinese directory/file names from code points so this script stays pure ASCII
-# (Windows PowerShell 5.1 reads BOM-less scripts as ANSI).
+# Chinese folder name kept as code points (same value either way; file is UTF-8 with BOM for PS 5.1).
 $CN_BOSSDOUBLE = ([string]::Join('', [char[]]@(0x5168))) + 'Boss' + ([string]::Join('', [char[]]@(0x5168, 0x7CBE, 0x82F1, 0x53CC, 0x500D)))
 
 # id -> project (source dir name = default config key), build output, deployed file name
@@ -47,9 +50,11 @@ foreach ($arg in $Unit) {
     }
 }
 $selected = @()
+$scopeLabel = 'all'
 if ($wanted.Count -eq 0 -or ($wanted -contains 'all')) {
     $selected = $allIds
 } else {
+    $scopeLabel = ''
     foreach ($w in $wanted) {
         $hit = ''
         if ($units.Contains($w)) {
@@ -67,6 +72,7 @@ if ($wanted.Count -eq 0 -or ($wanted -contains 'all')) {
         }
         if ($selected -notcontains $hit) { $selected += $hit }
     }
+    $scopeLabel = $selected -join ', '
 }
 if ($DeployDir -and $selected.Count -ne 1) {
     Write-Host "-DeployDir only works with a single -Unit"
@@ -84,26 +90,48 @@ if (Test-Path -LiteralPath $cfgPath) {
     }
 }
 
+function Get-DeployTarget {
+    param([string]$Id, $UnitDef)
+    if ($DeployDir) { return $DeployDir.Trim().Trim('"') }
+    if ($cfg) {
+        foreach ($k in @($Id, $UnitDef.Project)) {
+            $pp = $cfg.PSObject.Properties[$k]
+            if ($pp -and $pp.Value) { return ([string]$pp.Value).Trim().Trim('"') }
+        }
+    }
+    return ''
+}
+
+$guideRows = @()
 $deployed = 0; $same = 0; $skipped = 0; $would = 0; $failed = 0
 foreach ($id in $selected) {
     $u = $units[$id]
     $src = Join-Path $root $u.Src
+    $fromText = $u.Src
+    if ($u.Dir) { $fromText = $fromText.TrimEnd('\') + '\（整个目录）' }
+    $toText = '—'
+    $target = Get-DeployTarget $id $u
+    $missingKeyText = '—（deploy.local.json 缺少 key：' + $u.Project + '）'
+
     if (-not (Test-Path -LiteralPath $src)) {
+        if ($target) {
+            if ($u.Dir) {
+                $toText = $target
+            } else {
+                $leafTmp = Split-Path $target -Leaf
+                if ($leafTmp -match '\.(dll|exe)$') { $toText = $target }
+                else { $toText = Join-Path $target $u.Name }
+            }
+        } else {
+            $toText = $missingKeyText
+        }
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '缺少产物（先构建）' }
         Write-Host ("[{0}] skip: build output not found: {1}" -f $id, $u.Src)
         $skipped++
         continue
     }
-
-    $target = ''
-    if ($DeployDir) {
-        $target = $DeployDir
-    } elseif ($cfg) {
-        foreach ($k in @($id, $u.Project)) {
-            $pp = $cfg.PSObject.Properties[$k]
-            if ($pp -and $pp.Value) { $target = [string]$pp.Value; break }
-        }
-    }
     if (-not $target) {
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $missingKeyText; Status = '未配置目标' }
         Write-Host ("[{0}] skip: no deploy path in deploy.local.json (key: {1})" -f $id, $u.Project)
         $skipped++
         continue
@@ -111,13 +139,16 @@ foreach ($id in $selected) {
     $target = $target.Trim().Trim('"')
 
     if ($u.Dir) {
+        $toText = $target
         $td = Split-Path $target -Parent
         if (-not $td -or -not (Test-Path -LiteralPath $td)) {
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '目标父目录不存在' }
             Write-Host ("[{0}] skip: target parent dir not found: {1}" -f $id, $td)
             $skipped++
             continue
         }
         if (Test-Path -LiteralPath $target -PathType Leaf) {
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '目标是个文件，不是目录' }
             Write-Host ("[{0}] skip: target is a file, expected folder: {1}" -f $id, $target)
             $skipped++
             continue
@@ -141,11 +172,13 @@ foreach ($id in $selected) {
             }
         }
         if ($changed.Count -eq 0) {
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '已是最新' }
             Write-Host ("[{0}] up to date: {1}" -f $id, $target)
             $same++
             continue
         }
-        if ($DryRun) {
+        if ($DryRun -or $Guide) {
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ("待搬运（{0}/{1} 个文件需更新）" -f $changed.Count, $srcFiles.Count) }
             Write-Host ("[{0}] would deploy: {1} -> {2} ({3}/{4} file(s) would update)" -f $id, $src, $target, $changed.Count, $srcFiles.Count)
             $would++
             continue
@@ -175,7 +208,12 @@ foreach ($id in $selected) {
                 break
             }
         }
-        if (-not $copyOk) { $failed++; continue }
+        if (-not $copyOk) {
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '搬运失败（复制后哈希不一致）' }
+            $failed++
+            continue
+        }
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ("已搬运（更新 {0}/{1} 个文件）" -f $changed.Count, $srcFiles.Count) }
         Write-Host ("[{0}] deployed: {1} ({2} file(s), {3} updated)" -f $id, $target, $srcFiles.Count, $changed.Count)
         $deployed++
         continue
@@ -189,7 +227,9 @@ foreach ($id in $selected) {
         $td = $target
         $dst = Join-Path $td $u.Name
     }
+    $toText = $dst
     if (-not $td -or -not (Test-Path -LiteralPath $td)) {
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '目标目录不存在' }
         Write-Host ("[{0}] skip: target dir not found: {1}" -f $id, $td)
         $skipped++
         continue
@@ -199,11 +239,14 @@ foreach ($id in $selected) {
     $dstHash = ''
     if (Test-Path -LiteralPath $dst) { $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash }
     if ($srcHash -eq $dstHash) {
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '已是最新' }
         Write-Host ("[{0}] up to date: {1}" -f $id, $dst)
         $same++
         continue
     }
-    if ($DryRun) {
+    $pendingStatus = if (-not $dstHash) { '待搬运（目标文件不存在）' } else { '待搬运（目标哈希不同）' }
+    if ($DryRun -or $Guide) {
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = $pendingStatus }
         Write-Host ("[{0}] would deploy: {1} -> {2}" -f $id, $src, $dst)
         $would++
         continue
@@ -218,12 +261,59 @@ foreach ($id in $selected) {
     Copy-Item -LiteralPath $src -Destination $dst -Force
     $newHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash
     if ($newHash -ne $srcHash) {
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '搬运失败（复制后哈希不一致）' }
         Write-Host ("[{0}] copy verification failed: {1}" -f $id, $dst)
         $failed++
         continue
     }
+    $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '已搬运' }
     Write-Host ("[{0}] deployed: {1} ({2} bytes, sha256 {3})" -f $id, $dst, (Get-Item -LiteralPath $dst).Length, $newHash)
     $deployed++
+}
+
+$guideLines = @()
+$guideLines += '# 搬运说明（deploy.ps1 自动生成，勿手改）'
+$guideLines += ''
+$guideLines += ('- 生成时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+$guideLines += ('- 仓库根：`' + $root + '`')
+$guideLines += ('- 本次范围：' + $scopeLabel)
+if ($Guide) {
+    $guideLines += '- 本次模式：只生成说明，未复制任何文件（-Guide）'
+} elseif ($DryRun) {
+    $guideLines += '- 本次模式：只看不搬，未复制任何文件（-DryRun）'
+}
+$guideLines += ''
+$guideLines += '## 从哪搬到哪'
+$guideLines += ''
+$guideLines += '| 单元 | 从哪搬（源） | 搬到哪（目标） | 状态 |'
+$guideLines += '| --- | --- | --- | --- |'
+foreach ($r in $guideRows) {
+    $guideLines += ('| `' + $r.Id + '` | `' + $r.From + '` | `' + $r.To + '` | ' + $r.Status + ' |')
+}
+$guideLines += ''
+$guideLines += '## 怎么搬'
+$guideLines += ''
+$guideLines += '1. 自动搬：先关掉只狼，在仓库根运行下面的命令（按上表复制并核对 SHA256）：'
+$guideLines += ''
+$guideLines += '   ```powershell'
+$guideLines += '   pwsh -NoProfile -File .\deploy.ps1'
+$guideLines += '   # 只搬一个单元（id 或项目名都行）'
+$guideLines += '   pwsh -NoProfile -File .\deploy.ps1 -Unit coop'
+$guideLines += '   # 只看会搬什么，不动文件'
+$guideLines += '   pwsh -NoProfile -File .\deploy.ps1 -DryRun'
+$guideLines += '   ```'
+$guideLines += ''
+$guideLines += '2. 手动搬：按上表「从哪搬」复制到「搬到哪」；目录型单元同步整个目录，只补/覆盖，不删目标里多出的文件。'
+$guideLines += '3. 目标路径来自仓库根的 `deploy.local.json`（未跟踪，不进 git）；某行显示「未配置目标」时，在 `deploy.local.json` 里补对应 key。'
+$guideLines += '4. 每次运行 `deploy.ps1` 都会重新生成本文件；只想刷新说明不搬文件，加 `-Guide`。'
+$guideLines += ''
+$guidePath = Join-Path $root '搬运说明.md'
+try {
+    [System.IO.File]::WriteAllText($guidePath, (($guideLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host ("guide: {0}" -f $guidePath)
+} catch {
+    Write-Host ("failed to write guide: " + $_.Exception.Message)
+    $failed++
 }
 Write-Host ("summary: deployed={0} up-to-date={1} skipped={2} would-deploy={3} failed={4}" -f $deployed, $same, $skipped, $would, $failed)
 if ($failed -gt 0) { exit 5 }
