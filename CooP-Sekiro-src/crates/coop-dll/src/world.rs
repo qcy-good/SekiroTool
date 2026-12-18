@@ -63,6 +63,10 @@ pub const EV_OBJACT: u8 = 45;
 /// Full party wipe (`a = 0`) or boss-fight wipe (`a = boss entity`): clear persisted boss HP
 /// and guard against pre-wipe state until everyone finishes reloading.
 pub const EV_WIPE: u8 = 46;
+/// Stand-in learned on one machine (v1.3.7.8): `a` = copy entity, `b` = table boss entity.
+/// Both machines must know a `双倍敌人` copy is a shared boss body: live 2026-12-18 17:27,
+/// only the client learned 1400474; the host kept treating it as an ordinary enemy.
+pub const EV_STAND_IN: u8 = 47;
 /// Bulk from the killer of a boss: the item lots the fight gave it (bossrules.rs).
 pub const BULK_BOSS_REWARD: u8 = 6;
 /// Bulk transfer kind of the host's flag dump.
@@ -983,6 +987,28 @@ impl World {
                     if is_host {
                         for p in peers.iter().map(|p| p.id).filter(|&p| p != from) {
                             net.send_event_to(Dest::Peer(p), crate::resurrect::EV_REVIVE_UNLOCK, a, b);
+                        }
+                    }
+                }
+                // Stand-in learned on one machine (v1.3.7.8): teach the other.
+                EV_STAND_IN => {
+                    if let Some(enc) = crate::bosses::encounter_by_body(b) {
+                        let fresh = crate::bosses::learn_stand_in(a, enc);
+                        log::line(&format!(
+                            "world: the friend (peer {}) told us entity {a} is a stand-in for {} (body {b}): {}",
+                            from.slot(),
+                            enc.name,
+                            if fresh { "learned" } else { "already known" }
+                        ));
+                    } else {
+                        log::line(&format!(
+                            "world: the friend (peer {}) told us entity {a} is a stand-in for table body {b}, which is not in the table: ignored",
+                            from.slot()
+                        ));
+                    }
+                    if is_host {
+                        for p in peers.iter().map(|p| p.id).filter(|&p| p != from) {
+                            net.send_event_to(Dest::Peer(p), EV_STAND_IN, a, b);
                         }
                     }
                 }

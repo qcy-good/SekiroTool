@@ -425,6 +425,36 @@ fn main_player_hp() -> Option<i32> {
     Chr(p).hp()
 }
 
+/// v1.3.7.8: every 5 s while a connected dead player waits: is the world actually ticking
+/// (`WorldChrMan+0x678`) and is the host death-wait world-keep active? Pairs with the
+/// `type70 rx/tx` and `aggro diag` lines so a frozen host death screen shows up in one place.
+fn death_wait_diag(dead: bool, wanted: bool, connected: bool) {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    if !(dead && wanted && connected) {
+        LAST_MS.store(0, Ordering::Relaxed);
+        return;
+    }
+    let now = mono_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 5000 {
+        return;
+    }
+    LAST_MS.store(now, Ordering::Relaxed);
+    let link = crate::net::link();
+    let role = match link {
+        crate::net::Link::HostConnected => "host",
+        crate::net::Link::ClientConnected => "client",
+        _ => "solo",
+    };
+    let keep = crate::nopause::death_wait_keep_running(crate::mod_alive(), link, dead, wanted, crate::game::load_pending());
+    log::line(&format!(
+        "death-wait diag: {role} state {}, wait wanted true, world updates {:?}, host-death-keep {keep}, hp {:?}, link {link:?}",
+        SPEC_STATE.load(Ordering::Acquire),
+        crate::nsession::world_updates(),
+        main_player_hp(),
+    ));
+}
+
 /// `0x6D7070()`: the game's load request. While we wait dead (phase B in the world, or
 /// the phase A death screen) any load request that reaches here is a route around our
 /// held death reload (live 7.4: the host's world reloaded 4 s into phase B): not run.
@@ -974,6 +1004,12 @@ pub fn spectating() -> bool {
     matches!(SPEC_STATE.load(Ordering::Acquire), SPEC_WAITING | SPEC_SPECTATE)
 }
 
+/// v1.3.7.8: the frame task's wait verdict for this death (armed on the first dead frame,
+/// even while phase A keeps the death screen up: the host must keep its world running then).
+pub(crate) fn wait_wanted() -> bool {
+    SPEC_WANTED.load(Ordering::Acquire)
+}
+
 /// v1.3.7.7: only a phase B dead wait suppresses the game's death visual. Phase A keeps
 /// the vanilla death screen and the Resurrect/Die choice untouched.
 fn suppress_death_visuals_state(state: u8, phase_b_death: bool) -> bool {
@@ -1007,6 +1043,42 @@ fn clear_local_death_effects_step() {
         LAST_LOG_MS.store(now, Ordering::Relaxed);
         log::line(&format!(
             "spectate: removed {n} death SpEffect(s) from the local player in phase B (total {total})"
+        ));
+    }
+}
+
+/// v1.3.7.8: through the whole phase B death wait (not only the first 2 s after choosing
+/// Die), watch for the game re-asserting the death step, fades, or death menu and clear them
+/// again. Live 2026-12-18: the screenshot still showed the red 死 DEATH while spectating.
+fn enforce_phase_b_death_surface() {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static FIXES: AtomicU32 = AtomicU32::new(0);
+    static NEXT_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    let now = mono_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < 200 {
+        return;
+    }
+    LAST_MS.store(now, Ordering::Relaxed);
+    let base = module_base();
+    let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
+    let menu_bad = read_ptr(base + MENU_MAN_RVA).is_some_and(|m| {
+        game::read::<i32>(m + MENU_STATES).unwrap_or(1) != 1
+            || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(0) != 0
+            || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0) != 0
+            || game::read::<i32>(m + 0x2d0).unwrap_or(0) != 0
+            || game::read::<i32>(m + 0x2d4).unwrap_or(0) != 0
+    });
+    if active == 0 && !menu_bad {
+        return;
+    }
+    restore_live_world();
+    let n = FIXES.fetch_add(1, Ordering::Relaxed) + 1;
+    let next_log = NEXT_LOG_MS.load(Ordering::Relaxed);
+    if n <= 8 || now >= next_log {
+        NEXT_LOG_MS.store(now + 10_000, Ordering::Relaxed);
+        log::line(&format!(
+            "spectate: phase B death surface re-asserted (active {active}, menu bad {menu_bad}): cleared again (total {n})"
         ));
     }
 }
@@ -1657,9 +1729,6 @@ pub struct BossRules {
     force_tries: u8,
     /// Since when we are dead, not waiting, with no load and no death screen.
     dead_idle_since: Option<Instant>,
-    /// After ending the death step early on a "Die" choice: keep re-clearing the menu/blackout
-    /// flags through any same-frame / next-frame CSDeadStep teardown until this instant.
-    early_restore_until: Option<Instant>,
     overlay: Option<String>,
     // Expulsion from the arena by the friend's rest.
     expel: Option<game::WarpWait>,
@@ -1708,6 +1777,10 @@ pub struct BossRules {
     /// learned at lives > 0, held 9303 on the client and the host missed both the native
     /// defeat flow and the Bloodsmoke Ninjutsu unlock).
     copy_watch: Vec<(i32, [f32; 3])>,
+    /// v1.3.7.8: stand-ins newly learned here, waiting to be sent to the friend (EV_STAND_IN):
+    /// (copy entity, table boss entity). The host must know a copy is a shared boss body too:
+    /// live 2026-12-18 17:27, the client learned 1400474 while the host never did and let it go.
+    pending_stand_ins: Vec<(i32, i32)>,
     /// v8.31b: the nearest multi-life enemy within `MINI_NEAR_M` at the last scan, engaged or not:
     /// (entity, distance, lives0, hp, max hp, when). A death next to it counts as a miniboss fight.
     mini_near: Option<(i32, f32, i32, i32, i32, Instant)>,
@@ -1961,7 +2034,7 @@ impl BossRules {
     /// CSDeadStep ourselves on the first frame the "Die" signal is visible, before the fade
     /// runs, and let the wait continue as a live phase B spectate (the same state as a death
     /// with no Resurrect left). No keys added, the original Resurrect/Die choice is untouched.
-    fn die_restore_step(&mut self, dead: bool, wanted_now: bool, now: Instant) {
+    fn die_restore_step(&mut self, dead: bool, wanted_now: bool, _now: Instant) {
         let state_before = SPEC_STATE.load(Ordering::Acquire);
         let due = die_restore_due(
             dead,
@@ -1986,7 +2059,6 @@ impl BossRules {
                     SPEC_B_STARTED.store(true, Ordering::Release);
                 }
                 PHASE_B_DEATH.store(true, Ordering::Release);
-                self.early_restore_until = Some(now + Duration::from_millis(2000));
                 clear_local_death_effects_step();
                 log::line(
                     "spectate: chose Die on the death screen -> ended CSDeadStep before its fade/load, live phase B spectate (no black screen)",
@@ -1995,27 +2067,7 @@ impl BossRules {
         }
         if dead && suppress_death_visuals() {
             clear_local_death_effects_step();
-        }
-        if let Some(until) = self.early_restore_until {
-            if !dead || now >= until {
-                self.early_restore_until = None;
-            } else if SPEC_STATE.load(Ordering::Acquire) == SPEC_SPECTATE {
-                let base = module_base();
-                let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
-                let menu_bad = read_ptr(base + MENU_MAN_RVA).is_some_and(|m| {
-                    game::read::<i32>(m + MENU_STATES).unwrap_or(1) != 1
-                        || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(0) != 0
-                        || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0) != 0
-                        || game::read::<i32>(m + 0x2d0).unwrap_or(0) != 0
-                        || game::read::<i32>(m + 0x2d4).unwrap_or(0) != 0
-                });
-                if active != 0 || menu_bad {
-                    log::line(&format!(
-                        "spectate: death step or menu re-asserted the blackout after the early Die restore (active {active}, menu bad {menu_bad}): clearing again"
-                    ));
-                    restore_live_world();
-                }
-            }
+            enforce_phase_b_death_surface();
         }
     }
 
@@ -2164,6 +2216,7 @@ impl BossRules {
                 continue;
             }
             if bosses::learn_stand_in(e, enc) {
+                self.pending_stand_ins.push((e, enc.entities.first().copied().unwrap_or(b.entity)));
                 log::line(&format!(
                     "boss: entity {e} sits on a {} body (same max HP {hp}, lives {lives}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
                     enc.name
@@ -2195,6 +2248,11 @@ impl BossRules {
         }
         self.pump_flags(now);
         self.learn_copies(now);
+        let learned_here: Vec<(i32, i32)> = std::mem::take(&mut self.pending_stand_ins);
+        for (copy, body) in learned_here {
+            log::line(&format!("boss: telling the friend that entity {copy} is a stand-in for table body {body}"));
+            send(&mut net, world::EV_STAND_IN, copy, body);
+        }
 
         // HandleBossDefeat in our world (SPEC §4.2).
         let mut release: Option<&'static str> = None;
@@ -2267,6 +2325,9 @@ impl BossRules {
                 // v8.66: a `双倍敌人` copy took the gauge over. Learn it as a stand-in, then
                 // the same switch reads as one fight (bosses.rs).
                 if v == Verdict::Unknown && note_stand_in(old.0, old.1, new.0, new.1) {
+                    if let Some(body) = bosses::encounter_of(new.0).and_then(|e| e.entities.first().copied()) {
+                        self.pending_stand_ins.push((new.0, body));
+                    }
                     v = bosses::classify(Sig::GaugeSwitch { from: old.0, to: new.0 }, &flag_on);
                 }
                 if v == Verdict::FightGoesOn {
@@ -2377,6 +2438,7 @@ impl BossRules {
             log::line("spectate: latch kept the wait wanted (the live verdict had dropped)");
         }
         diag_log(dead);
+        death_wait_diag(dead, wanted_now, connected);
         let cam_mode = tuning::spectate_camera();
         update_resurrect_signal(dead);
         watch_no_revive(dead);
@@ -2860,7 +2922,6 @@ impl BossRules {
                         restore_live_world();
                         PHASE_B_DEATH.store(true, Ordering::Release);
                         clear_local_death_effects_step();
-                        self.early_restore_until = Some(now + Duration::from_millis(2000));
                         log::line("spectate: dismissed phase A death screen -> live spectate camera (CSDeadStep ended, live world restored)");
                     }
                 }

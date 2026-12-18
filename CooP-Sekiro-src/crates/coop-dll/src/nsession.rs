@@ -2720,7 +2720,7 @@ fn sync_table() -> Option<usize> {
 }
 
 /// WorldChrMan's update counter (`WCM_UPDATES`).
-fn world_updates() -> Option<u32> {
+pub(crate) fn world_updates() -> Option<u32> {
     read::<u32>(wcm()? + WCM_UPDATES)
 }
 

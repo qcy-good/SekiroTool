@@ -292,6 +292,14 @@ pub fn stand_ins() -> Vec<(i32, &'static Encounter)> {
     STAND_INS.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
+/// The table encounter containing a table entity id (not learned stand-ins).
+pub fn encounter_by_body(entity: i32) -> Option<&'static Encounter> {
+    if entity <= 0 {
+        return None;
+    }
+    ENCOUNTERS.iter().find(|e| e.entities.contains(&entity))
+}
+
 /// The encounter `entity` belongs to (any member, helpers and learned stand-ins included).
 pub fn encounter_of(entity: i32) -> Option<&'static Encounter> {
     if entity <= 0 {
@@ -510,6 +518,15 @@ mod tests {
 
     /// A `双倍敌人` copy: the game hands it the gauge, it has no events and no flag of
     /// its own. Learned from the live switch, it joins the fight but can never end it.
+    #[test]
+    fn encounter_by_body_finds_table_entities_only() {
+        let butterfly = encounter_of(1000800).unwrap();
+        assert!(std::ptr::eq(encounter_by_body(1000800).unwrap(), butterfly));
+        assert!(encounter_by_body(1110801).is_some());
+        assert!(encounter_by_body(9_999_992).is_none());
+        assert!(encounter_by_body(0).is_none());
+    }
+
     #[test]
     fn a_learned_stand_in_is_the_same_fight_and_cannot_end_it() {
         // An id no other test uses (the table is global across the test threads).

@@ -45,10 +45,22 @@ const PM_PAUSED: usize = 8;
 static TRAMP: AtomicUsize = AtomicUsize::new(0);
 static SUPPRESSED: AtomicU32 = AtomicU32::new(0);
 static PASSED: AtomicU32 = AtomicU32::new(0);
+static DEATH_KEPT: AtomicU32 = AtomicU32::new(0);
+static DEATH_PASSED: AtomicU32 = AtomicU32::new(0);
 
 /// Pure, for the tests: keep the world running for an open menu?
 pub fn keep_running(enabled: bool, mod_alive: bool, link: Link) -> bool {
     enabled && mod_alive && matches!(link, Link::HostConnected | Link::ClientConnected)
+}
+
+/// v1.3.7.8: the host is dead and waits on its death screen while the living client
+/// fights the shared boss. The host is the boss authority; if the death menu pauses its
+/// world, the boss AI stops, type70 behaviour records stop, and the client is left with
+/// the stale "target = host player" record (live 2026-12-18 17:27 log: host type70 dropped
+/// to 0 while type5 continued). Keep the host world running through that wait even when
+/// `no_pause_in_coop = 0`, but never during loading (the death/load hand-off must pass).
+pub fn death_wait_keep_running(mod_alive: bool, link: Link, dead: bool, wanted: bool, loading: bool) -> bool {
+    mod_alive && link == Link::HostConnected && dead && wanted && !loading
 }
 
 extern "C" fn menu_pause_detour(this: usize) -> u8 {
@@ -60,10 +72,22 @@ extern "C" fn menu_pause_detour(this: usize) -> u8 {
     if r == 0 {
         return 0;
     }
-    if keep_running(ENABLED.load(Ordering::Relaxed), crate::mod_alive(), net::link()) {
+    let link = net::link();
+    let alive = crate::mod_alive();
+    let loading = game::load_pending();
+    let dead = game::player().and_then(|p| p.hp()).is_none_or(|hp| hp <= 0);
+    let wanted = crate::bossrules::wait_wanted();
+    if death_wait_keep_running(alive, link, dead, wanted, loading) {
+        DEATH_KEPT.fetch_add(1, Ordering::Relaxed);
+        return 0;
+    }
+    if dead {
+        DEATH_PASSED.fetch_add(1, Ordering::Relaxed);
+    }
+    if keep_running(ENABLED.load(Ordering::Relaxed), alive, link) {
         // Safety: while there is no player, the player is dead or a load is pending, the
         // game's own pause stays (a suppressed pause there could stall the death / load flow).
-        let unsafe_now = game::player().and_then(|p| p.hp()).is_none_or(|hp| hp <= 0) || game::load_pending();
+        let unsafe_now = dead || loading;
         if PASS_THROUGH.swap(unsafe_now, Ordering::Relaxed) != unsafe_now && unsafe_now {
             log::line("nopause: pass-through (dead/loading)");
         }
@@ -97,15 +121,24 @@ pub fn install() {
 struct Seen {
     menu_open: bool,
     other_pause: bool,
+    death_keep: bool,
+    death_paused: bool,
 }
 
-static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(Seen { menu_open: false, other_pause: false });
+static SEEN: std::sync::Mutex<Seen> = std::sync::Mutex::new(Seen {
+    menu_open: false,
+    other_pause: false,
+    death_keep: false,
+    death_paused: false,
+});
 
 /// Per frame (our frame task): log lines on edges (a menu kept running / paused, another
 /// kind of pause while connected).
 pub fn tick() {
     let kept = SUPPRESSED.swap(0, Ordering::Relaxed);
     let passed = PASSED.swap(0, Ordering::Relaxed);
+    let death_kept = DEATH_KEPT.swap(0, Ordering::Relaxed);
+    let death_passed = DEATH_PASSED.swap(0, Ordering::Relaxed);
     let link = net::link();
     let paused = read_ptr(game::module_base() + PAUSE_MAN_RVA).and_then(|pm| read::<u8>(pm + PM_PAUSED)).is_some_and(|v| v != 0);
     let Ok(mut s) = SEEN.lock() else { return };
@@ -120,6 +153,21 @@ pub fn tick() {
         log::line("nopause: menu closed");
     }
     s.menu_open = open;
+    let death_keep_now = death_kept > 0;
+    if death_keep_now && !s.death_keep {
+        log::line(&format!(
+            "nopause: host death-wait keeps the world running (link {link:?}, no_pause_in_coop {}, wait wanted)",
+            ENABLED.load(Ordering::Relaxed)
+        ));
+    } else if !death_keep_now && s.death_keep {
+        log::line(&format!("nopause: host death-wait world-keep ended (death pause passed {death_passed})"));
+    }
+    s.death_keep = death_keep_now;
+    let death_paused = death_keep_now && paused && kept == 0;
+    if death_paused && !s.death_paused {
+        log::line("nopause: WARNING host death-wait world-keep is active but the pause manager still reports paused (another pause source)");
+    }
+    s.death_paused = death_paused;
     let other = paused && kept > 0 && passed == 0;
     if other && !s.other_pause {
         log::line("nopause: the world is paused by something other than a menu (an instant / debug pause) while connected");
@@ -140,5 +188,17 @@ mod tests {
         }
         assert!(!keep_running(false, true, Link::ClientConnected));
         assert!(!keep_running(true, false, Link::ClientConnected));
+    }
+
+    #[test]
+    fn host_death_wait_keeps_world_running_only_for_the_host_wait() {
+        assert!(death_wait_keep_running(true, Link::HostConnected, true, true, false));
+        // Client, alive, not wanted, loading, mod dead, or solo: never override the pause.
+        assert!(!death_wait_keep_running(true, Link::ClientConnected, true, true, false));
+        assert!(!death_wait_keep_running(true, Link::HostConnected, false, true, false));
+        assert!(!death_wait_keep_running(true, Link::HostConnected, true, false, false));
+        assert!(!death_wait_keep_running(true, Link::HostConnected, true, true, true));
+        assert!(!death_wait_keep_running(false, Link::HostConnected, true, true, false));
+        assert!(!death_wait_keep_running(true, Link::Off, true, true, false));
     }
 }
