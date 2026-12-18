@@ -1,4 +1,4 @@
-# Pelin sulkeuduttua sulkee taustalle jaaneet me3-prosessit (me3-launcher.exe / me3.exe), jotka play.cmd
+﻿# Pelin sulkeuduttua sulkee taustalle jaaneet me3-prosessit (me3-launcher.exe / me3.exe), jotka play.cmd
 # kaynnisti. Vain uudet prosessit: ne jotka olivat jo kaynnissa ennen peliä (-Snapshot) jatkavat ennallaan
 # (esim. toinen me3-peli). Ei tee mitaan jos pelia ei kaynnistetty tasta ikkunasta.
 param([switch]$Snapshot, [switch]$WaitForStart)

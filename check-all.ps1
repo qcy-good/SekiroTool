@@ -41,8 +41,8 @@ $docCountFmt = U('\u5171 {0} \u9879\u68c0\u67e5\uff1a')
 $checks = @(
     [pscustomobject]@{
         Id = '0.1'
-        Group = '0. self check (ASCII only)'
-        DocGroup = U('0. \u811a\u672c\u81ea\u8eab\u53ef\u6267\u884c')
+        Group = '0. script encoding'
+        DocGroup = U('0. \u811a\u672c\u7f16\u7801')
         Title = U('\u811a\u672c\u7eaf ASCII')
         Desc = U('check-all.ps1 \u4e0d\u5f97\u51fa\u73b0\u975e ASCII \u5b57\u8282\uff1b\u6240\u6709\u4e2d\u6587\u6587\u6848\u4e0e\u8def\u5f84\u5b57\u9762\u91cf\u7528 Unicode \u8f6c\u4e49\u6784\u9020\uff0c\u907f\u514d Windows PowerShell 5.1 \u6309 ANSI \u89e3\u7801\u5bfc\u81f4\u68c0\u67e5\u9759\u9ed8\u5931\u6548\u3002')
         Run = {
@@ -58,6 +58,44 @@ $checks = @(
                 return @{ Ok = $false; Msg = ("check-all.ps1 is not pure ASCII (first non-ASCII at offset {0})" -f $badAt) }
             }
             return @{ Ok = $true; Msg = ("check-all.ps1 is pure ASCII ({0} bytes)" -f $bytes.Length) }
+        }
+    },
+    [pscustomobject]@{
+        Id = '0.2'
+        Group = '0. script encoding'
+        DocGroup = U('0. \u811a\u672c\u7f16\u7801')
+        Title = U('\u8ddf\u8e2a .ps1 \u7f16\u7801')
+        Desc = U('\u6240\u6709\u88ab git \u8ddf\u8e2a\u7684 .ps1 \u5fc5\u987b\u4e8c\u9009\u4e00\uff1a\u7eaf ASCII\uff08\u53ef\u65e0 BOM\uff09\uff0c\u6216 UTF-8 \u5e26 BOM\uff1b\u9632\u6b62 Windows PowerShell 5.1 \u6309 ANSI \u89e3\u7801\u65e0 BOM \u7684\u975e ASCII \u811a\u672c\u5bfc\u81f4\u4e71\u7801\u6216\u9759\u9ed8\u5931\u6548\u3002')
+        Run = {
+            param($ctx)
+            try { git --version | Out-Null } catch { return @{ Skip = $true; Msg = 'git not available, ps1 encoding scan skipped' } }
+            $prevEnc = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+                $files = @(& git -C $ctx.Root -c core.quotepath=false ls-files -- '*.ps1' 2>$null)
+                $gitExit = $LASTEXITCODE
+            } finally {
+                [Console]::OutputEncoding = $prevEnc
+            }
+            if ($gitExit -ne 0) { return @{ Skip = $true; Msg = 'git ls-files failed, ps1 encoding scan skipped' } }
+            $bad = @()
+            foreach ($rel in $files) {
+                if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+                $path = Join-Path $ctx.Root ($rel -replace '/', '\')
+                try { $bytes = [System.IO.File]::ReadAllBytes($path) }
+                catch { $bad += ($rel + ' (unreadable)'); continue }
+                $hasBom = ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF)
+                if ($hasBom) { continue }
+                $nonAscii = $false
+                for ($i = 0; $i -lt $bytes.Length; $i++) {
+                    if ($bytes[$i] -gt 0x7F) { $nonAscii = $true; break }
+                }
+                if ($nonAscii) { $bad += ($rel + ' (non-ASCII without UTF-8 BOM)') }
+            }
+            if ($bad.Count -eq 0) {
+                return @{ Ok = $true; Msg = ("{0} tracked .ps1 file(s) are pure ASCII or UTF-8 with BOM" -f @($files).Count) }
+            }
+            return @{ Ok = $false; Msg = ('ps1 files must be pure ASCII or UTF-8 with BOM: ' + ($bad -join '; ')) }
         }
     },
     [pscustomobject]@{
