@@ -253,6 +253,16 @@ pub fn lives(chr: Chr) -> Option<i32> {
     game::read::<i32>(data + DATA_LIVES)
 }
 
+/// Current posture (`data+0x148`) and its max (`+0x14C`); read by the native hit check
+/// log (v1.3.7.21) to see whether a passed-through 21 also raises posture.
+pub(crate) fn posture_now(chr: Chr) -> Option<(i32, i32)> {
+    let data = data_of(chr)?;
+    Some((
+        game::read::<i32>(data + DATA_POSTURE)?,
+        game::read::<i32>(data + DATA_MAX_POSTURE)?,
+    ))
+}
+
 /// Write lives directly (`data+0x25C`). The shared-boss client uses it when the host's
 /// authoritative HP reached 0: HP 0 with lives left is floored back to 1 by the game's
 /// setter, so the death must clear the lives first.

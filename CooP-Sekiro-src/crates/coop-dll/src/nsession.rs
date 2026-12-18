@@ -1704,15 +1704,39 @@ fn hit_victim(t: u8, p: &[u8]) -> Option<u16> {
     .filter(|&n| n != 0 && n != u16::MAX)
 }
 
+/// Byte offset of the HP damage (`i16`) in a type 21 hit packet
+/// `{u32 victim chr+0x78, i16 HP, i16 posture, i16, u8 flag, u8, u32 attacker}`.
+/// v1.3.7.21: the receiver's game applies it; the mod applies the same HP through its
+/// DamageReport, so a passed-through 21 must carry 0 here or every hit is doubled.
+const BOSS_HIT_DAMAGE_AT: usize = 0x04;
+
+/// v1.3.7.21: zero the HP damage of a received type 21 packet about to be passed to the
+/// game. Returns the original damage if it was non-zero. Other types are left alone.
+fn strip_boss_hit_damage(t: u8, p: &mut [u8]) -> Option<u16> {
+    if t != T_DAMAGE {
+        return None;
+    }
+    let d = get_u16(p, BOSS_HIT_DAMAGE_AT)?;
+    if d == 0 {
+        return None;
+    }
+    put_u16(p, BOSS_HIT_DAMAGE_AT, 0);
+    Some(d)
+}
+
 static BOSS_HIT_DROPS: AtomicU32 = AtomicU32::new(0);
 static BOSS_HIT_DROP_LOGS: AtomicU32 = AtomicU32::new(0);
 static BOSS_HIT_PASSED: AtomicU32 = AtomicU32::new(0);
 static BOSS_HIT_PASS_LOGS: AtomicU32 = AtomicU32::new(0);
 
 /// v1.3.7.0 experiment: let received native hit packets (21 / 28) on boss bodies reach
-/// the game on the host in shared-boss mode. Vanilla's damage table makes a remote
-/// player's hit reaction-only, so this should give the host boss its native hit reaction
-/// and aggro update while the mod's DamageReport still owns HP / posture / lives.
+/// the game on the host in shared-boss mode, to give the host boss its native hit
+/// reaction and aggro update while the mod's DamageReport still owns HP / posture / lives.
+/// v1.3.7.21: vanilla does NOT make the 21 packet reaction-only — its i16 at 0x04 is
+/// applied as real HP damage (live 23:31 host log: mod `boss-share: friend hit` 2347 ->
+/// 2297, then the PASSed 21 took 2297 -> 2247 before 28 arrived; a 0-damage 21 took no
+/// HP). Every client hit counted twice. Type 21 is now stripped to 0 damage before it
+/// is handed to the game (see `strip_boss_hit_damage`); 28 stays as-is.
 /// Set `SEKIRO_COOP_BOSS_HIT_PASS=0` to turn the pass-through off at runtime.
 fn boss_hit_pass() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -1736,6 +1760,9 @@ struct BossHitCheck {
     entity: i32,
     hp: Option<i32>,
     lives: Option<i32>,
+    /// v1.3.7.21: posture (value, max) before the packet went in, and the HP damage zeroed.
+    posture: Option<(i32, i32)>,
+    zeroed: Option<u16>,
 }
 
 static BOSS_HIT_CHECKS: Mutex<Vec<BossHitCheck>> = Mutex::new(Vec::new());
@@ -1752,16 +1779,20 @@ fn flush_boss_hit_checks() {
         }
         let c = g.swap_remove(i);
         let chr = boss_chr_by_net(c.net);
+        let extra = c.zeroed.map_or_else(String::new, |d| format!(", zeroed dmg {d}"));
         log::line(&format!(
-            "nsession: boss hit check type {} netId {:#x} ent {} after {} ms: hp {:?} -> {:?}, lives {:?} -> {:?}",
+            "nsession: boss hit check type {} netId {:#x} ent {} after {} ms{}: hp {:?} -> {:?}, lives {:?} -> {:?}, posture {:?} -> {:?}",
             c.t,
             c.net,
             c.entity,
             now.saturating_duration_since(c.at).as_millis(),
+            extra,
             c.hp,
             chr.and_then(|c| c.hp()),
             c.lives,
             chr.and_then(crate::posture::lives),
+            c.posture,
+            chr.and_then(crate::posture::posture_now),
         ));
     }
 }
@@ -1823,12 +1854,17 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
             let chr = boss_chr_by_net(net);
             let hp = chr.and_then(|c| c.hp());
             let lives = chr.and_then(crate::posture::lives);
+            let posture = chr.and_then(crate::posture::posture_now);
             let entity = chr.and_then(|c| c.entity_id()).unwrap_or(-1);
+            // v1.3.7.21: hand over a 0-damage 21 — the mod's DamageReport already took the
+            // HP off; the game's native reaction / aggro comes from the hit itself.
+            let zeroed = strip_boss_hit_damage(t as u8, &mut p);
             let n = BOSS_HIT_PASSED.fetch_add(1, Ordering::Relaxed) + 1;
             if BOSS_HIT_PASS_LOGS.fetch_add(1, Ordering::Relaxed) < 80 {
                 let hex: Vec<String> = p.iter().take(32).map(|b| format!("{b:02x}")).collect();
+                let zd = zeroed.map_or_else(String::new, |d| format!("; hp damage {d} -> 0"));
                 log::line(&format!(
-                    "nsession: boss native hit PASS type {t} netId {net:#x} ent {entity} to the game (boss HP still mod-synced; before hp {hp:?} lives {lives:?}; {n} passed): {}",
+                    "nsession: boss native hit PASS type {t} netId {net:#x} ent {entity} to the game (boss HP still mod-synced; before hp {hp:?} lives {lives:?}{zd}; {n} passed): {}",
                     hex.join(" ")
                 ));
             }
@@ -1843,6 +1879,8 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
                     entity,
                     hp,
                     lives,
+                    posture,
+                    zeroed,
                 });
             }
         }
@@ -7339,6 +7377,26 @@ mod tests {
         assert_eq!(hit_victim(T_HIT2, &p), None, "zero names no chr");
         assert_eq!(hit_victim(T_HP, &p), None, "type 5 carries a table, not one victim");
         assert_eq!(hit_victim(T_DAMAGE, &[0]), None, "too short to name a chr");
+    }
+
+    #[test]
+    fn a_passed_type_21_loses_its_hp_damage_and_keeps_victim_posture_attacker() {
+        // 21 = {u32 victim@0x00, i16 HP@0x04, i16 posture@0x06, ..., u32 attacker@0x0C}
+        let mut p = vec![0u8; 0x20];
+        put_u16(&mut p, 0x00, 0x1111);
+        put_u16(&mut p, 0x04, 50);
+        put_u16(&mut p, 0x06, 6);
+        put_u16(&mut p, 0x0C, 0xa001);
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), Some(50));
+        assert_eq!(get_u16(&p, 0x04), Some(0), "HP damage zeroed: the mod's report owns HP");
+        assert_eq!(get_u16(&p, 0x06), Some(6), "posture field untouched");
+        assert_eq!(get_u16(&p, 0x00), Some(0x1111), "victim untouched");
+        assert_eq!(get_u16(&p, 0x0C), Some(0xa001), "attacker untouched");
+        assert_eq!(strip_boss_hit_damage(T_DAMAGE, &mut p), None, "already zero");
+        let mut q = vec![0u8; 0x20];
+        put_u16(&mut q, 0x04, 0x1111);
+        assert_eq!(strip_boss_hit_damage(T_HIT2, &mut q), None, "type 28 not touched");
+        assert_eq!(get_u16(&q, 0x04), Some(0x1111));
     }
 
     #[test]
