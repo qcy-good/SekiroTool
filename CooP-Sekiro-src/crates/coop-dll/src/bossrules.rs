@@ -1119,42 +1119,70 @@ fn enforce_phase_b_death_surface() {
     }
 }
 
+/// v1.3.7.13: every menu id that reads non-zero, as `id=value` pairs.
+fn menu_ids_desc(m: usize, max: u32) -> String {
+    (0..=max)
+        .filter_map(|id| {
+            let v = game::read::<i32>(m + MENU_STATES + 4 * id as usize)?;
+            (v != 0).then(|| format!("{id}={v}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// v1.3.7.13: the menu-side state that could draw the death art, in one comparable string:
+/// the MenuMan header words, the `0x3D94970` global's first words and `+0x88`, and every
+/// non-zero menu id. Logged both while alive and during the phase B wait, so the two lines
+/// can be diffed instead of guessing which field keeps the art up.
+fn menu_state_desc(base: usize) -> String {
+    let Some(m) = read_ptr(base + MENU_MAN_RVA) else { return "no MenuMan".to_string() };
+    let hdr: Vec<i32> = (0..8).filter_map(|i| game::read::<i32>(m + 4 * i)).collect();
+    let ids = menu_ids_desc(m, 512);
+    let (g, g88) = match read_ptr(base + MENU_GLOBAL_PTR_RVA) {
+        Some(p) => {
+            let g: Vec<i32> = (0..8).filter_map(|i| game::read::<i32>(p + 4 * i)).collect();
+            (g, game::read::<u8>(p + 0x88).unwrap_or(0))
+        }
+        None => (Vec::new(), 0),
+    };
+    format!("hdr {hdr:?} g {g:?} g88 {g88} ids [{ids}]")
+}
+
 /// v1.3.7.9: once every 5 s while waiting dead, dump what drives the death visual on this
 /// machine so a host log can show whether suppression runs and what keeps re-asserting it.
 fn death_visual_diag(dead: bool, wanted: bool) {
     static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static ALIVE_AT: AtomicU64 = AtomicU64::new(0);
+    static ALIVE_STATE: Mutex<Option<String>> = Mutex::new(None);
+    static FIRST_DEAD: AtomicBool = AtomicBool::new(false);
+    let now = mono_ms();
+    let base = module_base();
+    if !dead {
+        FIRST_DEAD.store(false, Ordering::Relaxed);
+    }
+    // v1.3.7.13: a baseline of the same fields while alive, so the dead line can be read as
+    // "what did death (and only death) change" instead of guessing from the raw values.
+    if (!dead || !wanted) && now.saturating_sub(ALIVE_AT.load(Ordering::Relaxed)) >= 10_000 {
+        ALIVE_AT.store(now, Ordering::Relaxed);
+        let state = menu_state_desc(base);
+        if let Ok(mut a) = ALIVE_STATE.lock() {
+            *a = Some(state);
+        }
+    }
     if !dead || !wanted {
         return;
     }
-    let now = mono_ms();
     let last = LAST_MS.load(Ordering::Relaxed);
-    if last != 0 && now.saturating_sub(last) < 5000 {
+    // v1.3.7.13: one forced line on the first dead frame, before any suppression runs, so the
+    // log shows which menu ids the game itself opened for the death screen.
+    let first = !FIRST_DEAD.swap(true, Ordering::Relaxed);
+    if !first && last != 0 && now.saturating_sub(last) < 5000 {
         return;
     }
     LAST_MS.store(now, Ordering::Relaxed);
-    let base = module_base();
     let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
-    let menu = read_ptr(base + MENU_MAN_RVA).map(|m| {
-        [
-            game::read::<i32>(m + MENU_STATES).unwrap_or(-1),
-            game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(-1),
-            game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(-1),
-            game::read::<i32>(m + 0x2d0).unwrap_or(-1),
-            game::read::<i32>(m + 0x2d4).unwrap_or(-1),
-        ]
-    });
-    // v1.3.7.11: every menu id that is still open, so a log names whatever keeps the death
-    // screen on screen when 172/173 read 0.
-    let open_ids: Vec<String> = read_ptr(base + MENU_MAN_RVA)
-        .map(|m| {
-            (0..=180u32)
-                .filter_map(|id| {
-                    let v = game::read::<i32>(m + MENU_STATES + 4 * id as usize)?;
-                    (v != 0).then(|| format!("{id}={v}"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let now_state = menu_state_desc(base);
+    let alive_state = ALIVE_STATE.lock().ok().and_then(|a| a.clone()).unwrap_or_else(|| "none yet".to_string());
     let sp = game::player().map(|p| {
         let ids = crate::statelog::sp_ids(p.0);
         (
@@ -1164,12 +1192,12 @@ fn death_visual_diag(dead: bool, wanted: bool) {
         )
     });
     log::line(&format!(
-        "death-visual diag: state {}, phase B {}, suppress {}, active {}, MenuMan 0/172/173/2d0/2d4 {menu:?}, open ids [{ids}], 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}",
+        "death-visual diag{}: state {}, phase B {}, suppress {}, active {}, now {now_state} | alive {alive_state} | 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}",
+        if first { " (first dead frame)" } else { "" },
         SPEC_STATE.load(Ordering::Acquire),
         PHASE_B_DEATH.load(Ordering::Acquire),
         suppress_death_visuals(),
         active,
-        ids = open_ids.join(" "),
         seen = ART_SEEN.load(Ordering::Relaxed),
         cleared = ART_CLEARED.load(Ordering::Relaxed)
     ));
