@@ -1181,6 +1181,8 @@ fn death_visual_diag(dead: bool, wanted: bool) {
     }
     LAST_MS.store(now, Ordering::Relaxed);
     let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
+    let latch = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA + 4).unwrap_or(0);
+    let mask = game::menu_mask().map_or_else(|| "?".to_string(), |m| format!("{m:#x}"));
     let now_state = menu_state_desc(base);
     let alive_state = ALIVE_STATE.lock().ok().and_then(|a| a.clone()).unwrap_or_else(|| "none yet".to_string());
     let sp = game::player().map(|p| {
@@ -1192,12 +1194,14 @@ fn death_visual_diag(dead: bool, wanted: bool) {
         )
     });
     log::line(&format!(
-        "death-visual diag{}: state {}, phase B {}, suppress {}, active {}, now {now_state} | alive {alive_state} | 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}",
+        "death-visual diag{}: state {}, phase B {}, suppress {}, active {}, latch {}, mask {}, now {now_state} | alive {alive_state} | 172/173 seen {seen} frames cleared {cleared}, death SpEffect 8002/8007/hp present {sp:?}",
         if first { " (first dead frame)" } else { "" },
         SPEC_STATE.load(Ordering::Acquire),
         PHASE_B_DEATH.load(Ordering::Acquire),
         suppress_death_visuals(),
         active,
+        latch,
+        mask,
         seen = ART_SEEN.load(Ordering::Relaxed),
         cleared = ART_CLEARED.load(Ordering::Relaxed)
     ));
