@@ -22,10 +22,16 @@ use crate::log;
 /// u8, u8, Vec4*, f32, u8, i32, u8). Prologue bytes from the dump at 0x9E9D10.
 const APPLY_CORE_RVA: usize = 0x9E9D10;
 const APPLY_CORE_PROLOGUE: [u8; 10] = [0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18];
+/// Outer SpEffect apply `0x9E9C00` (the same prologue speffect.rs checks). Blocking the
+/// outer entry too covers animation/TAE callers that might not go through the core add.
+const APPLY_OUTER_RVA: usize = 0x9E9C00;
+const APPLY_OUTER_PROLOGUE: [u8; 11] = [0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x68, 0x10];
 
 static CORE_TRAMP: AtomicUsize = AtomicUsize::new(0);
+static OUTER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
 type ApplyCoreFn = extern "C" fn(usize, i32, usize, usize, u8, u8, usize, f32, u8, i32, u8) -> u8;
+type ApplyOuterFn = extern "C" fn(usize, i32, usize, u8, u8, *const [f32; 4], f32, u8, i32, u8) -> u8;
 
 static LOGGED: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
 const MAX_LOGS: usize = 64;
@@ -90,14 +96,53 @@ extern "C" fn core_detour(
     ret
 }
 
+extern "C" fn outer_detour(
+    chr: usize,
+    id: i32,
+    source: usize,
+    a: u8,
+    b: u8,
+    vec4: *const [f32; 4],
+    f: f32,
+    c: u8,
+    d: i32,
+    e: u8,
+) -> u8 {
+    let t = OUTER_TRAMP.load(Ordering::Acquire);
+    if t == 0 {
+        return 0;
+    }
+    if (id == crate::bossrules::SP_DEATH_ART || id == crate::bossrules::SP_NO_RESURRECT)
+        && crate::bossrules::suppress_death_visuals()
+        && crate::game::player().is_some_and(|p| p.0 == chr)
+    {
+        let n = DEATH_FX_BLOCKED.fetch_add(1, Ordering::Relaxed) + 1;
+        if DEATH_FX_LOGS.fetch_add(1, Ordering::Relaxed) < 6 {
+            log::line(&format!(
+                "enemyfx: blocked death SpEffect {id} on the outer apply (0x9E9C00) during phase B spectate (total {n})"
+            ));
+        }
+        return 0;
+    }
+    let f_orig: ApplyOuterFn = unsafe { std::mem::transmute(t) };
+    f_orig(chr, id, source, a, b, vec4, f, c, d, e)
+}
+
 pub fn install() {
-    let Some(page) = hook::install_detour(
+    if let Some(page) = hook::install_detour(
+        APPLY_OUTER_RVA,
+        &APPLY_OUTER_PROLOGUE,
+        outer_detour as usize,
+        "SpEffect outer apply (0x9E9C00)",
+    ) {
+        OUTER_TRAMP.store(page, Ordering::Release);
+    }
+    if let Some(page) = hook::install_detour(
         APPLY_CORE_RVA,
         &APPLY_CORE_PROLOGUE,
         core_detour as usize,
         "SpEffect core add (0x9E9D10)",
-    ) else {
-        return;
-    };
-    CORE_TRAMP.store(page, Ordering::Release);
+    ) {
+        CORE_TRAMP.store(page, Ordering::Release);
+    }
 }

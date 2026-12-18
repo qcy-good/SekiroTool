@@ -1050,37 +1050,99 @@ fn clear_local_death_effects_step() {
 /// v1.3.7.8: through the whole phase B death wait (not only the first 2 s after choosing
 /// Die), watch for the game re-asserting the death step, fades, or death menu and clear them
 /// again. Live 2026-12-18: the screenshot still showed the red 死 DEATH while spectating.
+/// v1.3.7.9: every frame (the 200 ms throttle left a re-opened 死 art visible), and the
+/// MenuMan fields are written straight away without calling the two native helpers unless
+/// the world-hide flags (+0x2d0/+0x2d4) are actually non-zero.
+fn phase_b_surface_bad(active: u8, state0: i32, art: i32, screen: i32, f2d0: i32, f2d4: i32) -> bool {
+    active != 0 || state0 != 1 || art != 0 || screen != 0 || f2d0 != 0 || f2d4 != 0
+}
+
 fn enforce_phase_b_death_surface() {
-    static LAST_MS: AtomicU64 = AtomicU64::new(0);
     static FIXES: AtomicU32 = AtomicU32::new(0);
+    static LOGS: AtomicU32 = AtomicU32::new(0);
     static NEXT_LOG_MS: AtomicU64 = AtomicU64::new(0);
+    let base = module_base();
+    let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
+    let Some(m) = read_ptr(base + MENU_MAN_RVA) else { return };
+    let state0 = game::read::<i32>(m + MENU_STATES).unwrap_or(1);
+    let art = game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(0);
+    let screen = game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0);
+    let f2d0 = game::read::<i32>(m + 0x2d0).unwrap_or(0);
+    let f2d4 = game::read::<i32>(m + 0x2d4).unwrap_or(0);
+    if !phase_b_surface_bad(active, state0, art, screen, f2d0, f2d4) {
+        return;
+    }
+    if active != 0 {
+        game::write(base + DEAD_ACTIVE_BYTE_RVA, 0u8);
+    }
+    if state0 != 1 {
+        game::write(m + MENU_STATES, 1i32);
+    }
+    if art != 0 {
+        game::write(m + MENU_STATES + 4 * MENU_DEATH_ART, 0i32);
+    }
+    if screen != 0 {
+        game::write(m + MENU_STATES + 4 * MENU_DEATH_SCREEN, 0i32);
+    }
+    if f2d0 != 0 {
+        let show_fn: extern "C" fn(u8) = unsafe { std::mem::transmute(base + MENU_SHOW_FLAG_FN_RVA) };
+        show_fn(1);
+    }
+    if f2d4 != 0 {
+        let restore_fn: extern "C" fn(u8) = unsafe { std::mem::transmute(base + MENU_RESTORE_FN_RVA) };
+        restore_fn(1);
+    }
+    let n = FIXES.fetch_add(1, Ordering::Relaxed) + 1;
+    let now = mono_ms();
+    let logged = LOGS.load(Ordering::Relaxed);
+    if logged < 2 || now >= NEXT_LOG_MS.load(Ordering::Relaxed) {
+        LOGS.store(logged + 1, Ordering::Relaxed);
+        NEXT_LOG_MS.store(now + 10_000, Ordering::Relaxed);
+        log::line(&format!(
+            "spectate: phase B death surface re-asserted (active {active}, state0 {state0}, 172 art {art}, 173 screen {screen}, hide flags {f2d0}/{f2d4}): cleared directly (total {n})"
+        ));
+    }
+}
+
+/// v1.3.7.9: once every 5 s while waiting dead, dump what drives the death visual on this
+/// machine so a host log can show whether suppression runs and what keeps re-asserting it.
+fn death_visual_diag(dead: bool, wanted: bool) {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    if !dead || !wanted {
+        return;
+    }
     let now = mono_ms();
     let last = LAST_MS.load(Ordering::Relaxed);
-    if last != 0 && now.saturating_sub(last) < 200 {
+    if last != 0 && now.saturating_sub(last) < 5000 {
         return;
     }
     LAST_MS.store(now, Ordering::Relaxed);
     let base = module_base();
     let active = game::read::<u8>(base + DEAD_ACTIVE_BYTE_RVA).unwrap_or(0);
-    let menu_bad = read_ptr(base + MENU_MAN_RVA).is_some_and(|m| {
-        game::read::<i32>(m + MENU_STATES).unwrap_or(1) != 1
-            || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(0) != 0
-            || game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(0) != 0
-            || game::read::<i32>(m + 0x2d0).unwrap_or(0) != 0
-            || game::read::<i32>(m + 0x2d4).unwrap_or(0) != 0
+    let menu = read_ptr(base + MENU_MAN_RVA).map(|m| {
+        [
+            game::read::<i32>(m + MENU_STATES).unwrap_or(-1),
+            game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_ART).unwrap_or(-1),
+            game::read::<i32>(m + MENU_STATES + 4 * MENU_DEATH_SCREEN).unwrap_or(-1),
+            game::read::<i32>(m + 0x2d0).unwrap_or(-1),
+            game::read::<i32>(m + 0x2d4).unwrap_or(-1),
+        ]
     });
-    if active == 0 && !menu_bad {
-        return;
-    }
-    restore_live_world();
-    let n = FIXES.fetch_add(1, Ordering::Relaxed) + 1;
-    let next_log = NEXT_LOG_MS.load(Ordering::Relaxed);
-    if n <= 8 || now >= next_log {
-        NEXT_LOG_MS.store(now + 10_000, Ordering::Relaxed);
-        log::line(&format!(
-            "spectate: phase B death surface re-asserted (active {active}, menu bad {menu_bad}): cleared again (total {n})"
-        ));
-    }
+    let sp = game::player().map(|p| {
+        let ids = crate::statelog::sp_ids(p.0);
+        (
+            ids.contains(&SP_DEATH_ART),
+            ids.contains(&SP_NO_RESURRECT),
+            p.hp(),
+        )
+    });
+    log::line(&format!(
+        "death-visual diag: state {}, phase B {}, suppress {}, active {}, MenuMan 0/172/173/2d0/2d4 {menu:?}, death SpEffect 8002/8007/hp present {sp:?}",
+        SPEC_STATE.load(Ordering::Acquire),
+        PHASE_B_DEATH.load(Ordering::Acquire),
+        suppress_death_visuals(),
+        active
+    ));
 }
 
 /// The death screen is up (MenuMan menu state 173 or its 172 art != 0).
@@ -2069,6 +2131,7 @@ impl BossRules {
             clear_local_death_effects_step();
             enforce_phase_b_death_surface();
         }
+        death_visual_diag(dead, wanted_now);
     }
 
     fn clear_stream_anchor(&mut self) {
@@ -3987,5 +4050,19 @@ mod tests {
         // Live phase B (after Die or no Resurrect) suppresses the death SpEffects.
         assert!(suppress_death_visuals_state(SPEC_SPECTATE, true));
         assert!(!suppress_death_visuals_state(SPEC_SPECTATE, false));
+    }
+
+    #[test]
+    fn phase_b_surface_check_catches_every_death_word_source() {
+        use super::phase_b_surface_bad;
+        assert!(!phase_b_surface_bad(0, 1, 0, 0, 0, 0));
+        // Any one of the death-active byte, state 0, 172 art, 173 menu, or the two
+        // world-hide flags being wrong was already enough to show 死 / a black screen.
+        assert!(phase_b_surface_bad(1, 1, 0, 0, 0, 0));
+        assert!(phase_b_surface_bad(0, 0, 0, 0, 0, 0));
+        assert!(phase_b_surface_bad(0, 1, 1, 0, 0, 0));
+        assert!(phase_b_surface_bad(0, 1, 0, 1, 0, 0));
+        assert!(phase_b_surface_bad(0, 1, 0, 0, 1, 0));
+        assert!(phase_b_surface_bad(0, 1, 0, 0, 0, 1));
     }
 }
