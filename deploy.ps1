@@ -10,7 +10,7 @@
 # }
 # Short aliases are accepted as keys and as -Unit values:
 #   coop, hpnumbers, fpsunlock, modorganizer, bossdouble
-# Every run also refreshes the human-readable move guide at <repo>\搬运说明.md,
+# Every run also refreshes the human-readable move guide at <repo>\deploy说明.md,
 # listing for each unit where the file comes from and where it goes.
 # Usage:
 #   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output + refresh guide
@@ -272,7 +272,7 @@ foreach ($id in $selected) {
 }
 
 $guideLines = @()
-$guideLines += '# 搬运说明（deploy.ps1 自动生成，勿手改）'
+$guideLines += '# deploy说明（deploy.ps1 自动生成，勿手改）'
 $guideLines += ''
 $guideLines += ('- 生成时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
 $guideLines += ('- 仓库根：`' + $root + '`')
@@ -307,7 +307,7 @@ $guideLines += '2. 手动搬：按上表「从哪搬」复制到「搬到哪」�
 $guideLines += '3. 目标路径来自仓库根的 `deploy.local.json`（未跟踪，不进 git）；某行显示「未配置目标」时，在 `deploy.local.json` 里补对应 key。'
 $guideLines += '4. 每次运行 `deploy.ps1` 都会重新生成本文件；只想刷新说明不搬文件，加 `-Guide`。'
 $guideLines += ''
-$guidePath = Join-Path $root '搬运说明.md'
+$guidePath = Join-Path $root 'deploy说明.md'
 try {
     [System.IO.File]::WriteAllText($guidePath, (($guideLines -join "`n") + "`n"), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ("guide: {0}" -f $guidePath)
