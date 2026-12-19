@@ -3,7 +3,7 @@
 land.ps1 - finish one update in one command (local only, never pushes).
 
 What it does:
-  1. validate arguments and unit;
+  1. validate arguments and unit (single-line, no pipe in Summary, no drive-letter absolute paths);
   2. for -Release: write unit CHANGELOG top section and update plugins.lock.json
      (coop must already have MOD_VERSION bumped, and the tag must not exist);
   3. run check-all.ps1 (on failure restore release file edits);
@@ -92,22 +92,21 @@ function Write-LandDoc($lockObj) {
         $lines += '| --- | --- | --- |'
         $lines += '| `-Unit` | 是 | 单元 id（见文末表格），或 `docs` 表示只改文档/容器级内容 |'
         $lines += '| `-Type` | 否 | 普通改动类型：`feat` / `fix` / `docs` / `chore` / `refactor` / `test` / `perf`，默认 `feat` |'
-        $lines += '| `-Summary` | 是 | 这次改了什么；只能一行，不能含竖线字符 |'
-        $lines += '| `-Why` | 是 | 为什么改；只能一行 |'
-        $lines += '| `-Verified` | 是 | 怎么验证的；只能一行 |'
+        $lines += '| `-Summary` | 是 | 这次改了什么；只能一行，不能含竖线字符，不能含带盘符的绝对路径 |'
+        $lines += '| `-Why` | 是 | 为什么改；只能一行，不能含带盘符的绝对路径 |'
+        $lines += '| `-Verified` | 是 | 怎么验证的；只能一行，不能含带盘符的绝对路径 |'
         $lines += '| `-Release` | 否 | 发版本，需同时给 `-Version`；只能用于 authored / assets 单元（`docs` 和 vendored 不能发版） |'
         $lines += '| `-Version` | 随 -Release | 版本号，如 `0.2.0` 或 `1.3.7-beta`；`coop` 要求 `crates\coop-dll\src\ui.rs` 里的 `MOD_VERSION` 已等于它 |'
         $lines += '| `-DryRun` | 否 | 只打印会做什么，不改文件、不提交、不打 tag |'
         $lines += ''
         $lines += '## 它按顺序做什么'
         $lines += ''
-        $lines += '1. 校验参数和单元（Summary / Why / Verified 必须非空、单行，Summary 不能含竖线字符）'
+        $lines += '1. 校验参数和单元（Summary / Why / Verified 必须非空、单行、不能含带盘符的绝对路径，Summary 不能含竖线字符）'
         $lines += '2. 发版时：校验 `MOD_VERSION`（仅 coop）、tag 不能已存在、CHANGELOG 不能已有该版本小节；写 `<单元>/CHANGELOG.md` 顶部小节并更新 `plugins.lock.json` 的 version'
         $lines += '3. 跑 `check-all.ps1` 第一道门禁（失败自动还原第 2 步写的 CHANGELOG / plugins.lock.json 并中止）'
         $lines += '4. `git add -A` + `git commit`（仅本地）：把工作区所有未被忽略的改动都提交'
         $lines += '5. 跑 `make-recent.ps1` 刷新最近变更块和变更索引 → 有变化就 `git commit --amend --no-edit` 折进同一个提交 → 再跑 `make-recent.ps1 -Check` 复查'
-        $lines += '6. 再跑一次 `check-all.ps1`（amend 后复查）'
-        $lines += '7. 发版时 `git tag -a` 打本地注释 tag（coop 用 `v<版本>`，其他用 `<单元>/v<版本>`）'
+        $lines += '6. 发版时 `git tag -a` 打本地注释 tag（coop 用 `v<版本>`，其他用 `<单元>/v<版本>`）'
         $lines += ''
         $lines += '## 提交信息长什么样'
         $lines += ''
@@ -136,11 +135,18 @@ function Write-LandDoc($lockObj) {
     } catch { }
 }
 
+$absRx = [regex]'(?<![A-Za-z0-9+._%-])[A-Za-z]:[\\/]'
 foreach ($pair in @(@('Summary', $Summary), @('Why', $Why), @('Verified', $Verified))) {
     $name = $pair[0]
     $val = [string]$pair[1]
     if ($val.Trim() -eq '') { throw "$name must not be empty" }
     if ($val.Contains("`n") -or $val.Contains("`r")) { throw "$name must be a single line" }
+    $m = $absRx.Match($val)
+    if ($m.Success) {
+        $tok = ($val.Substring($m.Index) -split '\s+')[0]
+        if ($tok.Length -gt 60) { $tok = $tok.Substring(0, 60) }
+        throw "$name must not contain a drive-letter absolute path ('$tok'); use a relative path or placeholder"
+    }
 }
 $Summary = $Summary.Trim()
 $Why = $Why.Trim()
@@ -304,7 +310,6 @@ if ($derivedDirty.Count -gt 0) {
 }
 & (Join-Path $root 'make-recent.ps1') -Check | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'make-recent.ps1 -Check failed after amend' }
-Invoke-Gate 'after amending generated docs'
 
 if ($Release) {
     & git -C $root tag -a $tag -m $tag
