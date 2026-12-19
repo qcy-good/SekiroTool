@@ -12,6 +12,7 @@
 //! startup buffs no longer push out a mid-fight firecracker, and each line carries
 //! `me <entity>` to see whether the source was our own player.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -224,6 +225,158 @@ fn is_firecracker(id: i32) -> bool {
     FIRECRACKER_IDS.contains(&id)
 }
 
+/// v1.3.7.30: MENU_PARAM_ST.player_danger_sp (row 0 = 35): the SpEffect the game
+/// puts on the player who is being warned about a perilous attack. The host sees the
+/// warning for its own player; a warning meant for a client lands on that client's
+/// proxy chr on the host (or on the wrong local player), so relay it to the owner.
+pub const PTYPE_DANGER: u32 = 0xAF64;
+const DANGER_SP: i32 = 35;
+static DANGER_OUTBOX: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+static DANGER_LOGS: AtomicU32 = AtomicU32::new(0);
+
+fn note_danger(chr: usize, source: usize, action: &str, extra: &str) {
+    let n = DANGER_LOGS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n > 96 {
+        return;
+    }
+    let me = game::player().map_or(0, |p| p.0);
+    let target = if me != 0 && chr == me {
+        "ME".to_string()
+    } else if let Some(peer) = crate::native::peer_of_chr(chr) {
+        format!("proxy(peer {})", peer.slot())
+    } else if let Some(ent) = game::Chr(chr).entity_id() {
+        format!("chr({ent})")
+    } else {
+        format!("ptr({chr:#x})")
+    };
+    let src = game::Chr(source).entity_id().map_or("ptr".to_string(), |e| format!("chr({e})"));
+    log::line(&format!(
+        "enemyfx: danger sp 35 {action}: target {target} src {src} {extra} host role {} (#{n})",
+        crate::nsession::is_host_now()
+    ));
+}
+
+/// Which player a host-owned boss is currently locked onto: Some(0) = host player,
+/// Some(slot) = a client slot, None = not a boss / no chr target.
+fn boss_target_slot(source: usize, me: usize) -> Option<u8> {
+    if source < 0x10000 || me == 0 {
+        return None;
+    }
+    let ent = game::Chr(source).entity_id()?;
+    if !crate::livesync::is_local_boss_body(ent) {
+        return None;
+    }
+    let nid = crate::netai::net_id(game::Chr(source))?;
+    let e = crate::netai::entry(nid)?;
+    let mode = game::read::<i32>(e.behavior + crate::netai::BEH_TARGET_MODE)?;
+    if mode != crate::netai::TARGET_CHR {
+        return None;
+    }
+    let target_nid = game::read::<i32>(e.behavior + crate::netai::BEH_TARGET)? as u32 & 0xFFFF;
+    let my_nid = crate::netai::net_id_of(game::Chr(me)).unwrap_or(0) as u32;
+    if target_nid == my_nid {
+        return Some(0);
+    }
+    if (0xA001..=0xA005).contains(&target_nid) {
+        return Some((target_nid - 0xA000) as u8);
+    }
+    None
+}
+
+fn queue_danger(slot: u8) {
+    if slot == 0 || slot >= crate::peers::MAX_PLAYERS as u8 {
+        return;
+    }
+    if let Ok(mut q) = DANGER_OUTBOX.lock() {
+        if q.len() >= 16 {
+            q.pop_front();
+        }
+        q.push_back(slot);
+    }
+}
+
+/// net.rs: targeted DANGER packets for peers that currently want raw packets.
+pub fn take_outbound(forward: bool) -> Vec<(u8, Vec<u8>)> {
+    if !forward {
+        return Vec::new();
+    }
+    let Ok(mut q) = DANGER_OUTBOX.lock() else { return Vec::new() };
+    q.drain(..).map(|slot| (slot, vec![b'D'])).collect()
+}
+
+/// net.rs: a peer's raw DANGER notification. Only the host sends it, only to the
+/// client whose player the boss is locked on.
+pub fn on_raw(from: crate::peers::PeerId, ptype: u32, data: &[u8]) -> bool {
+    if ptype != PTYPE_DANGER {
+        return false;
+    }
+    let _ = std::panic::catch_unwind(|| {
+        if data.first() != Some(&b'D') || crate::nsession::is_host_now() {
+            return;
+        }
+        let me = game::player().map_or(0, |p| p.0);
+        let ret = apply_danger_local();
+        note_danger(me, 0, &format!("relayed from peer {} -> apply", from.slot()), &format!("ret {ret}"));
+    });
+    true
+}
+
+fn apply_danger_local() -> u8 {
+    let me = game::player().map_or(0, |p| p.0);
+    let t = CORE_TRAMP.load(Ordering::Acquire);
+    if me == 0 || t == 0 {
+        return 0;
+    }
+    let f: ApplyCoreFn = unsafe { std::mem::transmute(t) };
+    f(me, DANGER_SP, 0, me, 0, 0, 0, 1.0, 0, 0, 0)
+}
+
+/// true = do not run the original core add for this call (host warning meant for a
+/// client, or a client's local boss mirror warning; the host sends the one that counts).
+fn route_danger(chr: usize, source: usize) -> bool {
+    if source == 0 {
+        return false;
+    }
+    let me = game::player().map_or(0, |p| p.0);
+    if me == 0 {
+        return false;
+    }
+    if crate::nsession::is_host_now() {
+        let src_boss = game::Chr(source).entity_id().is_some_and(crate::livesync::is_local_boss_body);
+        let target_slot = if src_boss { boss_target_slot(source, me) } else { None };
+        if chr == me {
+            if let Some(slot) = target_slot.filter(|&s| s != 0) {
+                queue_danger(slot);
+                note_danger(chr, source, "host blocked local 35 + queued peer", &format!("boss slot {slot}"));
+                return true;
+            }
+            note_danger(chr, source, "host allowed local 35", &format!("boss slot {target_slot:?}"));
+            return false;
+        }
+        if let Some(peer) = crate::native::peer_of_chr(chr) {
+            let slot = peer.slot();
+            let same = target_slot == Some(slot);
+            if same || target_slot.is_none() {
+                queue_danger(slot);
+            }
+            note_danger(chr, source, "host saw proxy 35 + queued owner", &format!("peer slot {slot}, boss slot {target_slot:?}"));
+            return true;
+        }
+        note_danger(chr, source, "host saw other target 35", &format!("boss slot {target_slot:?}"));
+        return false;
+    }
+    // Client: the local boss mirror's attack timeline can raise 35 on our player even
+    // when the authoritative host boss is locked on the host. The host sends the real one.
+    if chr == me {
+        let src_boss = game::Chr(source).entity_id().is_some_and(crate::livesync::is_local_boss_body);
+        if src_boss {
+            note_danger(chr, source, "client suppressed local boss 35 (host decides)", "");
+            return true;
+        }
+    }
+    false
+}
+
 type ApplyCoreFn = extern "C" fn(usize, i32, usize, usize, u8, u8, usize, f32, u8, i32, u8) -> u8;
 type ApplyOuterFn = extern "C" fn(usize, i32, usize, u8, u8, *const [f32; 4], f32, u8, i32, u8) -> u8;
 
@@ -298,26 +451,38 @@ extern "C" fn core_detour(
         }
         return 0;
     }
-    let mut ret = f_orig(chr, id, r8, r9, a, b, vec4, f, c, d, e);
-    // v1.3.7.29: a client's firecracker reaches the host as a core-add from the remote
-    // proxy chr; the game returns 0 for that source. Re-apply the exact same effect on
-    // the host-owned boss with our own player as source so the stun is authoritative.
-    if ret == 0 && is_firecracker(id) && crate::nsession::is_host_now() {
+    if id == DANGER_SP && route_danger(chr, r9) {
+        return 0;
+    }
+    // v1.3.7.30: v1.3.7.29 retried after a ret 0 call, but the boss still did not
+    // stagger. Swap the remote proxy source for the host player BEFORE the single
+    // core add (same as the host's own firecracker) instead of calling twice.
+    let mut src = r9;
+    if is_firecracker(id) && crate::nsession::is_host_now() {
         let me = game::player().map_or(0, |p| p.0);
         let boss = game::Chr(chr).entity_id().is_some_and(crate::livesync::is_local_boss_body);
         if me != 0 && r9 != me && boss {
-            let retry = f_orig(chr, id, r8, me, a, b, vec4, f, c, d, e);
+            src = me;
             let n = FIRECRACKER_RETRIES.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 16 {
                 let entity = game::Chr(chr).entity_id().unwrap_or(-1);
                 log::line(&format!(
-                    "enemyfx: remote firecracker id {id} on boss {entity} ret 0 with remote source; retried with ME -> ret {retry} (#{n})"
+                    "enemyfx: remote firecracker id {id} on boss {entity}: source swapped remote -> ME before core add (#{n})"
                 ));
             }
-            ret = retry;
         }
     }
-    let _ = std::panic::catch_unwind(|| note_effect("core", chr, id, r8, r9, a, b, vec4, f, c, d, e, ret));
+    let ret = f_orig(chr, id, r8, src, a, b, vec4, f, c, d, e);
+    if is_firecracker(id) && crate::nsession::is_host_now() && src != r9 {
+        let n = FIRECRACKER_RETRIES.load(Ordering::Relaxed);
+        if n <= 16 {
+            let entity = game::Chr(chr).entity_id().unwrap_or(-1);
+            log::line(&format!(
+                "enemyfx: remote firecracker id {id} on boss {entity} core add with ME source -> ret {ret} (#{n})"
+            ));
+        }
+    }
+    let _ = std::panic::catch_unwind(|| note_effect("core", chr, id, r8, src, a, b, vec4, f, c, d, e, ret));
     ret
 }
 
