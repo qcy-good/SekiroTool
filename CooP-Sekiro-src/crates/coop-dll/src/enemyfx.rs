@@ -343,10 +343,11 @@ pub fn tick() {
         let sp = crate::statelog::sp_ids(c.chr);
         let has = sp.contains(&c.id);
         let fc: Vec<i32> = sp.iter().copied().filter(|x| (104000..=104999).contains(x)).collect();
+        let anim = crate::anim::Probe::default().current(game::Chr(c.chr));
         if FC_CHECK_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
             log::line(&format!(
-                "enemyfx: firecracker check +{}ms: entity {} id {} chr {:#x} sp_has {} fc_sp {:?} (swapped {})",
-                c.delay_ms, c.entity, c.id, c.chr, has, fc, c.swapped
+                "enemyfx: firecracker check +{}ms: entity {} id {} chr {:#x} sp_has {} fc_sp {:?} anim {:?} (swapped {})",
+                c.delay_ms, c.entity, c.id, c.chr, has, fc, anim, c.swapped
             ));
         }
     }
@@ -617,6 +618,18 @@ extern "C" fn core_detour(
             log::line(&format!(
                 "enemyfx: remote firecracker id {id} on boss {entity} core add with ME source -> ret {ret} (#{n})"
             ));
+        }
+        // v1.3.7.33: 104030 applies cleanly now but is gone by +700 ms and the boss still
+        // does not stagger (live 20:55). Freeze the authoritative body's AI briefly so the
+        // client's firecracker has a real stagger window; skip finished corpses.
+        if id == 104030 && ret != 0 {
+            let boss = game::Chr(chr);
+            if boss.entity_id().is_some_and(crate::livesync::is_local_boss_body)
+                && crate::posture::lives(boss).is_none_or(|l| l > 0)
+                && let Some(net) = crate::netai::net_id(boss)
+            {
+                crate::nsession::dblock::hold_boss_stagger(net, crate::nsession::dblock::STAGGER_HOLD_MS);
+            }
         }
     }
     let _ = std::panic::catch_unwind(|| note_effect("core", chr, id, r8, src, a, b, vec4, f, c, d, e, ret));

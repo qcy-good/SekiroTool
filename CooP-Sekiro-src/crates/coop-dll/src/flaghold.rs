@@ -73,8 +73,23 @@ fn alive_body(enc: &'static Encounter) -> Option<(i32, i32)> {
     // Live 2026-12-10 10:59:55: only `final_entities` was counted, so the friend's 9302 came
     // through while our own copy stood at HP 1 and the game paid the reward 9 s before our own
     // fight ended (the banner and gauge-off followed our deathblow at 11:00:10).
-    let mut bodies: Vec<(i32, Option<i32>)> =
-        enc.final_entities.iter().map(|&e| (e, crate::game::chr_by_entity_id(e).and_then(|c| c.hp()))).collect();
+    // v1.3.7.33: the fight's last bodies get the same HP-1 / lives-0 finished-copy rule as
+    // stand-ins. Live 2026-12-19 20:55: host's final entity 1110801 was at HP 1 / lives 0
+    // (the client's deathblow had landed and the body was the finished corpse) while the
+    // client's defeat flag 9303 arrived; `standing_body` only looked at HP > 0 and held
+    // 9303, then the 20 s spectate victory warp loaded a new screen and dropped it, so
+    // the host paid the forwarded items but never ran the native boss-defeat script
+    // (Bloodsmoke Ninjutsu stayed locked). Apply stand_in_standing to final entities too.
+    let mut bodies: Vec<(i32, Option<i32>)> = enc
+        .final_entities
+        .iter()
+        .map(|&e| {
+            let c = crate::game::chr_by_entity_id(e);
+            let hp = c.and_then(|c| c.hp());
+            let lives = c.and_then(crate::posture::lives);
+            (e, stand_in_standing(hp, lives))
+        })
+        .collect();
     for (copy, e) in bosses::stand_ins() {
         if std::ptr::eq(e, enc)
             && let Some(c) = crate::game::chr_by_entity_id(copy)
