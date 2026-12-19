@@ -29,7 +29,7 @@
 ## 已接入仓库流程
 
 - 台账与部署：`plugins.lock.json`（单元 id `modorganizer`）、`deploy.ps1`、`check-all.ps1`、`land.ps1` 均已接入；改完用 `land.ps1 -Unit modorganizer ...` 本地提交
-- 单元交接页：`docs\handover\SekiroModOrganizer\单元交接页.md`
+- 单元交接文档：`docs\handover\SekiroModOrganizer\单元交接文档.md`
 - 旧状态目录兼容：只读沿用 `%LOCALAPPDATA%\SekiroTool\存档管理`、`%LOCALAPPDATA%\SekiroTool\模组启动` 里的首次设置，不写旧目录
 - 后续可做：界面重设计（当前沿用原启动器的观感）
 
