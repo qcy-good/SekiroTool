@@ -262,6 +262,7 @@ struct FcCheck {
 }
 static FC_CHECKS: Mutex<Vec<FcCheck>> = Mutex::new(Vec::new());
 static FC_CHECK_LOGS: AtomicU32 = AtomicU32::new(0);
+static FC_ANIM_PLAYS: AtomicU32 = AtomicU32::new(0);
 
 /// Frame task: direct SpEffect-35 watch on our own player plus the delayed firecracker
 /// list checks queued by `core_detour`.
@@ -597,6 +598,22 @@ extern "C" fn core_detour(
     if is_firecracker(id) {
         let entity = game::Chr(chr).entity_id().unwrap_or(-1);
         let swapped = src != r9;
+        // v1.3.7.36: host's own 104030 firecracker makes the boss play the native
+        // hit-reaction animation (anim 20110 on both 1110800 and 1400473 in the
+        // 22:36/21:58 logs). The remote 104030 lands (SpEffect ret 1) but never
+        // starts that behavior, so the boss keeps its attack animation. Try raising
+        // the same animation event directly on the authoritative body.
+        if swapped && ret != 0 && id == 104030 && entity > 0
+            && crate::livesync::is_local_boss_body(entity)
+        {
+            let res = crate::anim::play(game::Chr(chr), 20110);
+            let n = FC_ANIM_PLAYS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 32 {
+                log::line(&format!(
+                    "enemyfx: remote firecracker trying native anim 20110 on boss {entity}: {res:?} (#{n})"
+                ));
+            }
+        }
         let sp_now = crate::statelog::sp_ids(chr);
         let has = sp_now.contains(&id);
         let fc: Vec<i32> = sp_now.iter().copied().filter(|x| (104000..=104999).contains(x)).collect();
