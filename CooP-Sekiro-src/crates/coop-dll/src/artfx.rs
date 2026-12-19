@@ -547,11 +547,43 @@ fn serve(ptype: u32, buf: usize, cap: usize) -> i32 {
     0
 }
 
+/// v1.3.7.38: the friend's firecracker bullets on the host (710050 / 710060, record full
+/// ids 107100150 / 107100160) were created owned by the native remote. The damage router
+/// then sees attacker class 2 (remote) and picks action 0: reaction-only, no firecracker
+/// hit reaction; only the SpEffect 104030 lands, so the boss keeps attacking. Re-own
+/// these two bullet records to the host's own player when serving them on the host, so
+/// the bullet explosion takes the local-player hit path (native W_Event20110 reaction,
+/// the same as the host's own firecracker). No auto-attack / HP change is intended: a
+/// firecracker bullet carries no direct HP damage.
+const FIRECRACKER_BULLET_IDS: [i32; 4] = [107100150, 107100160, 710050, 710060];
+static FIRECRACKER_REOWN: AtomicU32 = AtomicU32::new(0);
+static FIRECRACKER_REOWN_LOGS: AtomicU32 = AtomicU32::new(0);
+
+fn firecracker_bullet(id: i32) -> bool {
+    FIRECRACKER_BULLET_IDS.contains(&id)
+}
+
 /// `u8 n, n records`: every record's owner becomes `owner` and its target is cleared
 /// (the sender's lock-on netId means another chr here).
 fn rewrite_records(msg: &mut [u8], owner: u32) {
+    let host_own = if crate::nsession::is_host_now() {
+        net_owner(OWN_HANDLE.load(Ordering::Relaxed))
+    } else {
+        None
+    };
     for r in msg[1..].chunks_exact_mut(REC) {
-        r[REC_OWNER..REC_OWNER + 4].copy_from_slice(&owner.to_le_bytes());
+        let bullet = i32::from_le_bytes(r[REC_BULLET_ID..REC_BULLET_ID + 4].try_into().unwrap_or([0; 4]));
+        let mut use_owner = owner;
+        if firecracker_bullet(bullet) && let Some(local) = host_own {
+            use_owner = local;
+            let n = FIRECRACKER_REOWN.fetch_add(1, Ordering::Relaxed) + 1;
+            if FIRECRACKER_REOWN_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+                log::line(&format!(
+                    "artfx: friend firecracker bullet {bullet} re-owned to the host player ({local:#x}) for the native hit reaction (#{n})"
+                ));
+            }
+        }
+        r[REC_OWNER..REC_OWNER + 4].copy_from_slice(&use_owner.to_le_bytes());
         r[REC_TARGET_NETID..REC_TARGET_NETID + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
         r[REC_TARGET_LOCK] = 0;
     }
