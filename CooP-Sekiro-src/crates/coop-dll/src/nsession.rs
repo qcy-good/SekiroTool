@@ -4618,6 +4618,115 @@ pub(crate) mod dblock {
     static BOSS_DROPS: AtomicU32 = AtomicU32::new(0);
     static BOSS_LOGS: AtomicU32 = AtomicU32::new(0);
     const BOSS_SCAN_MS: u64 = 500;
+    /// v1.3.7.31: shared boss, client deathblow. The friend's type 18 on a boss body is
+    /// still never applied natively (it leaves our copy frozen in the deathblow pose),
+    /// but the authoritative host body must not keep moving through the client's
+    /// deathblow window: the host freezes its own body (FreezeAi) for a few seconds
+    /// after the peer's throw arrives. Released early when the friend's deathblow
+    /// report lands, or at expiry.
+    static BOSS_HOLDS: Mutex<Vec<(u16, Instant)>> = Mutex::new(Vec::new());
+    static BOSS_FROZEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    static BOSS_HOLD_LOGS: AtomicU32 = AtomicU32::new(0);
+    const BOSS_HOLD_MS: u64 = 6000;
+
+    /// Host, shared mode: a peer's type 18 on `net` (boss body). Keep the hold alive;
+    /// `boss_hold_tick` (frame task) freezes the local body while it lasts.
+    pub fn hold_boss_for_peer_throw(net: u16, origin: u8, throw_id: u16) {
+        let until = Instant::now() + Duration::from_millis(BOSS_HOLD_MS);
+        if let Ok(mut holds) = BOSS_HOLDS.try_lock() {
+            if let Some(e) = holds.iter_mut().find(|e| e.0 == net) {
+                e.1 = until;
+            } else {
+                holds.push((net, until));
+            }
+        }
+        if BOSS_HOLD_LOGS.fetch_add(1, Ordering::Relaxed) < 24 {
+            log::line(&format!(
+                "throw: peer {origin}'s throw {throw_id} on shared boss body {net:#x}: host body held for the client deathblow ({} ms max, no native apply)",
+                BOSS_HOLD_MS
+            ));
+        }
+    }
+
+    /// Host, shared mode: the friend's deathblow report landed on this netId; let the
+    /// body go at once (its lives are updated by the same report).
+    pub fn end_boss_hold(net: u16) {
+        let had = if let Ok(mut holds) = BOSS_HOLDS.try_lock() {
+            let before = holds.len();
+            holds.retain(|e| e.0 != net);
+            holds.len() != before
+        } else {
+            false
+        };
+        if let Ok(mut frozen) = BOSS_FROZEN.try_lock()
+            && let Some(i) = frozen.iter().position(|&n| n == net)
+        {
+            let n = frozen.remove(i);
+            if let Some(chr) = boss_chr_by_net(n)
+                && chr.set_freeze_ai(false)
+                && BOSS_HOLD_LOGS.fetch_add(1, Ordering::Relaxed) < 24
+            {
+                log::line(&format!("throw: shared boss body {n:#x} freed (client deathblow report landed)"));
+            }
+            return;
+        }
+        if had && BOSS_HOLD_LOGS.fetch_add(1, Ordering::Relaxed) < 24 {
+            log::line(&format!("throw: shared boss body {net:#x} hold ended (not frozen here)"));
+        }
+    }
+
+    fn boss_chr_by_net(net: u16) -> Option<crate::game::Chr> {
+        for chr in enemy_chrs() {
+            if crate::netai::net_id(chr) == Some(net) {
+                return Some(chr);
+            }
+        }
+        None
+    }
+
+    /// Frame task: apply / release the FreezeAi hold on host-owned shared boss bodies.
+    pub fn boss_hold_tick() {
+        let now = Instant::now();
+        let active: Vec<u16> = match BOSS_HOLDS.try_lock() {
+            Ok(mut holds) => {
+                holds.retain(|e| e.1 > now);
+                holds.iter().map(|e| e.0).collect()
+            }
+            Err(_) => return,
+        };
+        let Ok(mut frozen) = BOSS_FROZEN.try_lock() else { return };
+        // Release first: expired holds and bodies we can no longer find.
+        let mut released: Vec<u16> = Vec::new();
+        for &n in frozen.iter() {
+            if active.contains(&n) {
+                if let Some(chr) = boss_chr_by_net(n) {
+                    chr.set_freeze_ai(true); // enforce every tick (a script may clear it)
+                    continue;
+                }
+            }
+            if let Some(chr) = boss_chr_by_net(n) {
+                chr.set_freeze_ai(false);
+            }
+            released.push(n);
+        }
+        frozen.retain(|n| !released.contains(n));
+        if !released.is_empty() && BOSS_HOLD_LOGS.fetch_add(1, Ordering::Relaxed) < 24 {
+            log::line(&format!("throw: shared boss hold released: {:x?}", released));
+        }
+        for &n in &active {
+            if frozen.contains(&n) {
+                continue;
+            }
+            if let Some(chr) = boss_chr_by_net(n)
+                && chr.set_freeze_ai(true)
+            {
+                frozen.push(n);
+                if BOSS_HOLD_LOGS.fetch_add(1, Ordering::Relaxed) < 24 {
+                    log::line(&format!("throw: shared boss body {n:#x} frozen for the client deathblow (FreezeAi)"));
+                }
+            }
+        }
+    }
 
     /// The netId belongs to a boss body (an encounter member or a learned stand-in). Both
     /// machines have their own body under it, so the cross-player deathblow rules do not
@@ -5038,7 +5147,16 @@ fn on_game(from: u8, t: u8, body: &[u8]) {
             if t == T_THROW && whitelisted(t as u32) {
                 let defender = get_u16(d, THROW_DEFENDER).unwrap_or(NO_NET_ID);
                 if dblock::boss_body_net(defender) {
-                    dblock::boss_throw_dropped(defender, origin, d);
+                    // v1.3.7.31: shared boss mode (`boss_shared = 1`) the host's body is the
+                    // one both players fight. Dropping the peer's throw outright let the host
+                    // body keep walking/attacking through the client's deathblow, which could
+                    // pull the client out of it. Never apply the throw natively (freeze pose),
+                    // but freeze the host body itself for that window instead.
+                    if !dblock::boss_local() && ROLE_HOST.load(Ordering::Relaxed) {
+                        dblock::hold_boss_for_peer_throw(defender, origin, get_u16(d, THROW_ID).unwrap_or(0));
+                    } else {
+                        dblock::boss_throw_dropped(defender, origin, d);
+                    }
                     return;
                 }
             }
@@ -7135,6 +7253,8 @@ pub fn tick(f: &Frame) {
     ME.store(f.peers.me().slot(), Ordering::Relaxed);
     dblock::frame(f.player.0, f.peers);
     dblock::refresh_boss_bodies(crate::game::now_ms());
+    dblock::boss_hold_tick();
+    crate::enemyfx::tick();
     let on = tuning::native_session();
     let mut g = engine();
     if !on {

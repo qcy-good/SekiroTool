@@ -14,7 +14,8 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
 
 use crate::game;
 use crate::hook;
@@ -233,6 +234,59 @@ pub const PTYPE_DANGER: u32 = 0xAF64;
 const DANGER_SP: i32 = 35;
 static DANGER_OUTBOX: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
 static DANGER_LOGS: AtomicU32 = AtomicU32::new(0);
+/// v1.3.7.31: direct watch of the local player's SpEffect list for id 35 (any apply
+/// path, not only the two hooked functions). Logged on every present/absent flip.
+static SP35_LAST: AtomicBool = AtomicBool::new(false);
+static SP35_AT: AtomicU64 = AtomicU64::new(0);
+/// v1.3.7.31: firecracker checks after the core add: does the SpEffect actually stay
+/// in the boss's list (immediate, +200 ms, +700 ms)?
+struct FcCheck {
+    at: Instant,
+    chr: usize,
+    entity: i32,
+    id: i32,
+    delay_ms: u64,
+    swapped: bool,
+}
+static FC_CHECKS: Mutex<Vec<FcCheck>> = Mutex::new(Vec::new());
+static FC_CHECK_LOGS: AtomicU32 = AtomicU32::new(0);
+
+/// Frame task: direct SpEffect-35 watch on our own player plus the delayed firecracker
+/// list checks queued by `core_detour`.
+pub fn tick() {
+    let now_ms = game::now_ms();
+    let at = SP35_AT.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(at) >= 100 {
+        SP35_AT.store(now_ms, Ordering::Relaxed);
+        let has = game::player().is_some_and(|p| crate::statelog::sp_ids(p.0).contains(&DANGER_SP));
+        let prev = SP35_LAST.swap(has, Ordering::Relaxed);
+        if has != prev && DANGER_LOGS.fetch_add(1, Ordering::Relaxed) < 96 {
+            log::line(&format!(
+                "enemyfx: local player SpEffect 35 {} in list (role {})",
+                if has { "present" } else { "gone" },
+                if crate::nsession::is_host_now() { "host" } else { "client" }
+            ));
+        }
+    }
+    let now = Instant::now();
+    let mut due = Vec::new();
+    if let Ok(mut q) = FC_CHECKS.try_lock() {
+        let (keep, fire): (Vec<_>, Vec<_>) = q.drain(..).partition(|c| c.at > now);
+        *q = keep;
+        due = fire;
+    }
+    for c in due {
+        let sp = crate::statelog::sp_ids(c.chr);
+        let has = sp.contains(&c.id);
+        let fc: Vec<i32> = sp.iter().copied().filter(|x| (104000..=104999).contains(x)).collect();
+        if FC_CHECK_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
+            log::line(&format!(
+                "enemyfx: firecracker check +{}ms: entity {} id {} chr {:#x} sp_has {} fc_sp {:?} (swapped {})",
+                c.delay_ms, c.entity, c.id, c.chr, has, fc, c.swapped
+            ));
+        }
+    }
+}
 
 fn note_danger(chr: usize, source: usize, action: &str, extra: &str) {
     let n = DANGER_LOGS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -331,9 +385,10 @@ fn apply_danger_local() -> u8 {
     f(me, DANGER_SP, 0, me, 0, 0, 0, 1.0, 0, 0, 0)
 }
 
-/// true = do not run the original core add for this call (host warning meant for a
+/// true = do not run the original apply for this call (host warning meant for a
 /// client, or a client's local boss mirror warning; the host sends the one that counts).
-fn route_danger(chr: usize, source: usize) -> bool {
+/// `via` = which hooked entry saw it (outer 0x9E9C00 / core 0x9E9D10).
+fn route_danger(chr: usize, source: usize, via: &str) -> bool {
     if source == 0 {
         return false;
     }
@@ -347,10 +402,10 @@ fn route_danger(chr: usize, source: usize) -> bool {
         if chr == me {
             if let Some(slot) = target_slot.filter(|&s| s != 0) {
                 queue_danger(slot);
-                note_danger(chr, source, "host blocked local 35 + queued peer", &format!("boss slot {slot}"));
+                note_danger(chr, source, &format!("{via}: host blocked local 35 + queued peer"), &format!("boss slot {slot}"));
                 return true;
             }
-            note_danger(chr, source, "host allowed local 35", &format!("boss slot {target_slot:?}"));
+            note_danger(chr, source, &format!("{via}: host allowed local 35"), &format!("boss slot {target_slot:?}"));
             return false;
         }
         if let Some(peer) = crate::native::peer_of_chr(chr) {
@@ -359,10 +414,10 @@ fn route_danger(chr: usize, source: usize) -> bool {
             if same || target_slot.is_none() {
                 queue_danger(slot);
             }
-            note_danger(chr, source, "host saw proxy 35 + queued owner", &format!("peer slot {slot}, boss slot {target_slot:?}"));
+            note_danger(chr, source, &format!("{via}: host saw proxy 35 + queued owner"), &format!("peer slot {slot}, boss slot {target_slot:?}"));
             return true;
         }
-        note_danger(chr, source, "host saw other target 35", &format!("boss slot {target_slot:?}"));
+        note_danger(chr, source, &format!("{via}: host saw other target 35"), &format!("boss slot {target_slot:?}"));
         return false;
     }
     // Client: the local boss mirror's attack timeline can raise 35 on our player even
@@ -370,10 +425,11 @@ fn route_danger(chr: usize, source: usize) -> bool {
     if chr == me {
         let src_boss = game::Chr(source).entity_id().is_some_and(crate::livesync::is_local_boss_body);
         if src_boss {
-            note_danger(chr, source, "client suppressed local boss 35 (host decides)", "");
+            note_danger(chr, source, &format!("{via}: client suppressed local boss 35 (host decides)"), "");
             return true;
         }
     }
+    note_danger(chr, source, &format!("{via}: client saw 35 (not suppressed)"), "");
     false
 }
 
@@ -451,7 +507,7 @@ extern "C" fn core_detour(
         }
         return 0;
     }
-    if id == DANGER_SP && route_danger(chr, r9) {
+    if id == DANGER_SP && route_danger(chr, r9, "core") {
         return 0;
     }
     // v1.3.7.30: v1.3.7.29 retried after a ret 0 call, but the boss still did not
@@ -473,6 +529,23 @@ extern "C" fn core_detour(
         }
     }
     let ret = f_orig(chr, id, r8, src, a, b, vec4, f, c, d, e);
+    if is_firecracker(id) {
+        let entity = game::Chr(chr).entity_id().unwrap_or(-1);
+        let swapped = src != r9;
+        let sp_now = crate::statelog::sp_ids(chr);
+        let has = sp_now.contains(&id);
+        let fc: Vec<i32> = sp_now.iter().copied().filter(|x| (104000..=104999).contains(x)).collect();
+        if FC_CHECK_LOGS.fetch_add(1, Ordering::Relaxed) < 48 {
+            log::line(&format!(
+                "enemyfx: firecracker after core: entity {entity} id {id} ret {ret} swapped {swapped} sp_has {has} fc_sp {fc:?} role {}",
+                if crate::nsession::is_host_now() { "host" } else { "client" }
+            ));
+        }
+        if entity > 0 && let Ok(mut q) = FC_CHECKS.try_lock() {
+            q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(200), chr, entity, id, delay_ms: 200, swapped });
+            q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(700), chr, entity, id, delay_ms: 700, swapped });
+        }
+    }
     if is_firecracker(id) && crate::nsession::is_host_now() && src != r9 {
         let n = FIRECRACKER_RETRIES.load(Ordering::Relaxed);
         if n <= 16 {
@@ -512,6 +585,9 @@ extern "C" fn outer_detour(
                 "enemyfx: blocked death SpEffect {id} on the outer apply (0x9E9C00) during phase B spectate (total {n})"
             ));
         }
+        return 0;
+    }
+    if id == DANGER_SP && route_danger(chr, source, "outer") {
         return 0;
     }
     let f_orig: ApplyOuterFn = unsafe { std::mem::transmute(t) };

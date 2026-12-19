@@ -495,6 +495,13 @@ impl Enemies {
                 self.posture.skip_deathblows(from, r.id, r.deathblows);
             }
             let db_new = self.posture.new_deathblows(from, &r);
+            if db_new > 0
+                && let Some(nid) = crate::netai::net_id(chr).or_else(|| crate::netai::net_id_of(chr))
+            {
+                // v1.3.7.31: the friend's deathblow landed on the shared boss; stop
+                // freezing our body for it at once (the lives update is in host_apply).
+                crate::nsession::dblock::end_boss_hold(nid);
+            }
             if db_new > 0 && self.boss_shared.logs < 20 {
                 self.boss_shared.logs += 1;
                 log::line(&format!(
@@ -1618,11 +1625,16 @@ impl Enemies {
         };
 
         let mut bits = 0;
-        if let Some(m) = ai.movement.take()
-            && netai::write_record(t.movement, &m)
-        {
-            bits |= netai::F_MOVE_PENDING;
-            st.moves_written += 1;
+        if let Some(m) = ai.movement.take() {
+            // v1.3.7.31: the same as the behavior record below: while our own throw /
+            // deathblow plays on this chr, the throw drives its position too. Writing the
+            // host's movement over it kept dragging the mirror out of the deathblow.
+            if throw_active(chr) {
+                // dropped, not kept: the next frame carries a fresh host record
+            } else if netai::write_record(t.movement, &m) {
+                bits |= netai::F_MOVE_PENDING;
+                st.moves_written += 1;
+            }
         }
         if let Some(mut b) = ai.behavior.take() {
             // v8.30: a throw / deathblow playing on this chr owns the behavior record (the
