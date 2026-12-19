@@ -12,7 +12,8 @@
 #   coop, hpnumbers, fpsunlock, modorganizer, bossdouble
 # Every run also refreshes the human-readable move guide at <repo>\deploy说明.md.
 # The guide always lists ALL units: units picked for this run show what this run did
-# (已搬运 rows carry the time), the rest are only probed read-only (no copy).
+# (已搬运 / 已是最新 rows carry the time; 已是最新 uses the last deploy time from local
+# deploy.state.json), the rest are only probed read-only (no copy).
 # Usage:
 #   pwsh -NoProfile -File .\deploy.ps1                 # all units that have a built output + refresh guide
 #   pwsh -NoProfile -File .\deploy.ps1 -Unit coop      # one unit + refresh guide
@@ -96,6 +97,24 @@ if (Test-Path -LiteralPath $cfgPath) {
     }
 }
 
+# Last successful deploy time per unit, local only (deploy.state.json, not tracked).
+$statePath = Join-Path $root 'deploy.state.json'
+$deployState = @{}
+if (Test-Path -LiteralPath $statePath) {
+    try {
+        $stateObj = Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($sp in $stateObj.PSObject.Properties) {
+            if ($sp.Value) { $deployState[$sp.Name] = [string]$sp.Value }
+        }
+    } catch {
+        Write-Host ("invalid deploy.state.json (ignored): " + $_.Exception.Message)
+    }
+}
+$stateDirty = $false
+function LastDeployTag([string]$Id) {
+    if ($deployState.ContainsKey($Id)) { return ('上次搬运 ' + $deployState[$Id]) }
+    return '上次搬运时间未知'
+}
 function Get-DeployTarget {
     param([string]$Id, $UnitDef, [switch]$NoOverride)
     if ($DeployDir -and -not $NoOverride) { return $DeployDir.Trim().Trim('"') }
@@ -233,7 +252,7 @@ foreach ($id in $allIds) {
             }
         }
         if ($changed.Count -eq 0) {
-            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '已是最新' }
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已是最新（' + (LastDeployTag $id) + '）') }
             if ($inScope) { Write-Host ("[{0}] up to date: {1}" -f $id, $target); $same++ }
             continue
         }
@@ -284,7 +303,9 @@ foreach ($id in $allIds) {
             $failed++
             continue
         }
-        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ("已搬运（更新 {0}/{1} 个文件；{2}）" -f $changed.Count, $srcFiles.Count, (Get-Date -Format $stampFmt)) }
+        $stamp = Get-Date -Format $stampFmt
+        $deployState[$id] = $stamp; $stateDirty = $true
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ("已搬运（更新 {0}/{1} 个文件；{2}）" -f $changed.Count, $srcFiles.Count, $stamp) }
         Write-Host ("[{0}] deployed: {1} ({2} file(s), {3} updated)" -f $id, $target, $srcFiles.Count, $changed.Count)
         $deployed++
         continue
@@ -314,7 +335,7 @@ foreach ($id in $allIds) {
         try { $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash } catch { $dstUnreadable = $true }
     }
     if ($srcHash -eq $dstHash) {
-        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '已是最新' }
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已是最新（' + (LastDeployTag $id) + '）') }
         if ($inScope) { Write-Host ("[{0}] up to date: {1}" -f $id, $dst); $same++ }
         continue
     }
@@ -349,7 +370,9 @@ foreach ($id in $allIds) {
         $failed++
         continue
     }
-    $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已搬运（{0}）' -f (Get-Date -Format $stampFmt)) }
+    $stamp = Get-Date -Format $stampFmt
+    $deployState[$id] = $stamp; $stateDirty = $true
+    $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已搬运（{0}）' -f $stamp) }
     Write-Host ("[{0}] deployed: {1} ({2} bytes, sha256 {3})" -f $id, $dst, (Get-Item -LiteralPath $dst).Length, $newHash)
     $deployed++
 }
@@ -393,7 +416,7 @@ $guideLines += '   ```'
 $guideLines += ''
 $guideLines += '2. 手动搬：按上表「从哪搬」复制到「搬到哪」；目录型单元同步整个目录，只补/覆盖，不删目标里多出的文件。'
 $guideLines += '3. 目标路径来自仓库根的 `deploy.local.json`（未跟踪，不进 git）；某行显示「未配置目标」时，在 `deploy.local.json` 里补对应 key。'
-$guideLines += '4. 每次运行 `deploy.ps1` 都会重新生成本文件，表格始终列出全部单元：本次选中的按实际操作显示（`已搬运` 后面带时间），未选中的只读核对状态、不搬运；只想刷新说明不搬文件，加 `-Guide`。'
+$guideLines += '4. 每次运行 `deploy.ps1` 都会重新生成本文件，表格始终列出全部单元：本次选中的按实际操作显示，未选中的只读核对状态、不搬运；`已搬运` 和 `已是最新` 后面都带时间（`已是最新` 的是上次搬运时间，记在本机 `deploy.state.json`，不进 git）；只想刷新说明不搬文件，加 `-Guide`。'
 $guideLines += ''
 $guidePath = Join-Path $root 'deploy说明.md'
 try {
@@ -402,6 +425,16 @@ try {
 } catch {
     Write-Host ("failed to write guide: " + $_.Exception.Message)
     $failed++
+}
+if ($stateDirty) {
+    try {
+        $orderedState = [ordered]@{}
+        foreach ($sid in $allIds) { if ($deployState.ContainsKey($sid)) { $orderedState[$sid] = $deployState[$sid] } }
+        [System.IO.File]::WriteAllText($statePath, (($orderedState | ConvertTo-Json) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        Write-Host ("failed to write deploy.state.json: " + $_.Exception.Message)
+        $failed++
+    }
 }
 }
 Write-Host ("summary: deployed={0} up-to-date={1} skipped={2} would-deploy={3} failed={4}" -f $deployed, $same, $skipped, $would, $failed)
