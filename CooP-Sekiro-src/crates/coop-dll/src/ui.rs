@@ -270,7 +270,7 @@ fn post(f: impl FnOnce(&mut Commands)) {
 /// restoring the live world after choosing Die (173 alone left the art on screen); log
 /// type-70 target rewrites per enemy netId (distinct tuples, parse failures) and add the
 /// active NetAIManipulator target to the boss aggro diagnostic on both host and client.
-pub const MOD_VERSION: &str = "1.3.7.31";
+pub const MOD_VERSION: &str = "1.3.7.32";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 /// Nameplate: full opacity up to this distance, then slowly lighter.

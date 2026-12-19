@@ -239,6 +239,18 @@ pub fn peer_of_chr(chr: usize) -> Option<PeerId> {
     PEER_CHR.iter().position(|a| a.load(Ordering::Acquire) == chr).and_then(|i| PeerId::new(i as u8))
 }
 
+/// v1.3.7.32: (slot, chr) of every live native remote proxy (enemyfx polls their SpEffects).
+pub fn remote_chrs() -> Vec<(u8, usize)> {
+    PEER_CHR
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| {
+            let c = a.load(Ordering::Acquire);
+            (c != 0).then(|| PeerId::new(i as u8).map(|p| (p.slot(), c))).flatten()
+        })
+        .collect()
+}
+
 fn recv_active(i: usize) -> bool {
     i < MAX_PLAYERS && RECV_ACTIVE.load(Ordering::Relaxed) & (1 << i) != 0
 }

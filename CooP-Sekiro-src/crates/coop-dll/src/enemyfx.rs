@@ -219,7 +219,12 @@ static OUTER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 /// ret 0`. The core add rejects a remote-chr source, so the stun never lands on the
 /// authoritative boss. Re-run the same core add with the host player as source (the
 /// call the host's own firecracker uses, ret 1).
-const FIRECRACKER_IDS: [i32; 4] = [104010, 104011, 104012, 104015];
+/// v1.3.7.32: 104030 is the firecracker effect that actually lands on the boss in the
+/// host's own log (`id 104030 ret 1` with source ME), while the client's remote 104030
+/// arrived with the client's proxy as source and got `ret 0` (host log 20:34: 1797683722
+/// entity 1400473 / 1110800 `id 104030 ret 0 (source ... is_me 0)`). The v1.3.7.30/31
+/// swap only matched 104010/104011/104012/104015, so the stun effect itself never landed.
+const FIRECRACKER_IDS: [i32; 5] = [104010, 104011, 104012, 104015, 104030];
 static FIRECRACKER_RETRIES: AtomicU32 = AtomicU32::new(0);
 
 fn is_firecracker(id: i32) -> bool {
@@ -238,6 +243,13 @@ static DANGER_LOGS: AtomicU32 = AtomicU32::new(0);
 /// path, not only the two hooked functions). Logged on every present/absent flip.
 static SP35_LAST: AtomicBool = AtomicBool::new(false);
 static SP35_AT: AtomicU64 = AtomicU64::new(0);
+/// v1.3.7.32: SpEffect 35 is not necessarily applied to our own player through the two
+/// hooked functions (the v1.3.7.31 log had zero hits and zero list entries on both
+/// machines). Poll every player proxy and every local boss body as well, and relay a
+/// proxy's 35 to its owner so the client can see whether applying 35 shows the 危 icon.
+static SP35_PROXY: Mutex<Vec<(u8, bool)>> = Mutex::new(Vec::new());
+static SP35_OTHER: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+static SP35_OTHER_LOGS: AtomicU32 = AtomicU32::new(0);
 /// v1.3.7.31: firecracker checks after the core add: does the SpEffect actually stay
 /// in the boss's list (immediate, +200 ms, +700 ms)?
 struct FcCheck {
@@ -266,6 +278,58 @@ pub fn tick() {
                 if has { "present" } else { "gone" },
                 if crate::nsession::is_host_now() { "host" } else { "client" }
             ));
+        }
+        let role = if crate::nsession::is_host_now() { "host" } else { "client" };
+        if let Ok(mut seen) = SP35_PROXY.try_lock() {
+            for (slot, chr) in crate::native::remote_chrs() {
+                let has = crate::statelog::sp_ids(chr).contains(&DANGER_SP);
+                let old = seen.iter().find(|&&(s, _)| s == slot).map(|&(_, h)| h).unwrap_or(false);
+                if has == old {
+                    continue;
+                }
+                if let Some(e) = seen.iter_mut().find(|e| e.0 == slot) {
+                    e.1 = has;
+                } else {
+                    seen.push((slot, has));
+                }
+                let queued = has && crate::nsession::is_host_now();
+                if queued {
+                    queue_danger(slot);
+                }
+                if SP35_OTHER_LOGS.fetch_add(1, Ordering::Relaxed) < 96 {
+                    log::line(&format!(
+                        "enemyfx: SpEffect 35 {} on proxy(peer {slot}) chr {chr:#x} (role {role}{})",
+                        if has { "present" } else { "gone" },
+                        if queued { ", relayed to its owner" } else { "" }
+                    ));
+                }
+            }
+        }
+        if let Ok(mut seen) = SP35_OTHER.try_lock() {
+            for chr in crate::nsession::enemy_chrs() {
+                let Some(ent) = chr.entity_id() else { continue };
+                if !crate::livesync::is_local_boss_body(ent) {
+                    continue;
+                }
+                let has = crate::statelog::sp_ids(chr.0).contains(&DANGER_SP);
+                let key = format!("boss({ent})");
+                let old = seen.iter().find(|(k, _)| *k == key).map(|(_, h)| *h).unwrap_or(false);
+                if has == old {
+                    continue;
+                }
+                if let Some(e) = seen.iter_mut().find(|(k, _)| *k == key) {
+                    e.1 = has;
+                } else {
+                    seen.push((key.clone(), has));
+                }
+                if SP35_OTHER_LOGS.fetch_add(1, Ordering::Relaxed) < 96 {
+                    log::line(&format!(
+                        "enemyfx: SpEffect 35 {} on {key} chr {:#x} (role {role})",
+                        if has { "present" } else { "gone" },
+                        chr.0
+                    ));
+                }
+            }
         }
     }
     let now = Instant::now();

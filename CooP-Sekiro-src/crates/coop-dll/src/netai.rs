@@ -470,6 +470,19 @@ static DORMANT_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 pub fn dormant_here(id: i32, chr: Chr) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     let Some(n) = read::<i32>(chr.0 + CHR_UPDATE_INTERVAL).filter(|&n| n < 0) else { return false };
+    // v1.3.7.32: the host took this dormant body over through ownfill (live 20:34: host
+    // ownfill `enemy 1110801 (boss) netId 0x1113 ... interval Some(-1): runs here now`),
+    // but the interval stays -1: dormant_here skipped sending NetAI for it, so the
+    // client's copy stayed at its spawn point and the 3rd phase could not be finished.
+    if let Some(nid) = net_id(chr).filter(|&nid| crate::nsession::ownfill::forced(nid)) {
+        static FORCED_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if FORCED_LOGS.fetch_add(1, Relaxed) < 8 {
+            crate::log::line(&format!(
+                "netai host: enemy {id} interval {n} but ownfill runs it here (netId {nid:#x}): host-driven anyway"
+            ));
+        }
+        return false;
+    }
     DORMANT_SKIPS.fetch_add(1, Relaxed);
     if DORMANT_LOGS.fetch_add(1, Relaxed) < 20 {
         crate::log::line(&format!(
