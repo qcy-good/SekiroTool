@@ -33,12 +33,17 @@ $CN_BOSSDOUBLE = ([string]::Join('', [char[]]@(0x5168))) + 'Boss' + ([string]::J
 
 # id -> project (source dir name = default config key), build output, deployed file name
 # Dir = $true means Src is a folder synced into the target folder itself.
+# Blocker = the process(es) that actually hold THIS unit's target file(s) while running:
+# the game loads the native mods; the mod organizer is only locked against updating its
+# own exe. A unit is blocked by its own Blocker and by a target file that is really in
+# use right now, never by another unit's process (2026-12-19: having SekiroModOrganizer
+# open blocked deploying sekiro_coop.dll, which it never touches).
 $units = [ordered]@{
-    coop        = @{ Project = 'CooP-Sekiro-src';        Src = 'CooP-Sekiro-src\target\release\sekiro_coop.dll';        Name = 'sekiro_coop.dll' }
-    hpnumbers   = @{ Project = 'SekiroHpNumbers';        Src = 'SekiroHpNumbers\build\SekiroHpNumbers.dll';             Name = 'SekiroHpNumbers.dll' }
-    fpsunlock   = @{ Project = 'FPSUnlock-src';          Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';                Name = 'SekiroFPSUnlock.dll' }
-    modorganizer = @{ Project = 'SekiroModOrganizer';   Src = 'SekiroModOrganizer\SekiroModOrganizer.exe';             Name = 'SekiroModOrganizer.exe' }
-    bossdouble  = @{ Project = $CN_BOSSDOUBLE;           Src = $CN_BOSSDOUBLE;                                          Name = $CN_BOSSDOUBLE; Dir = $true }
+    coop        = @{ Project = 'CooP-Sekiro-src';        Src = 'CooP-Sekiro-src\target\release\sekiro_coop.dll';        Name = 'sekiro_coop.dll';        Blocker = @('sekiro') }
+    hpnumbers   = @{ Project = 'SekiroHpNumbers';        Src = 'SekiroHpNumbers\build\SekiroHpNumbers.dll';             Name = 'SekiroHpNumbers.dll';    Blocker = @('sekiro') }
+    fpsunlock   = @{ Project = 'FPSUnlock-src';          Src = 'FPSUnlock-src\build\d3dcompiler_43.dll';                Name = 'SekiroFPSUnlock.dll';    Blocker = @('sekiro') }
+    modorganizer = @{ Project = 'SekiroModOrganizer';   Src = 'SekiroModOrganizer\SekiroModOrganizer.exe';             Name = 'SekiroModOrganizer.exe'; Blocker = @('SekiroModOrganizer') }
+    bossdouble  = @{ Project = $CN_BOSSDOUBLE;           Src = $CN_BOSSDOUBLE;                                          Name = $CN_BOSSDOUBLE; Dir = $true; Blocker = @() }
 }
 $allIds = @($units.Keys)
 
@@ -102,12 +107,55 @@ function Get-DeployTarget {
     return ''
 }
 
+# A unit's own Blocker processes (see $units) currently running.
 function Get-BlockerNames {
+    param($UnitDef)
     $found = @()
-    foreach ($n in @('sekiro', 'SekiroModOrganizer')) {
-        if (@(Get-Process -Name $n -ErrorAction SilentlyContinue).Count -gt 0) { $found += $n }
+    foreach ($n in @($UnitDef.Blocker)) {
+        if ($n -and @(Get-Process -Name $n -ErrorAction SilentlyContinue).Count -gt 0) { $found += $n }
     }
     return $found
+}
+
+# Target files that cannot be opened for writing right now (held by the game or any other process).
+function Get-LockedTargets {
+    param([string[]]$Targets)
+    $locked = @()
+    foreach ($f in @($Targets)) {
+        if (-not $f -or -not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+        try {
+            $fs = [System.IO.File]::Open($f, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            $fs.Close()
+            $fs.Dispose()
+        } catch {
+            $locked += (Split-Path $f -Leaf)
+        }
+    }
+    return $locked
+}
+
+# Why this unit cannot be deployed right now: null = go ahead. Skips with -Force.
+function Get-DeployBlock {
+    param($UnitDef, [string[]]$Targets)
+    $procs = @(Get-BlockerNames $UnitDef)
+    $locked = @(Get-LockedTargets $Targets)
+    if ($procs.Count -eq 0 -and $locked.Count -eq 0) { return $null }
+    $parts = @()
+    $statuses = @()
+    if ($procs.Count -gt 0) {
+        $t = $procs -join ' / '
+        $parts += ('close ' + $t + ' first')
+        $statuses += ('请先关闭：' + $t)
+    }
+    if ($locked.Count -gt 0) {
+        $t = $locked -join ', '
+        $parts += ('target file in use: ' + $t)
+        $statuses += ('目标文件被占用：' + $t)
+    }
+    return [pscustomobject]@{
+        Status = ('未搬运（' + ($statuses -join '；') + '）')
+        Log = (($parts -join '; ') + ' (or pass -Force)')
+    }
 }
 
 $guideRows = @()
@@ -172,7 +220,9 @@ foreach ($id in $selected) {
                 $df = Get-Item -LiteralPath $dstFile
                 if ($df.Length -eq $f.Length) {
                     $sh = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
-                    $dh = (Get-FileHash -LiteralPath $dstFile -Algorithm SHA256).Hash
+                    # A target held open exclusively cannot even be read: treat it as changed and let the blocker check report it.
+                    $dh = ''
+                    try { $dh = (Get-FileHash -LiteralPath $dstFile -Algorithm SHA256).Hash } catch { $dh = '' }
                     if ($sh -eq $dh) { $sameFile = $true }
                 }
             }
@@ -193,11 +243,10 @@ foreach ($id in $selected) {
             continue
         }
         if (-not $Force) {
-            $blockers = @(Get-BlockerNames)
-            if ($blockers.Count -gt 0) {
-                $blockText = $blockers -join ' / '
-                $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('未搬运（请先关闭：' + $blockText + '）') }
-                Write-Host ("[{0}] blocked: close {1} first (or pass -Force)" -f $id, $blockText)
+            $block = Get-DeployBlock $u @($changed | ForEach-Object { $_.Dst })
+            if ($block) {
+                $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = $block.Status }
+                Write-Host ("[{0}] blocked: {1}" -f $id, $block.Log)
                 $failed++
                 continue
             }
@@ -259,14 +308,19 @@ foreach ($id in $selected) {
 
     $srcHash = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
     $dstHash = ''
-    if (Test-Path -LiteralPath $dst) { $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash }
+    $dstUnreadable = $false
+    if (Test-Path -LiteralPath $dst) {
+        # A target held open exclusively cannot even be read: leave the hash empty so the
+        # blocker check below reports it as in use instead of aborting the whole script.
+        try { $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash } catch { $dstUnreadable = $true }
+    }
     if ($srcHash -eq $dstHash) {
         $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = '已是最新' }
         Write-Host ("[{0}] up to date: {1}" -f $id, $dst)
         $same++
         continue
     }
-    $pendingStatus = if (-not $dstHash) { '待搬运（目标文件不存在）' } else { '待搬运（目标哈希不同）' }
+    $pendingStatus = if ($dstUnreadable) { '待搬运（目标文件被占用）' } elseif (-not $dstHash) { '待搬运（目标文件不存在）' } else { '待搬运（目标哈希不同）' }
     if ($DryRun -or $Guide) {
         $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = $pendingStatus }
         Write-Host ("[{0}] would deploy: {1} -> {2}" -f $id, $src, $dst)
@@ -274,11 +328,10 @@ foreach ($id in $selected) {
         continue
     }
     if (-not $Force) {
-        $blockers = @(Get-BlockerNames)
-        if ($blockers.Count -gt 0) {
-            $blockText = $blockers -join ' / '
-            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('未搬运（请先关闭：' + $blockText + '）') }
-            Write-Host ("[{0}] blocked: close {1} first (or pass -Force)" -f $id, $blockText)
+        $block = Get-DeployBlock $u @($dst)
+        if ($block) {
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = $block.Status }
+            Write-Host ("[{0}] blocked: {1}" -f $id, $block.Log)
             $failed++
             continue
         }
@@ -331,7 +384,7 @@ foreach ($r in $guideRows) {
 $guideLines += ''
 $guideLines += '## 怎么搬'
 $guideLines += ''
-$guideLines += '1. 自动搬：先关掉只狼，在仓库根运行下面的命令（按上表复制并核对 SHA256）：'
+$guideLines += '1. 自动搬：先关掉正在占用目标文件的程序（搬游戏模组时是只狼；更新管理器时是 SekiroModOrganizer 自身），再在仓库根运行下面的命令（按上表复制并核对 SHA256）：'
 $guideLines += ''
 $guideLines += '   ```powershell'
 $guideLines += '   pwsh -NoProfile -File .\deploy.ps1'
