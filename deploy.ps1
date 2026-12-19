@@ -111,8 +111,20 @@ if (Test-Path -LiteralPath $statePath) {
     }
 }
 $stateDirty = $false
-function LastDeployTag([string]$Id) {
+function LastDeployTag([string]$Id, [string]$Path) {
     if ($deployState.ContainsKey($Id)) { return ('上次搬运 ' + $deployState[$Id]) }
+    # No recorded deploy yet: fall back to the target's own modification time.
+    if ($Path -and (Test-Path -LiteralPath $Path)) {
+        $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+        if ($item) {
+            if ($item.PSIsContainer) {
+                $latest = Get-ChildItem -LiteralPath $Path -Recurse -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($latest) { return ('上次搬运 ' + $latest.LastWriteTime.ToString($stampFmt)) }
+            } else {
+                return ('上次搬运 ' + $item.LastWriteTime.ToString($stampFmt))
+            }
+        }
+    }
     return '上次搬运时间未知'
 }
 function Get-DeployTarget {
@@ -252,7 +264,7 @@ foreach ($id in $allIds) {
             }
         }
         if ($changed.Count -eq 0) {
-            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已是最新（' + (LastDeployTag $id) + '）') }
+            $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已是最新（' + (LastDeployTag $id $target) + '）') }
             if ($inScope) { Write-Host ("[{0}] up to date: {1}" -f $id, $target); $same++ }
             continue
         }
@@ -335,7 +347,7 @@ foreach ($id in $allIds) {
         try { $dstHash = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash } catch { $dstUnreadable = $true }
     }
     if ($srcHash -eq $dstHash) {
-        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已是最新（' + (LastDeployTag $id) + '）') }
+        $guideRows += [pscustomobject]@{ Id = $id; From = $fromText; To = $toText; Status = ('已是最新（' + (LastDeployTag $id $dst) + '）') }
         if ($inScope) { Write-Host ("[{0}] up to date: {1}" -f $id, $dst); $same++ }
         continue
     }
@@ -416,7 +428,7 @@ $guideLines += '   ```'
 $guideLines += ''
 $guideLines += '2. 手动搬：按上表「从哪搬」复制到「搬到哪」；目录型单元同步整个目录，只补/覆盖，不删目标里多出的文件。'
 $guideLines += '3. 目标路径来自仓库根的 `deploy.local.json`（未跟踪，不进 git）；某行显示「未配置目标」时，在 `deploy.local.json` 里补对应 key。'
-$guideLines += '4. 每次运行 `deploy.ps1` 都会重新生成本文件，表格始终列出全部单元：本次选中的按实际操作显示，未选中的只读核对状态、不搬运；`已搬运` 和 `已是最新` 后面都带时间（`已是最新` 的是上次搬运时间，记在本机 `deploy.state.json`，不进 git）；只想刷新说明不搬文件，加 `-Guide`。'
+$guideLines += '4. 每次运行 `deploy.ps1` 都会重新生成本文件，表格始终列出全部单元：本次选中的按实际操作显示，未选中的只读核对状态、不搬运；`已搬运` 和 `已是最新` 后面都带时间（`已是最新` 的是上次搬运时间，记在本机 `deploy.state.json`，不进 git，没记录时取目标文件修改时间）；只想刷新说明不搬文件，加 `-Guide`。'
 $guideLines += ''
 $guidePath = Join-Path $root 'deploy说明.md'
 try {
