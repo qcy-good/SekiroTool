@@ -11,8 +11,9 @@
 # GBK/ANSI 把中文读成乱码；丢了 BOM 的话第 0.1 项会直接判红（它扫的是原始字节，
 # 不依赖本文件能否被正确解码）。
 #
-# 约定：所有 [FAIL] 行的关键信息保持纯 ASCII（文件路径 + 字节偏移）。这样即使本文件
-# 被存成无 BOM、中文全变乱码，你仍能一眼看出红在哪个文件、第几个字节。
+# 约定：所有 [FAIL] 行的关键信息保持纯 ASCII（文件路径 + 行号 + 字节偏移/路径片段）。
+# 这样即使本文件被存成无 BOM、中文全变乱码，你仍能一眼看出红在哪个文件、第几行。
+# [FAIL] 下面的缩进行是逐条明细（文件:行 路径片段），人和 AI 可以照着直接改。
 
 $ErrorActionPreference = 'Continue'
 $root = $PSScriptRoot
@@ -53,7 +54,11 @@ $checks = @(
                 for ($i = 0; $i -lt $bytes.Length; $i++) {
                     if ($bytes[$i] -gt 0x7F) { $firstAt = $i; break }
                 }
-                if ($firstAt -ge 0) { $bad += ('{0} (no BOM + non-ASCII, first at byte {1})' -f $rel, $firstAt) }
+                if ($firstAt -ge 0) {
+                    $lineNo = 1
+                    for ($j = 0; $j -lt $firstAt; $j++) { if ($bytes[$j] -eq 0x0A) { $lineNo++ } }
+                    $bad += ('{0} (no BOM + non-ASCII, first at byte {1}, line {2})' -f $rel, $firstAt, $lineNo)
+                }
             }
             if ($bad.Count -eq 0) {
                 return @{ Ok = $true; Msg = ('{0} 个被跟踪 .ps1 均为纯 ASCII 或 UTF-8 带 BOM' -f @($files).Count) }
@@ -65,7 +70,7 @@ $checks = @(
         Id    = '1.1'
         Group = '1. 容器结构'
         Title = '跟踪文件无绝对路径'
-        Desc  = 'git 跟踪文件里不得出现带盘符的绝对路径（盘符 + 冒号 + 反斜杠或正斜杠），对别人毫无意义；改成相对路径或占位符。白名单按前缀放行（不区分大小写）：标准系统路径（C:\Windows\、C:\Program Files\、C:\Program Files (x86)\）、占位符（C:\Users\<user>、C:\Users\<你>、C:\path\to\）、上游快照示例（C:\Users\admin\、C:\game-archive\、D:\ModBase）、单测夹具（C:\Users\xCl、C:\Users\a\、C:\S0000.sl2\、C:\x\、C:\mods\、D:\Games\SteamLibrary、E:\MoreGames）。'
+        Desc  = 'git 跟踪文件里不得出现带盘符的绝对路径（盘符 + 冒号 + 反斜杠或正斜杠），对别人毫无意义；改成相对路径或占位符。判红时在 [FAIL] 下面逐行列出全部命中（文件:行 路径片段），方便照着直接改。白名单按前缀放行（不区分大小写）：标准系统路径（C:\Windows\、C:\Program Files\、C:\Program Files (x86)\）、占位符（C:\Users\<user>、C:\Users\<你>、C:\path\to\）、上游快照示例（C:\Users\admin\、C:\game-archive\、D:\ModBase）、单测夹具（C:\Users\xCl、C:\Users\a\、C:\S0000.sl2\、C:\x\、C:\mods\、D:\Games\SteamLibrary、E:\MoreGames）。'
         Run   = {
             param($ctx)
             try { git --version | Out-Null } catch { return @{ Skip = $true; Msg = 'git 不可用，跳过绝对路径扫描' } }
@@ -131,10 +136,7 @@ $checks = @(
                 }
             }
             if ($hits.Count -eq 0) { return @{ Ok = $true; Msg = '跟踪文件里没有带盘符的绝对路径' } }
-            $head = @($hits | Select-Object -First 8) -join '; '
-            $more = ''
-            if ($hits.Count -gt 8) { $more = ' ... (+' + ($hits.Count - 8) + ' more)' }
-            return @{ Ok = $false; Msg = ('absolute paths in tracked files: ' + $hits.Count + ' hit(s) in ' + $badFiles.Count + ' file(s): ' + $head + $more) }
+            return @{ Ok = $false; Lines = $hits; Msg = ('absolute paths in tracked files: ' + $hits.Count + ' hit(s) in ' + $badFiles.Count + ' file(s)') }
         }
     }
 )
@@ -180,7 +182,10 @@ foreach ($c in $checks) {
     $r = & $c.Run $ctx
     if ($r.Skip) { Info ($c.Id + ' ' + $r.Msg) }
     elseif ($r.Ok) { Ok ($c.Id + ' ' + $r.Msg) }
-    else { Bad ($c.Id + ' ' + $r.Msg) }
+    else {
+        Bad ($c.Id + ' ' + $r.Msg)
+        if ($r.Lines) { foreach ($ln in $r.Lines) { Write-Host ('         ' + $ln) } }
+    }
 }
 
 Write-Host ""
