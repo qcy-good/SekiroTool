@@ -211,6 +211,19 @@ const APPLY_OUTER_PROLOGUE: [u8; 11] = [0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08
 static CORE_TRAMP: AtomicUsize = AtomicUsize::new(0);
 static OUTER_TRAMP: AtomicUsize = AtomicUsize::new(0);
 
+/// v1.3.7.29: Shinobi Firecracker and its three upgrades. Logs from both ends (12/19
+/// 19:06, clock offset +40 s) show the host already receives the client's apply call:
+/// `entity <boss> id 104010/104011/104012/104015 ... source remote chr ... is_me 0,
+/// ret 0`. The core add rejects a remote-chr source, so the stun never lands on the
+/// authoritative boss. Re-run the same core add with the host player as source (the
+/// call the host's own firecracker uses, ret 1).
+const FIRECRACKER_IDS: [i32; 4] = [104010, 104011, 104012, 104015];
+static FIRECRACKER_RETRIES: AtomicU32 = AtomicU32::new(0);
+
+fn is_firecracker(id: i32) -> bool {
+    FIRECRACKER_IDS.contains(&id)
+}
+
 type ApplyCoreFn = extern "C" fn(usize, i32, usize, usize, u8, u8, usize, f32, u8, i32, u8) -> u8;
 type ApplyOuterFn = extern "C" fn(usize, i32, usize, u8, u8, *const [f32; 4], f32, u8, i32, u8) -> u8;
 
@@ -285,7 +298,25 @@ extern "C" fn core_detour(
         }
         return 0;
     }
-    let ret = f_orig(chr, id, r8, r9, a, b, vec4, f, c, d, e);
+    let mut ret = f_orig(chr, id, r8, r9, a, b, vec4, f, c, d, e);
+    // v1.3.7.29: a client's firecracker reaches the host as a core-add from the remote
+    // proxy chr; the game returns 0 for that source. Re-apply the exact same effect on
+    // the host-owned boss with our own player as source so the stun is authoritative.
+    if ret == 0 && is_firecracker(id) && crate::nsession::is_host_now() {
+        let me = game::player().map_or(0, |p| p.0);
+        let boss = game::Chr(chr).entity_id().is_some_and(crate::livesync::is_local_boss_body);
+        if me != 0 && r9 != me && boss {
+            let retry = f_orig(chr, id, r8, me, a, b, vec4, f, c, d, e);
+            let n = FIRECRACKER_RETRIES.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 16 {
+                let entity = game::Chr(chr).entity_id().unwrap_or(-1);
+                log::line(&format!(
+                    "enemyfx: remote firecracker id {id} on boss {entity} ret 0 with remote source; retried with ME -> ret {retry} (#{n})"
+                ));
+            }
+            ret = retry;
+        }
+    }
     let _ = std::panic::catch_unwind(|| note_effect("core", chr, id, r8, r9, a, b, vec4, f, c, d, e, ret));
     ret
 }
