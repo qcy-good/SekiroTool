@@ -10,7 +10,7 @@
 #   2. the "recent changes" block inside docs\handover\<unit>\单元交接页.md
 #      (that unit's commits, last N);
 #   3. docs\变更索引.md (container scope full list);
-#   4. docs\handover\<unit>\变更索引.md (that unit's full list).
+#   4. docs\handover\<unit>\单元变更索引.md (that unit's full list).
 #
 # A commit belongs to a unit when the scope in its subject is the unit id
 # (land.ps1 writes release(<id>): / <type>(<id>):).  Everything else
@@ -66,7 +66,7 @@ function Write-RecentDoc {
         $lines += '| 最近变更块 | `交接文档.md` 的 `<!-- recent:begin -->`…`<!-- recent:end -->` | 容器级提交，最近 10 条 | 只替换标记之间的内容 |'
         $lines += '| 最近变更块 | `docs\handover\<单元>\单元交接页.md` 的同款标记 | 该单元提交，最近 10 条 | 只替换标记之间的内容 |'
         $lines += '| 变更索引 | `docs\变更索引.md` 的 `<!-- index:begin -->`…`<!-- index:end -->` | 容器级提交全量 | 重写整个文件（自动生成，勿手改） |'
-        $lines += '| 变更索引 | `docs\handover\<单元>\变更索引.md` | 该单元提交全量 | 重写整个文件（自动生成，勿手改） |'
+        $lines += '| 变更索引 | `docs\handover\<单元>\单元变更索引.md` | 该单元提交全量 | 重写整个文件（自动生成，勿手改） |'
         $lines += ''
         $lines += '## 归属规则'
         $lines += ''
@@ -159,15 +159,15 @@ Add-IndexTarget (Join-Path $root 'docs\变更索引.md') 'docs\变更索引.md' 
     '# 容器级变更索引（自动生成，勿手改）',
     '',
     '> 由 `make-recent.ps1` 从 `git log` 生成：只收提交标题 scope 不属于任何单元 id 的容器级提交（`container` 以及旧的无 scope / 其他 scope 提交）。',
-    '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。各单元自己的索引见 `docs\handover\<单元>\变更索引.md`；2026-12-16 前的容器记录已冻结到 `docs\archive\container-changelog.md`。'
+    '> 时间取提交的作者时间（北京时间）；按时间倒序，持续累加。各单元自己的索引见 `docs\handover\<单元>\单元变更索引.md`；2026-12-16 前的容器记录已冻结到 `docs\archive\container-changelog.md`。'
 ) $containerEntries
 
 foreach ($u in $units) {
     $dirRel = 'docs\handover\' + $u.Path
     $dir = Join-Path $root $dirRel
     Add-BlockTarget (Join-Path $dir '单元交接页.md') ($dirRel + '\单元交接页.md') $unitEntries[$u.Id]
-    Add-IndexTarget (Join-Path $dir '变更索引.md') ($dirRel + '\变更索引.md') @(
-        ('# 变更索引 · {0}（自动生成，勿手改）' -f $u.Id),
+    Add-IndexTarget (Join-Path $dir '单元变更索引.md') ($dirRel + '\单元变更索引.md') @(
+        ('# 单元变更索引 · {0}（自动生成，勿手改）' -f $u.Id),
         '',
         ('> 由 `make-recent.ps1` 从 `git log` 生成：只收提交标题 scope 为本单元 id（`{0}`）的提交；时间取提交的作者时间（北京时间），按时间倒序，持续累加。' -f $u.Id),
         '> 本单元最近 10 条同时显示在同目录 `单元交接页.md`；跨单元的容器级改动见根目录 `交接文档.md` 与 `docs\变更索引.md`；每版细节见本单元 `CHANGELOG.md`。'

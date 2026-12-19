@@ -6,10 +6,11 @@
 //! with which owner/target, patch every call site of `0xB1A960` (the bullet manager's
 //! create-from-param routine the type-63 receive loop also calls) to a near stub that
 //! passes the call-site RVA in r9 and jumps to `spy_create`. `spy_create` logs the
-//! bullet id, resulting handle, the raw first 0x60 bytes of the create param and any
-//! chr pointers found in it (local player / boss body), then tail-calls the original
-//! function. Purely observational; no registers or return values are changed
-//! (r9 is volatile in the Win64 ABI and the routine takes three arguments).
+//! param and scans the whole 0xE0-byte record for readable pointers, labelling local
+//! player / boss / player-netId entries without calling game code on random words.
+//! `spy_create` logs the bullet id, handle, raw bytes and the matched pointers, then
+//! tail-calls the original function. Purely observational; no registers or return
+//! values are changed (r9 is volatile in the Win64 ABI; the routine takes 3 args).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -147,7 +148,7 @@ extern "C" fn spy_create(bm: usize, out: *mut i32, param: usize, site_rva: usize
         let handle = if ret.is_null() { -1 } else { unsafe { ret.read() } };
         let out_addr = out as usize;
         let id = game::read::<i32>(param + 4).unwrap_or(-1);
-        let mut buf = [0u8; 0x60];
+        let mut buf = [0u8; 0xE0];
         let got = game::read_bytes(param, &mut buf);
         let mut tags: Vec<String> = Vec::new();
         if got {
@@ -162,12 +163,18 @@ extern "C" fn spy_create(bm: usize, out: *mut i32, param: usize, site_rva: usize
                     continue;
                 }
                 let p = v as usize;
-                if let Some(e) = game::Chr(p).entity_id() {
-                    if crate::livesync::is_local_boss_body(e) {
-                        tags.push(format!("boss({e})@+{off:#x}"));
-                    } else if game::read::<usize>(p + 0x1FF8).is_some() {
-                        tags.push(format!("chr({e})@+{off:#x}"));
-                    }
+                // Safe reads only: a random data word must not be fed to game code.
+                if let Some(n) = game::read::<u16>(p + 0x78)
+                    && (0xa000..=0xa00f).contains(&n)
+                {
+                    tags.push(format!("player(0x{n:04x})@+{off:#x}"));
+                    continue;
+                }
+                let Some(e) = game::Chr(p).entity_id() else { continue };
+                if crate::livesync::is_local_boss_body(e) {
+                    tags.push(format!("boss({e})@+{off:#x}"));
+                } else if (1..=50_000_000).contains(&e) && game::Chr(p).hp().is_some() {
+                    tags.push(format!("chr({e})@+{off:#x}"));
                 }
             }
         }

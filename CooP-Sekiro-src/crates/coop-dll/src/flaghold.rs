@@ -45,6 +45,24 @@ fn standing_body(bodies: &[(i32, Option<i32>)]) -> Option<(i32, i32)> {
     bodies.iter().find_map(|&(e, hp)| hp.filter(|&h| h > 0).map(|h| (e, h)))
 }
 
+/// A learned stand-in of a duplication pack still counts as standing. v1.3.7.28:
+/// once its lives are 0 and HP is clamped to 1 it is a finished copy, not a standing
+/// body (live 2026-12-19: host's 1400474 stayed at HP 1 / lives 0 while the client's
+/// copy was HP 0, so 9303 was held and then dropped by the victory-warp loading
+/// screen; the host got the forwarded items but never ran the native boss-defeat
+/// flow, so Bloodsmoke Ninjutsu stayed locked). A stand-in with lives left, or with
+/// HP > 1, still holds the flag; the fight's final bodies keep their old rule.
+fn stand_in_standing(hp: Option<i32>, lives: Option<i32>) -> Option<i32> {
+    let hp = hp?;
+    if hp <= 0 {
+        return None;
+    }
+    if lives.is_some_and(|l| l <= 0) && hp <= 1 {
+        return None;
+    }
+    Some(hp)
+}
+
 fn alive_body(enc: &'static Encounter) -> Option<(i32, i32)> {
     // No world of our own (title, loading, tests): nothing of ours stands.
     if crate::game::player().is_none() {
@@ -58,8 +76,14 @@ fn alive_body(enc: &'static Encounter) -> Option<(i32, i32)> {
     let mut bodies: Vec<(i32, Option<i32>)> =
         enc.final_entities.iter().map(|&e| (e, crate::game::chr_by_entity_id(e).and_then(|c| c.hp()))).collect();
     for (copy, e) in bosses::stand_ins() {
-        if std::ptr::eq(e, enc) {
-            bodies.push((copy, crate::game::chr_by_entity_id(copy).and_then(|c| c.hp())));
+        if std::ptr::eq(e, enc)
+            && let Some(c) = crate::game::chr_by_entity_id(copy)
+        {
+            let hp = c.hp();
+            let lives = crate::posture::lives(c);
+            if let Some(h) = stand_in_standing(hp, lives) {
+                bodies.push((copy, Some(h)));
+            }
         }
     }
     standing_body(&bodies)
@@ -184,5 +208,19 @@ mod tests {
         assert_eq!(standing_body(&[]), None);
         // One dead body does not hide the next standing one.
         assert_eq!(standing_body(&[(1000800, Some(0)), (1000810, Some(12))]), Some((1000810, 12)));
+    }
+
+    #[test]
+    fn a_finished_stand_in_does_not_hold_the_flag() {
+        // v1.3.7.28: the copy's lives ran out and its HP is clamped to 1.
+        assert_eq!(stand_in_standing(Some(1), Some(0)), None);
+        assert_eq!(stand_in_standing(Some(1), Some(-1)), None);
+        // Still fighting (lives left), or dormant with more than 1 HP: still a body.
+        assert_eq!(stand_in_standing(Some(1), Some(1)), Some(1));
+        assert_eq!(stand_in_standing(Some(2397), Some(0)), Some(2397));
+        assert_eq!(stand_in_standing(Some(1), None), Some(1));
+        // HP 0 or gone: not standing.
+        assert_eq!(stand_in_standing(Some(0), Some(1)), None);
+        assert_eq!(stand_in_standing(None, Some(1)), None);
     }
 }
