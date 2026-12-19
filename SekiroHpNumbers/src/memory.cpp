@@ -17,35 +17,105 @@ constexpr int AREA_COUNT = 19;
 constexpr size_t MAP_AREAS_ARRAY_OFF = 0x518;
 constexpr int AREA_MAX_ENTITIES = 4096;
 
-// Address probing. SEH alone is enough to survive a bad pointer, but every
-// caught access violation still reaches vectored exception handlers first, so
-// the coop mod's crash monitor logged the HP mod as "CRASH?" noise while the
-// world was loading. Validate the address range with VirtualQuery before
-// touching it; SEH stays as a last-resort safety net for races.
+// Address probing. SEH alone survives a bad pointer, but every caught access
+// violation reaches vectored exception handlers first, so the coop mod's crash
+// monitor logged the HP mod as "CRASH?" noise while the world was loading.
+// Validate the address with VirtualQuery before touching it; SEH stays as a
+// last-resort safety net for races and drops the cache entry on a fault.
 //
-// VirtualQuery is cached per memory region and the cache is cleared once per
-// frame (see ResetMemoryReadCache), so a field read costs a few comparisons
-// instead of a syscall (the reason SEH replaced per-field VirtualQuery).
+// VirtualQuery verdicts are cached per 64 KB bucket in a persistent 4-way set
+// associative table, so a read costs a hash and a few comparisons. A per-frame
+// 128-entry list thrashed as soon as a loaded map touched more regions than
+// that and fell back to VirtualQuery on nearly every read (host dropped to
+// ~22 fps); this table must stay across frames to actually amortize queries.
 constexpr uintptr_t MIN_USER_ADDRESS = 0x10000;
 constexpr uintptr_t MAX_USER_ADDRESS = 0x7FFFFFFEFFFFull;
-constexpr size_t REGION_CACHE_CAPACITY = 128;
+constexpr size_t CACHE_SET_BITS = 12;
+constexpr size_t CACHE_SETS = size_t{1} << CACHE_SET_BITS;
+constexpr size_t CACHE_WAYS = 4;
+constexpr uintptr_t CACHE_FILL_LIMIT = 64;
 
-struct RegionVerdict {
+struct CachedRegion {
+    uintptr_t tag;    // address >> 16 of the 64 KB bucket; 0 = empty
     uintptr_t begin;
     uintptr_t end;
-    bool readable;
 };
 
-RegionVerdict g_regionCache[REGION_CACHE_CAPACITY];
-size_t g_regionCacheCount = 0;
-size_t g_regionCacheNext = 0;
+CachedRegion g_regionCache[CACHE_SETS][CACHE_WAYS];
+size_t g_regionCacheNext[CACHE_SETS];
 
-void CacheRegion(uintptr_t begin, uintptr_t end, bool readable) {
-    if (g_regionCacheCount < REGION_CACHE_CAPACITY) {
-        g_regionCache[g_regionCacheCount++] = {begin, end, readable};
-    } else {
-        g_regionCache[g_regionCacheNext] = {begin, end, readable};
-        g_regionCacheNext = (g_regionCacheNext + 1) % REGION_CACHE_CAPACITY;
+size_t CacheSetFor(uintptr_t tag) {
+    return static_cast<size_t>((tag * 0x9E3779B97F4A7C15ull) >> (64 - CACHE_SET_BITS));
+}
+
+bool TryCacheReadable(uintptr_t address, uintptr_t end) {
+    const uintptr_t tag = address >> 16;
+    const CachedRegion* set = g_regionCache[CacheSetFor(tag)];
+    for (size_t way = 0; way < CACHE_WAYS; ++way) {
+        const CachedRegion& region = set[way];
+        if (region.tag == tag && address >= region.begin && end <= region.end) return true;
+    }
+    return false;
+}
+
+void CacheReadableRegion(uintptr_t begin, uintptr_t end, uintptr_t focus) {
+    uintptr_t firstBucket = begin >> 16;
+    uintptr_t lastBucket = (end - 1) >> 16;
+    if (lastBucket - firstBucket + 1 > CACHE_FILL_LIMIT) {
+        // Huge region (often a free gap): cache around the bucket we were asked
+        // about instead of flooding the table; other buckets get cached on demand.
+        const uintptr_t focusBucket = focus >> 16;
+        firstBucket = focusBucket > 16 ? focusBucket - 16 : firstBucket;
+        const uintptr_t cappedEnd = firstBucket + CACHE_FILL_LIMIT - 1;
+        if (cappedEnd < lastBucket) lastBucket = cappedEnd;
+    }
+    for (uintptr_t tag = firstBucket; tag <= lastBucket; ++tag) {
+        const size_t setIndex = CacheSetFor(tag);
+        CachedRegion* set = g_regionCache[setIndex];
+        bool stored = false;
+        for (size_t way = 0; way < CACHE_WAYS; ++way) {
+            if (set[way].tag == tag) {
+                set[way].begin = begin;
+                set[way].end = end;
+                stored = true;
+                break;
+            }
+        }
+        if (!stored) {
+            CachedRegion& slot = set[g_regionCacheNext[setIndex]];
+            g_regionCacheNext[setIndex] = (g_regionCacheNext[setIndex] + 1) % CACHE_WAYS;
+            slot.tag = tag;
+            slot.begin = begin;
+            slot.end = end;
+        }
+    }
+}
+
+void InvalidateReadableRegion(uintptr_t address, size_t size) {
+    // A validated read faulted anyway (the page was freed/unmapped since the
+    // query). Drop the whole cached region so the next read re-queries it.
+    uintptr_t begin = address;
+    uintptr_t end = address + size;
+    const uintptr_t faultTag = address >> 16;
+    const CachedRegion* set = g_regionCache[CacheSetFor(faultTag)];
+    for (size_t way = 0; way < CACHE_WAYS; ++way) {
+        if (set[way].tag == faultTag) {
+            begin = set[way].begin;
+            end = set[way].end;
+            break;
+        }
+    }
+    uintptr_t firstBucket = begin >> 16;
+    uintptr_t lastBucket = (end - 1) >> 16;
+    if (lastBucket - firstBucket + 1 > CACHE_FILL_LIMIT) {
+        firstBucket = faultTag;
+        lastBucket = faultTag;
+    }
+    for (uintptr_t tag = firstBucket; tag <= lastBucket; ++tag) {
+        CachedRegion* target = g_regionCache[CacheSetFor(tag)];
+        for (size_t way = 0; way < CACHE_WAYS; ++way) {
+            if (target[way].tag == tag) target[way].tag = 0;
+        }
     }
 }
 
@@ -60,11 +130,7 @@ bool IsRangeReadable(uintptr_t address, size_t size) {
     if (address < MIN_USER_ADDRESS) return false;
     if (address > MAX_USER_ADDRESS || size - 1 > MAX_USER_ADDRESS - address) return false;
     const uintptr_t end = address + size;
-
-    for (size_t i = 0; i < g_regionCacheCount; ++i) {
-        const RegionVerdict& region = g_regionCache[i];
-        if (address >= region.begin && end <= region.end) return region.readable;
-    }
+    if (TryCacheReadable(address, end)) return true;
 
     bool allReadable = true;
     uintptr_t cursor = address;
@@ -75,8 +141,11 @@ bool IsRangeReadable(uintptr_t address, size_t size) {
         const uintptr_t regionEnd = regionBegin + info.RegionSize;
         if (regionEnd <= cursor) return false;
         const bool readable = info.State == MEM_COMMIT && IsReadableProtection(info.Protect);
-        CacheRegion(regionBegin, regionEnd, readable);
-        if (!readable) allReadable = false;
+        if (readable) {
+            CacheReadableRegion(regionBegin, regionEnd, cursor);
+        } else {
+            allReadable = false;
+        }
         cursor = regionEnd;
     }
     return allReadable;
@@ -89,6 +158,7 @@ __declspec(noinline) bool SafeCopyMemory(void* destination, const void* source, 
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION
                     ? EXCEPTION_EXECUTE_HANDLER
                     : EXCEPTION_CONTINUE_SEARCH) {
+        InvalidateReadableRegion(reinterpret_cast<uintptr_t>(source), size);
         return false;
     }
 }
@@ -143,11 +213,6 @@ bool ReadVec3At(uintptr_t vecObject, uintptr_t ox, uintptr_t oy, uintptr_t oz, V
 }
 
 } // namespace
-
-void ResetMemoryReadCache() {
-    g_regionCacheCount = 0;
-    g_regionCacheNext = 0;
-}
 
 bool ReadPlayerState(PlayerState& out) {
     uintptr_t base = GameBase();

@@ -27,7 +27,5 @@ struct EnemyState {
     Vec3 position;
 };
 
-// Clears the per-frame readable-region cache; call once before the reads of a frame.
-void ResetMemoryReadCache();
 bool ReadPlayerState(PlayerState& out);
 std::vector<EnemyState> ReadEnemyStates();
