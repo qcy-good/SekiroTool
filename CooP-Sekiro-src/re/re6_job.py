@@ -4,9 +4,9 @@
 #   vtn <ea> <n>        vtable slots with function names
 #   callers <ea>        code xrefs grouped by function
 #   strx <regex>        strings (incl. UTF-16) matching regex + xref functions
-# Job file: F:\SekiroRE\scripts6\job.txt
+# Job file: scripts6\job.txt
 import os, re, struct, ida_funcs, ida_hexrays, idautils, idc, ida_bytes, ida_name, ida_segment, ida_ua, idaapi, ida_nalt
-JOB = r"F:\SekiroRE\scripts6\job.txt"
+JOB = r"scripts6\job.txt"
 lines = [l.strip() for l in open(JOB, encoding="utf-8") if l.strip() and not l.startswith("#")]
 OUT_DIR = lines[0].split(None, 1)[1]
 os.makedirs(OUT_DIR, exist_ok=True)

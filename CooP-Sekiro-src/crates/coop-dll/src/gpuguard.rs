@@ -2,7 +2,7 @@
 //! PCs, 2026-10-22/23): `CRASH? code 0xc0000005 at nvwgf2umx.dll+0xfbbc10 (read of X)`,
 //! stack `[..]+0x1b5c732 [..]+0x30c9d2`, often two render threads at once with the same rdx.
 //!
-//! What the game does (IDA, `F:\Temp\ida_gpu`): `GXFlverMaterial` vtable slot 2
+//! What the game does (IDA, `ida_gpu`): `GXFlverMaterial` vtable slot 2
 //! (0x2FEC80) -> 0x30B870 -> 0x30C750 binds a material's constants. 0x30C750 takes the
 //! material block `a1` (= material + 208) whose `+0x28 / +0x30` is a vector of float4
 //! constants (begin / end) and uploads it into the per-material constant buffer with

@@ -112,7 +112,7 @@ def main():
     ap.add_argument("--out", default=DEFAULT_OUT)
     ap.add_argument("--ids", default=",".join(map(str, DEFAULT_IDS)))
     ap.add_argument("--level", type=int, default=4, help="Kraken level (vanilla header says 6; 4 is much faster)")
-    ap.add_argument("--preview", default=r"F:\Temp\icons\preview")
+    ap.add_argument("--preview", default=r"icons\preview")
     args = ap.parse_args()
     ids = [int(v) for v in args.ids.split(",")]
     assert len(ids) == 3

@@ -6,7 +6,7 @@ import ida_pro
 import ida_xref
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out3"
+OUT_DIR = r"out3"
 CRASH = 0x1409CBF09  # read of 0x24 right after a debug-created c0000 (2026-10-22)
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()

@@ -1,6 +1,6 @@
 # RE-FINDINGS-2: boss gauge, anim id, other flag funcs, warp/rest helpers
 import os, ida_funcs, ida_hexrays, ida_name, ida_pro, idautils, idc, ida_bytes, ida_ua
-OUT_DIR = r"F:\SekiroRE\outRE2\boss"
+OUT_DIR = r"outRE2\boss"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000

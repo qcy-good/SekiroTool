@@ -1,5 +1,5 @@
 # Generic headless job runner (RE pass 3, 2026-10-22).
-# Reads F:\SekiroRE\scripts\re3_job.txt:
+# Reads scripts\re3_job.txt:
 #   out <dir>                      output directory (first line)
 #   dec <ea> [depth]               decompile, recurse into direct callees to depth
 #   xref <ea>                      code/data xrefs to ea (with containing function)
@@ -13,7 +13,7 @@
 #   dis <ea> <n>                   disassembly lines
 #   fns <lo> <hi>                  decompile every function in [lo, hi)
 import os, re, ida_funcs, ida_hexrays, idautils, idc, ida_bytes, ida_name, ida_segment, ida_ua, idaapi
-JOB = r"F:\SekiroRE\scripts\re3_job.txt"
+JOB = r"scripts\re3_job.txt"
 lines = [l.strip() for l in open(JOB, encoding="utf-8") if l.strip() and not l.startswith("#")]
 OUT_DIR = lines[0].split(None, 1)[1]
 os.makedirs(OUT_DIR, exist_ok=True)

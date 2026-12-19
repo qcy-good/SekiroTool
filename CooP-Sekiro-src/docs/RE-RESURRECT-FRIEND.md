@@ -2,9 +2,9 @@
 
 Haara `claude/resurrect-friend-8a6ce0` (pohja `coop-v7.1` 7e59f53, v8.24). Ei testattu pelissä.
 Merkinnät: **[VAR]** = luettu koodista, datasta tai lokista. **[ARV]** = päätelmä.
-RVA:t ovat moduulin kannasta (IDA-osoite − 0x140000000). IDA-kanta `F:\Temp\re_resur\db.i64`,
-skriptit `F:\Temp\re_resur\s*.py`, tulokset `o*`. Pelidata purettiin repon omalla
-`tools/icons/bhd5.py`:llä kansioon `F:\Temp\re_resur\data` (EMEVD, c0000.anibnd/behbnd/hks).
+RVA:t ovat moduulin kannasta (IDA-osoite − 0x140000000). IDA-kanta `re_resur\db.i64`,
+skriptit `re_resur\s*.py`, tulokset `o*`. Pelidata purettiin repon omalla
+`tools/icons/bhd5.py`:llä kansioon `re_resur\data` (EMEVD, c0000.anibnd/behbnd/hks).
 
 ## 0. Lyhyesti
 

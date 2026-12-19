@@ -1,6 +1,6 @@
-# brute-force: find E8/E9 rel32 and lea rip-rel referencing targets -> F:\SekiroRE\out34\scan.txt
+# brute-force: find E8/E9 rel32 and lea rip-rel referencing targets -> out34\scan.txt
 import os, ida_bytes, ida_segment, idautils, idc, ida_funcs
-OUT = r"F:\SekiroRE\out34"; os.makedirs(OUT, exist_ok=True)
+OUT = r"out34"; os.makedirs(OUT, exist_ok=True)
 B = 0x140000000
 targets = {B + 0xB42390: "notify", B + 0xB44590: "bm_onevent", B + 0xFED450: "rrec"}
 res = []

@@ -1,8 +1,8 @@
-# IDAPython (headless): ghost animation part 2, pass 3 -> F:\SekiroRE\out32
+# IDAPython (headless): ghost animation part 2, pass 3 -> out32
 # Sync recorder R (behaviorModule+0x60): init (synced variable lists), per-frame update, event record path.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_segment, idautils, idc
 
-OUT_DIR = r"F:\SekiroRE\out32"
+OUT_DIR = r"out32"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

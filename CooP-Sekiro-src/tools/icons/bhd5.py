@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sekiro_keys import SEKIRO_KEYS  # noqa: E402
 
-GAME_DIR = r"F:\SteamLibrary\steamapps\common\Sekiro"
+GAME_DIR = r"steamapps\common\Sekiro"
 
 
 def normalize(path: str) -> str:

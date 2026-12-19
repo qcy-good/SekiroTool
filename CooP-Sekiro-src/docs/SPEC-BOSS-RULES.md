@@ -4,8 +4,8 @@ Toteutusspeksi neljälle säännölle: katsojatila bossissa (1), bossin aloitusi
 areenalla + turvallinen warp (3) ja bossipalkkio kaverille (4). Pohjana RE-ERSC.md §3–§4,
 RE-DEATH-RESET.md, RE-FINDINGS-2.md §2–§4 ja tämän kierroksen IDA-ajot.
 
-- IDA-kanta: `F:\Temp\re_boss\db.i64` (kopio `quick_re7.i64`), ajuri `F:\Temp\re_boss\job.py`,
-  tulokset `F:\Temp\re_boss\o1 … o7` (`summary.txt` + `f_<ea>.c`).
+- IDA-kanta: `re_boss\db.i64` (kopio `quick_re7.i64`), ajuri `re_boss\job.py`,
+  tulokset `re_boss\o1 … o7` (`summary.txt` + `f_<ea>.c`).
 - RVA = IDA-osoite − 0x140000000. Prologitavut on luettu kannasta (purettu muistidumppi).
 - Merkinnät: **[VAR]** = dekompiloitu/luettu, **[ARV]** = päätelmä, **[WEB]** = julkinen lähde,
   **[LIVE]** = pitää todeta pelissä ennen kuin mikään riippuu siitä.

@@ -19,7 +19,7 @@ import ida_pro
 import ida_xref
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out"
+OUT_DIR = r"out"
 VFTABLE = 0x142A952A8
 STEPPERS = 0x143D88050
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000  # .text from the PE header

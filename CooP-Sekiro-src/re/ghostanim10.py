@@ -1,8 +1,8 @@
-# IDAPython (headless): ghost animation part 2, pass 5 -> F:\SekiroRE\out35
+# IDAPython (headless): ghost animation part 2, pass 5 -> out35
 # Registration of the per-event notify callback 0xB42390 (lea at 0x141042769) and where it is invoked.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_segment, idautils, idc
 
-OUT_DIR = r"F:\SekiroRE\out35"
+OUT_DIR = r"out35"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

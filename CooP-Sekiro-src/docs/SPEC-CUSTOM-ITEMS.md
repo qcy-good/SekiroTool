@@ -1,6 +1,6 @@
 # SPEC: modin omat esineet inventaarioon (Companion's Bell ym.), Sekiro 1.06
 
-Tila 2026-10-23. Lähde: IDA-kanta `F:\Temp\re_customitems\items.i64` (kopio `quick_re7`-kannasta), purut `F:\Temp\re_customitems\o1..o12`.
+Tila 2026-10-23. Lähde: IDA-kanta `re_customitems\items.i64` (kopio `quick_re7`-kannasta), purut `re_customitems\o1..o12`.
 Osoitteet ovat RVA:ita (VA − 0x140000000). [VAR] = luettu purusta/tavuista. [ARV] = päätelty, varmistetaan ajon lokilla.
 Liittyy: SPEC-ITEM-CLEANUP.md (nimihaku, RemoveItem), RE-ERSC.md §5 (ERSC muokkaa EquipParamGoods-rivejä ajossa).
 

@@ -2,7 +2,7 @@
 //! (`[GAMEPLAY] block_quit_in_coop = 1`, default 0 since v7.4, IMPLEMENTATION-NOTES §27). The player uses the
 //! Severed Thread first; Alt+F4 cannot be blocked (fine).
 //!
-//! How the game returns to the title [VAR, IDA copy `F:\Temp\ida_v8\db.i64`, o2-o23]:
+//! How the game returns to the title [VAR, IDA copy `ida_v8\db.i64`, o2-o23]:
 //! - The InGameStep update `0x140A71190` reads `0x1408BF330` = MenuMan menu state 135
 //!   (`MenuMan+0x20+4*135 != 0`, setter `0x1408C68B0(id, v)`). Set, it starts the fade
 //!   (`0x140F29860`), sets the step's exit reason `+193 = 1`, waits for pending saves and
@@ -28,7 +28,7 @@
 //! `0x1408BF370`, the system-message flow) are never armed, so never blocked; nothing
 //! is blocked when not connected. A notice tells the player what to do.
 //!
-//! Greyed-out item (IMPLEMENTATION-NOTES §36) [VAR, IDA copy `F:\Temp\ida_quit\db.i64`, o1-o8]:
+//! Greyed-out item (IMPLEMENTATION-NOTES §36) [VAR, IDA copy `ida_quit\db.i64`, o1-o8]:
 //! - The item is built by `0x140CB5E30` (`AppMenu::CSCommonOptionUnit` ctor, "OptionTop"),
 //!   `case 5` of its item loop: `0x140CC64A0` / `0x140CC6440` give label FDP_MenuText 110500
 //!   (help 110501 / 110500), `0x140C5F7F0` builds an `AppMenu::CommandSelectDialog::Command`,

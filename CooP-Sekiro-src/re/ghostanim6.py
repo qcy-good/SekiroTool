@@ -1,8 +1,8 @@
-# IDAPython (headless): ghost animation part 2, pass 1 -> F:\SekiroRE\out30
+# IDAPython (headless): ghost animation part 2, pass 1 -> out30
 # Sender capture (BehaviorSync 0xB4F1A0 / behaviorModule+0x60), variable blocks, hks bindings.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_segment, idautils, idc, ida_nalt
 
-OUT_DIR = r"F:\SekiroRE\out30"
+OUT_DIR = r"out30"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

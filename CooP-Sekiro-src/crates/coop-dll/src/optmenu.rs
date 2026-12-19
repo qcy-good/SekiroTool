@@ -4,7 +4,7 @@
 //! (OptionTop kind 2, `0x140CCDED0(int a1, i64 a2) -> page*`) by ours. With the flag off, the mod not
 //! alive, or [`msfunc::failed`] latched, the detour only calls the original through its trampoline.
 //!
-//! Sequence of the original builder [VAR, F:\Temp\ida_opt\o13\f_140ccded0.c] and what we do:
+//! Sequence of the original builder [VAR, ida_opt\o13\f_140ccded0.c] and what we do:
 //! 1. `page = 0x1419DE730(4696, 8, heap)` where `heap = *0x143D9CE28` (the thunk jumps to
 //!    `heap->vtbl[10](heap, 4696, 8)`). `0x1419DE750(page, 8, heap)` is the DEALLOCATION and the original
 //!    only reaches it in the exception path of the constructor: we never call it.
@@ -34,7 +34,7 @@ use crate::menu::{self, Role, Values};
 use crate::optmenu_model::{self as model, Authority, MAX_ITEMS, RowDef, RowKind};
 use crate::{game, hook, log, msfunc, nativetext, settings, tuning};
 
-// ---------- native addresses and prologues (all from the IDA decompiles/disassembly in F:\Temp\ida_opt) ----------
+// ---------- native addresses and prologues (all from the IDA decompiles/disassembly in ida_opt) ----------
 
 /// One native function we call (or detour): RVA and the expected first bytes.
 pub struct Native {

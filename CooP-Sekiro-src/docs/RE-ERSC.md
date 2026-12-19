@@ -1,8 +1,8 @@
 # RE: Elden Ring Seamless Co-op (ERSC v2.0.1, LukeYui), opittavaa Sekiro-modiin (2026-10-23)
 
 Staattinen analyysi, oppimistarkoitus. Modia, launcheria tai peliä ei ajettu, suojausta ei purettu.
-Kohde: `F:\Temp\re_ersc\extract\` (ersc_launcher.exe, SeamlessCoop\ersc.dll, ersc_settings.ini, locale\english.json, crashpad).
-IDA 9.3 -kanta `F:\Temp\re_ersc\ersc.i64`. Ajot: `F:\Temp\re_ersc\o1` (merkkijonojen xrefit + dekompilaatit) ja `o2\all.c` (kaikki 2742 funktiota alueelta .text < RVA 0x100000).
+Kohde: `re_ersc\extract\` (ersc_launcher.exe, SeamlessCoop\ersc.dll, ersc_settings.ini, locale\english.json, crashpad).
+IDA 9.3 -kanta `re_ersc\ersc.i64`. Ajot: `re_ersc\o1` (merkkijonojen xrefit + dekompilaatit) ja `o2\all.c` (kaikki 2742 funktiota alueelta .text < RVA 0x100000).
 Osoitteet ovat ersc.dll:n RVA:ita (IDA-osoite − 0x180000000). Kuvaukset ovat omin sanoin, koodia ei ole kopioitu.
 
 Merkinnät: **[VAR]** = luettu binääristä tai tiedostoista, **[WEB]** = julkinen lähde (URL), **[ARV]** = päätelmä.
@@ -40,7 +40,7 @@ Arkkitehtuuri: jokaiselle pelin managerille on oma C++-kääre (`cs\*`), ja niid
 - `CSCheatDetectionSpider::WhatIsPatchBytes` tunnistaa muistipatcheja (oma kevyt huijauksentunnistus). [VAR]
 
 ### 1.4 Launcher [VAR]
-Clang/LLD-build (`C:\Users\Luke\source\repos\ersc\...ersc_launcher.pdb`). Se asettaa `SteamAppId=1245620` ja käynnistää `eldenring.exe`:n suoraan EAC-startterin ohi. Sitten se injektoi `SeamlessCoop//ersc.dll`:n klassisesti: VirtualAllocEx, WriteProcessMemory ja CreateRemoteThread(LoadLibraryA), sitten ResumeThread. Crashpad-handler (2023) ajetaan erillisenä prosessina, ja raportit kulkevat crashpadin omalla tietokannalla. Upload-URL on piilotettu. [VAR/ARV]
+Clang/LLD-build (`<user>\source\repos\ersc\...ersc_launcher.pdb`). Se asettaa `SteamAppId=1245620` ja käynnistää `eldenring.exe`:n suoraan EAC-startterin ohi. Sitten se injektoi `SeamlessCoop//ersc.dll`:n klassisesti: VirtualAllocEx, WriteProcessMemory ja CreateRemoteThread(LoadLibraryA), sitten ResumeThread. Crashpad-handler (2023) ajetaan erillisenä prosessina, ja raportit kulkevat crashpadin omalla tietokannalla. Upload-URL on piilotettu. [VAR/ARV]
 
 ## 2. Istunto (kohta 1)
 

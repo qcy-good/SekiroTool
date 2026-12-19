@@ -1,6 +1,6 @@
 # RE: why the client cannot backstab / deathblow NetAI enemies (Sekiro 1.06)
 
-Pass 2026-10-23. Static analysis only (IDA 9.3 headless on a copy of `quick_re7.i64`, job outputs in `F:\Temp\re_throw\o1..o31`). RVAs are relative to the image base `0x140000000`.
+Pass 2026-10-23. Static analysis only (IDA 9.3 headless on a copy of `quick_re7.i64`, job outputs in `re_throw\o1..o31`). RVAs are relative to the image base `0x140000000`.
 Tags: **[VAR]** read from decompiled code, **[ARV]** inference.
 
 ## Short answer

@@ -1,7 +1,7 @@
 # RE: kuolema, idolilla lepo ja vihollisten reset (Sekiro 1.06)
 
-Staattinen analyysi, IDA 9.3 headless, tietokantakopio `F:\Temp\re_death\db.i64` (kopio `re_throw`-kannasta).
-Ajot: `F:\Temp\re_death\job.txt` -> `F:\Temp\re_death\o1 ... o18` (`summary.txt` + `f_<ea>.c`).
+Staattinen analyysi, IDA 9.3 headless, tietokantakopio `re_death\db.i64` (kopio `re_throw`-kannasta).
+Ajot: `re_death\job.txt` -> `re_death\o1 ... o18` (`summary.txt` + `f_<ea>.c`).
 Merkinnät: **[VAR]** = luettu dekompiloidusta koodista tai tavuista, **[ARV]** = päätelmä.
 RVA:t ovat moduulin kannasta (IDA-osoite − 0x140000000).
 

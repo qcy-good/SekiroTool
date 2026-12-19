@@ -1,8 +1,8 @@
 # Native "Co-op Settings" page on the game's Options list (Opus design report, 2026-10-26)
 
-Source: new headless IDA runs, outputs in `F:\Temp\ida_opt\o1..o12` (`summary.txt` + `f_<ea>.c` each), DB copy `F:\Temp\ida_opt\db.i64`,
-runner `F:\Temp\ida_opt\j3.py`, job file `F:\Temp\ida_opt\job.txt`. Command:
-`"C:\Program Files\IDA Professional 9.3\idat.exe" -A -S"F:\Temp\ida_opt\j3.py" -L"F:\Temp\ida_opt\lN.log" "F:\Temp\ida_opt\db.i64"` (about 3 min per job).
+Source: new headless IDA runs, outputs in `ida_opt\o1..o12` (`summary.txt` + `f_<ea>.c` each), DB copy `ida_opt\db.i64`,
+runner `ida_opt\j3.py`, job file `ida_opt\job.txt`. Command:
+`"C:\Program Files\IDA Professional 9.3\idat.exe" -A -S"ida_opt\j3.py" -L"ida_opt\lN.log" "ida_opt\db.i64"` (about 3 min per job).
 Tags: [VAR] = read in the decompile, [ARV] = inferred. Owner request: a native-looking menu page on the game's Options list (NOT ImGui), with all
 mod settings that make sense. RVA = address - 0x140000000.
 
@@ -98,7 +98,7 @@ Not found cheaply. The remnant UI is `AppMenu::BloodMessageTopDialog` (vtable `0
 
 ---
 # ADDENDUM (2026-10-26, after the v8.34 probe): CORRECTED FACTS (supersedes the kind-9 mapping above)
-IDA outputs: `F:\Temp\ida_opt\o13`, `o14`. **Network Settings = kind 2, NOT kind 9.** Kind 9 = Graphics Options (builder `0x140CCE010`, rows 111110-111114): DO NOT TOUCH.
+IDA outputs: `ida_opt\o13`, `o14`. **Network Settings = kind 2, NOT kind 9.** Kind 9 = Graphics Options (builder `0x140CCE010`, rows 111110-111114): DO NOT TOUCH.
 OptionTop kinds in list order `[0,1,3,6,7,8,9,2,5]` = Game, Camera, Sound&Display, Controller Config (own dialog), Key Config (own dialog), Input Device, Graphics, **Network (kind 2, label 110700 bank 200, help 110605 bank 201)**, Quit.
 The `*0x143EA0BF8` online-singleton setters belong to Graphics, not Network.
 **Kind 2 builder `0x140CCDED0(a1, a2) -> page*`** (2 args, no a3; factory `0x140CC4FE0` case 2 calls `ccded0(a2, a3)` and destroys its own a4, so OUR builder destroys nothing).

@@ -58,7 +58,7 @@
 - 上一笔的 `CooP-Sekiro-src/deploy.ps1` 只覆盖联机 DLL；改为仓库根 `deploy.ps1`，按 `-Unit coop|numbers|fpsunlock|savemanager|launcher|all`（默认 `all`）部署 5 个构建单元
 - 本机路径进未跟踪 `deploy.local.json`：`me3Dir`（整合包根，各单元按默认相对位置落盘）+ 可选 `targets.<unit>` 按单元覆盖；支持 `-Me3Dir` / 单单元 `-DeployDir` / `-DryRun` / `-Force`
 - 删除 `CooP-Sekiro-src/deploy.ps1`；`.gitignore` 放行根 `deploy.ps1`
-- `只狼模组启动器/build.ps1` 去掉写死的 `D:\Games\Sekiro\mods\...` 路径与旧部署提示，改为指向根 `deploy.ps1`
+- `只狼模组启动器/build.ps1` 去掉写死的 `mods\...` 绝对路径与旧部署提示，改为指向根 `deploy.ps1`
 - `docs\迁移说明.md` 补「单元 / 构建命令 / 构建产物 / 部署位置」对照表，`交接文档.md` §8.2 同步
 
 ## container-2026-12-16 — 部署路径本机化

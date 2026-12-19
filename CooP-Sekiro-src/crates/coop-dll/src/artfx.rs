@@ -1,7 +1,7 @@
 //! Combat art and prosthetic effects of the friend on the native remote
 //! (setting `sync_art_effects`, IMPLEMENTATION-NOTES § 14).
 //!
-//! Why they were missing [V, IDA on a private re7db copy, F:\Temp\ida_fx o1-o15]:
+//! Why they were missing [V, IDA on a private re7db copy, ida_fx o1-o15]:
 //! - Every TAE bullet of a player is created with the request flag `+0x3C & 8`
 //!   ("network synced"): the TAE bullet handlers (`0x7D5A70`, `0x7D5760`,
 //!   `0x7D5920`) set it from `chr.vtbl[53]` (is player).
@@ -38,7 +38,7 @@
 //!   messages dropped (counted "no remote"); the other peers' are still served.
 //!
 //! No double damage, with the game's own table (review fix 2026-10-23, IDA
-//! `F:\Temp\ida_fix` o2/o3/o17): the damage router `0xB6A040` picks an action
+//! `ida_fix` o2/o3/o17): the damage router `0xB6A040` picks an action
 //! from a 7x7 table `[victim class][attacker class]` (`0xB6F4C0`: 1 local
 //! player, 2 remote player, 3-6 NPC/enemy). Offline only our native remotes are
 //! class 2. Vanilla `[3..6][2]` is action 0 in both tables: `0xB6AB40` only
@@ -409,7 +409,7 @@ pub fn shutdown() {
 
 // --- Hooks (game thread, inside the BulletManager update) ---------------------
 //
-// Arity re-checked in IDA (review 2026-10-23, `F:\Temp\ida_fix` o1/o2): `0x8E7210`
+// Arity re-checked in IDA (review 2026-10-23, `ida_fix` o1/o2): `0x8E7210`
 // takes 4 register args (the site sets rcx/edx/r8/r9d only), `0x8E6B50` 5 (the 5th,
 // cap 0x19000, at [rsp+20h] of the caller), `0xB1A960` 3, `0x8E4010` none (rcx
 // ignored). The type-63 loop `0xB1D748..0xB1D7D0` reads only the vector's

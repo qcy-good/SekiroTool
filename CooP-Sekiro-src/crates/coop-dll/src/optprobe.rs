@@ -4,7 +4,7 @@
 //!
 //! - `0x140CB5E30` (OptionTop ctor, CSCommonOptionUnit): after the original returns, logs
 //!   `optprobe: OptionTop kinds = [...]` read from `*(unit+2744)` (u32 entries at +8, count at +56).
-//!   Prologue [VAR, IDA dis, F:\Temp\ida_opt\o12\summary.txt]: push rbp/rsi/rdi/r12/r13/r14/r15,
+//!   Prologue [VAR, IDA dis, ida_opt\o12\summary.txt]: push rbp/rsi/rdi/r12/r13/r14/r15,
 //!   i.e. `40 55 56 57 41 54 41 55 41 56 41 57` (same 12 bytes as `0x140CC37D0`), then `lea rbp,[rsp-2F80h]`.
 //! - `0x140CC4FE0(kind, a2, a3, std::function*)` (page factory): logs `optprobe: page kind K opened`.
 //!   Prologue from the design report (`48 8B C4 4C 89 48 20 57 48 83 EC 70`), checked at install.

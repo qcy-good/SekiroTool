@@ -1,6 +1,6 @@
-# pass 12 -> F:\SekiroRE\out43 : chr predicates used by the locomotion var writer
+# pass 12 -> out43 : chr predicates used by the locomotion var writer
 import os, ida_funcs, ida_hexrays, idautils, idc, ida_bytes
-OUT_DIR = r"F:\SekiroRE\out43"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out43"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 summary = []

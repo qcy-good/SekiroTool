@@ -1,6 +1,6 @@
-# pass 6 -> F:\SekiroRE\out36 : disasm notify setter chain, find invocation of the stored callback
+# pass 6 -> out36 : disasm notify setter chain, find invocation of the stored callback
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_segment, idautils, idc
-OUT_DIR = r"F:\SekiroRE\out36"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out36"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 summary, done = [], set()

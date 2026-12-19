@@ -1,13 +1,13 @@
 # RE: Sekiro Online v2.05 (`dinput8.dll`, Yui) – toimintaperiaatteet (2026-10-23)
 
 Kohde: `C:\Users\<user>\Downloads\SSDT_Fix_Repair_Steam\dinput8.dll` (SHA-256 `880bea34…f912c`, 424 960 B, x64, PDB `…\Sekiro-Online-Release\x64\Release\dinput8.pdb`).
-Analysoitiin kopio `F:\Temp\re_so\so.dll` (IDA 9.3 headless, kanta `F:\Temp\re_so\so.i64`). Pelin puoli: kopio `F:\Temp\re_so\game\g.i64` (quick_re7, 1.06, base `0x140000000`).
+Analysoitiin kopio `re_so\so.dll` (IDA 9.3 headless, kanta `re_so\so.i64`). Pelin puoli: kopio `re_so\game\g.i64` (quick_re7, 1.06, base `0x140000000`).
 Peliä ei ajettu, mitään asennusta ei muutettu. Raportissa on vain ideat, rakenteet ja osoitteet, ei heidän koodiaan.
 
 Merkinnät: **[VAR]** = varmistettu disassemblystä/dekompiloinnista, **[ARV]** = päätelty kontekstista, tarkistettava ajossa.
 Kaikki pelin osoitteet ovat RVA:ita (1.06). DLL:n sisäiset osoitteet (`0x18…`) ovat vain viitteeksi.
 
-Raakadata: `F:\Temp\re_so\sigtab.txt` (DLL:n AOB-kuviot), `F:\Temp\re_so\gsig2.txt` (kuviot ratkaistuna pelin RVA:iksi), `F:\Temp\re_so\ctx.txt` (pakettityypit hook-kohdissa), `F:\Temp\re_so\o1\all.c` (DLL:n dekompilaatti, vain omaan käyttöön).
+Raakadata: `re_so\sigtab.txt` (DLL:n AOB-kuviot), `re_so\gsig2.txt` (kuviot ratkaistuna pelin RVA:iksi), `re_so\ctx.txt` (pakettityypit hook-kohdissa), `re_so\o1\all.c` (DLL:n dekompilaatti, vain omaan käyttöön).
 
 ---
 

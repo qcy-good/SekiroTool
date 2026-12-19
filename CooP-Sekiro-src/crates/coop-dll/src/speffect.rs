@@ -20,7 +20,7 @@
 //! - a self-test runs before the rows are enabled: every vanilla id looked up
 //!   through the hooked function must give exactly the row the file holds.
 //!
-//! IDA (quick_re7 copy `F:\Temp\ida_sp`, RVAs):
+//! IDA (quick_re7 copy `ida_sp`, RVAs):
 //! - `0x10CEC30`: holder 15 → `file = *(*(rescap+0x70)+0x70)`; binary search in
 //!   `{u32 id, u32 index}` at `file + align16(u32 file-0x10)`; not found →
 //!   row 0; writes `out{+0 id, +8 row, +0x10 u8 paramdef version}`; void.

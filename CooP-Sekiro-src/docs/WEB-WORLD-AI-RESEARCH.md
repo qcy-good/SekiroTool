@@ -5,7 +5,7 @@ Tags: **[V]** = I read the primary file this session. **[X]** = two or more inde
 Game version: "1.06" below means Sekiro 1.06 (SekiroTool calls it "1.6.0"; the file version string starts `1.6.0.`). All RVAs are module-relative (add the `sekiro.exe` base, image base `0x140000000`).
 Not repeated here: items already in `NETCODE-RESEARCH.md`, `WEB-ANIM-RESEARCH.md`, `RE-FINDINGS-2.md` (ForceAnimation, FreezeAi bit, team type setter `0x9F5170` were already known; I only add cross-checks).
 
-Local scratch copies of the files I read: `F:\Temp\claude\C--Users-<user>-Documents-Default-Project-projects\1b4983ae-1b36-41a7-9459-828a695fbbc0\scratchpad\w\` (Offsets.cs, offsets.rs, ela.CT, ss_*.cs/rs).
+Local scratch copies of the files I read: `claude\C--Users-<user>-Documents-Default-Project-projects\1b4983ae-1b36-41a7-9459-828a695fbbc0\scratchpad\w\` (Offsets.cs, offsets.rs, ela.CT, ss_*.cs/rs).
 
 ---
 

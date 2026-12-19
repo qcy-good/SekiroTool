@@ -10,7 +10,7 @@ import ida_pro
 import ida_xref
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out6"
+OUT_DIR = r"out6"
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()

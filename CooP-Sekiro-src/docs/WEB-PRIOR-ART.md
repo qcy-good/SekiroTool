@@ -6,7 +6,7 @@ Tags: **[V]** = I read the primary file/page this session. **[X]** = two or more
 
 Not repeated here (already in `WEB-WORLD-AI-RESEARCH.md`, `NETCODE-RESEARCH.md`, `WEB-ANIM-RESEARCH.md`): AllNoUpdateAi `0x3D7A376`, FreezeAi bit `chr+0x1F41 & 0x10`, EventFlagMan/GetEvent/SetEvent RVAs and flag decomposition, ForceAnimation RVAs, team enum, boss flag list, native DSR packet list. I only cross-check or extend those.
 
-Local scratch copies of everything I cloned or fetched: `F:\Temp\claude\C--Users-<user>-Documents-Default-Project-projects\1b4983ae-1b36-41a7-9459-828a695fbbc0\scratchpad\repos\` (SekiroTool, fromsoftware-rs, sekiro-coop, unseamless-coop, me3) and `...\scratchpad\w\`, `...\web\`.
+Local scratch copies of everything I cloned or fetched: `claude\C--Users-<user>-Documents-Default-Project-projects\1b4983ae-1b36-41a7-9459-828a695fbbc0\scratchpad\repos\` (SekiroTool, fromsoftware-rs, sekiro-coop, unseamless-coop, me3) and `...\scratchpad\w\`, `...\web\`.
 ---
 
 ## 0. Landscape in one table

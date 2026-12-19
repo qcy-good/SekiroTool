@@ -2,7 +2,7 @@
 
 Tavoite: peli tuottaa ja kuluttaa omat NetAI- ja pelaajapakettinsa kuten Sekiro Onlinessa (SO), mutta tavut kulkevat `coop-net`-kuljetuksessa. Oikeaa `SprjSessionManager`ia ei käynnistetä eikä sen jäsenvektoria täytetä. Kaikki on testiasetuksen takana. Kun asetus on pois tai linkki katkeaa, alkuperäiset tavut palautetaan ja nykyinen järjestelmä (enemies.rs NetAI-pakotus, oma HP-auktoriteetti) toimii kuten ennenkin.
 
-Lähteet: oma kopio `F:\Temp\re_spec\g.i64` (sekiro.exe 1.06, base `0x140000000`), ajot `F:\Temp\re_spec\o1` … `o10` (`summary.txt`, `f_<ea>.c`), ajuri `F:\Temp\re_spec\job.py` (lisätty `disb` = osoite + tavut + käsky ja `callsto`). SO:n kohdat: `F:\Temp\re_so\gsig2.txt`, `so.asm`. Peliä ei ajettu. SO:n koodia ei ole kopioitu. Alla on vain pelin omat tavut ja omat ratkaisut.
+Lähteet: oma kopio `re_spec\g.i64` (sekiro.exe 1.06, base `0x140000000`), ajot `re_spec\o1` … `o10` (`summary.txt`, `f_<ea>.c`), ajuri `re_spec\job.py` (lisätty `disb` = osoite + tavut + käsky ja `callsto`). SO:n kohdat: `re_so\gsig2.txt`, `so.asm`. Peliä ei ajettu. SO:n koodia ei ole kopioitu. Alla on vain pelin omat tavut ja omat ratkaisut.
 Merkinnät: **[VAR]** = luettu disassemblystä/dekompilaatista, **[ARV]** = päätelmä, varmistettava ajossa. Kaikki osoitteet ovat RVA:ita. Tavut on luettu kannasta, joten ne ovat 1.06:n purettua koodia (levyn exe on salattu).
 
 ---

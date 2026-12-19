@@ -4,7 +4,7 @@
 //! Sekiro opens its generic dialog (`NS_SPRJ::GenDlgCtrl`, MenuMan `+0x1FB0`) from Lua
 //! scripts with `ShowGenDialog(msg, buttons, type, bool)` (registered at `0x140092150`,
 //! proxy `0x14068DF90`) and `CloseGenDialog()` (`0x1400921C0` -> `0x1408C4AC0`). The proxy
-//! does exactly what we do here (IDA, copy `F:\Temp\ida_dlg\db.i64`, outputs o2-o16):
+//! does exactly what we do here (IDA, copy `ida_dlg\db.i64`, outputs o2-o16):
 //! - `0x1408B6380 bool CanOpen()`: MenuMan menu states 17, 180, 182 all 0 and the global
 //!   byte `0x143D67250` 0 (no generic dialog up). The open-menu mask `0x8C58E0` sets its
 //!   bit 8 from it, so `game::menu_mask()` sees our dialog too.
@@ -35,7 +35,7 @@
 //! answers `Unavailable`: the caller falls back to the old behaviour (and says so in the
 //! log).
 //!
-//! Notices (owner 2026-10-23: never a box that needs OK) [VAR, IDA `F:\Temp\ida_v73`
+//! Notices (owner 2026-10-23: never a box that needs OK) [VAR, IDA `ida_v73`
 //! o9-o19]: `Important` notices use the game's status message, the one EMEVD 2007[3]
 //! (case 3 of `0x140909870` -> `0x14068CEC0`) shows: `0x140E13C30(u32 msg, bool)` runs a
 //! NewMenuSystem lambda (vtable `0x142B1DE00`, slot 2 `0x140E186F0`) that calls

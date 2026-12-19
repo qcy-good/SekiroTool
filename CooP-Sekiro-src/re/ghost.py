@@ -10,7 +10,7 @@ import ida_xref
 import idautils
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out5"
+OUT_DIR = r"out5"
 WANT = ["ReplayGhostIns", "CSDisplayGhost", "ReplayManipulator", "WanderingGhost", "PlayerIns::`vftable"]
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()

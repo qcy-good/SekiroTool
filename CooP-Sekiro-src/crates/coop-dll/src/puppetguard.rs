@@ -4,7 +4,7 @@
 //! raises it as a puppet (`statelog::owner_team_state`: active SpEffect stateInfo 302 and
 //! chr+0x70 == 2). On the other machine that enemy stays dead, so the enemy owner keeps
 //! sending HP 0 for it in its type-5 table. v8.59 stopped livesync / persist from killing a
-//! puppet; this is the remaining path (IDA 2026-10-28, `F:\Temp\re_puppet2` o1/o3, [VAR]):
+//! puppet; this is the remaining path (IDA 2026-10-28, `re_puppet2` o1/o3, [VAR]):
 //!
 //! ```text
 //! 0xA4B830 client branch, for every chr with a table entry (sentinel 0xF987 = none):

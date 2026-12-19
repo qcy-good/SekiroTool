@@ -1,5 +1,5 @@
 import os, ida_funcs, ida_hexrays, idautils, idc, idaapi, ida_auto, ida_segment
-OUT = r"F:\Temp\claude\C--Users-<user>-Documents-Default-Project-projects-sekiro-seamless\e14bfe0d-afb8-4abb-a78e-0870380b3209\scratchpad\ida\out2"
+OUT = r"claude\C--Users-<user>-Documents-Default-Project-projects-sekiro-seamless\e14bfe0d-afb8-4abb-a78e-0870380b3209\scratchpad\ida\out2"
 os.makedirs(OUT, exist_ok=True)
 ida_auto.auto_wait()
 ida_hexrays.init_hexrays_plugin()

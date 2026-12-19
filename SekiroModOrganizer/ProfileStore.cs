@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -43,7 +43,7 @@ namespace SekiroModOrganizer
             if (!string.IsNullOrEmpty(configured) && File.Exists(configured)) return configured;
 
             // 从 exe 所在目录逐级向上找：本目录 → 本目录\mods → 上级 → 上级\mods → …
-            // 这样 exe 放在整合包根（mods\）能用，放在仓库 SekiroTool\SekiroModOrganizer\ 也能找到 D:\Games\Sekiro\mods\只狼.me3
+            // 这样 exe 放在整合包根（mods\）能用，放在仓库 SekiroTool\SekiroModOrganizer\ 也能找到 <游戏根目录>\mods\只狼.me3
             string dir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
             for (int i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
             {

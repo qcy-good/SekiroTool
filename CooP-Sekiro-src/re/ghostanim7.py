@@ -1,8 +1,8 @@
-# IDAPython (headless): ghost animation part 2, pass 2 -> F:\SekiroRE\out31
+# IDAPython (headless): ghost animation part 2, pass 2 -> out31
 # Who fills behaviorModule+0x60 (sync recorder R): event list, set-variable list; hks hkbFireEvent binding.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_segment, idautils, idc, ida_nalt
 
-OUT_DIR = r"F:\SekiroRE\out31"
+OUT_DIR = r"out31"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

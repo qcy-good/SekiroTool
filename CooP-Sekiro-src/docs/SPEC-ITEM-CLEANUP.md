@@ -1,6 +1,6 @@
 # SPEC: orpojen Goods-esineiden siivous + palkinnot kaverin tapoista (Sekiro 1.06)
 
-Tila 2026-10-23. Lähde: IDA-kanta `quick_re7.i64` (kopio `F:\Temp\re_items\items.i64`), purut `F:\Temp\re_items\o1..o12`.
+Tila 2026-10-23. Lähde: IDA-kanta `quick_re7.i64` (kopio `re_items\items.i64`), purut `re_items\o1..o12`.
 Kaikki osoitteet ovat RVA:ita (VA − 0x140000000). [VAR] = luettu purusta. [PÄÄT] = päätelty, varmista ajossa lokilla.
 
 ## 1. Tunnistus: mikä on "?GoodsName?"

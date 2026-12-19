@@ -130,7 +130,7 @@ From the me3 source (`garyttierney/me3`, HEAD 2026-10-13):
 
 ## 6. Setup the user needs (both players)
 
-1. **Close the game.** Back up the current game folder (the one Steam uses, `F:\SteamLibrary\steamapps\common\Sekiro`) to e.g. `F:\Backup\Sekiro-SSDT-2026-10-22\`, so Sekiro Online can be restored later. `F:\Games\Sekiro` appears to be a second copy: leave it alone.
+1. **Close the game.** Back up the current game folder (the one Steam uses, `steamapps\common\Sekiro`) to e.g. `Sekiro-SSDT-2026-10-22\`, so Sekiro Online can be restored later. `Sekiro` appears to be a second copy: leave it alone.
 2. **Back up saves:** `%APPDATA%\Sekiro\` → a dated zip.
 3. **Remove the extra files** from the Steam game folder: `dinput8.dll`, `steam_api64.org`, `cream_api.ini`, `SekiroOnlineFont.ttf`, and any `modengine.ini` or mod folders. Steam's verify **restores modified files but does not delete extra files**, so a leftover `dinput8.dll` would still be loaded.
 4. **Steam → Sekiro → Properties → Installed Files → Verify integrity of game files.** This restores the original `sekiro.exe` and `steam_api64.dll`.

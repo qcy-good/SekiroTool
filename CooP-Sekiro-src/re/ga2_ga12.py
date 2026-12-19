@@ -1,6 +1,6 @@
-# pass 7 -> F:\SekiroRE\out37 : callback roles, prologues, delegate object
+# pass 7 -> out37 : callback roles, prologues, delegate object
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_segment, idautils, idc
-OUT_DIR = r"F:\SekiroRE\out37"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out37"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 summary, done = [], set()

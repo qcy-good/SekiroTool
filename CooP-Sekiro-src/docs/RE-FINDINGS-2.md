@@ -1,10 +1,10 @@
 # RE findings 2: flags, rest, camera, boss state, animation (Sekiro 1.06 / 1.6.0.0)
 
-Source: IDA 9.3 headless on the decrypted in-memory dump `F:\SekiroRE\quick.i64` (image base `0x140000000`). Static analysis only: the game was not run or modified.
+Source: IDA 9.3 headless on the decrypted in-memory dump `quick.i64` (image base `0x140000000`). Static analysis only: the game was not run or modified.
 All addresses are **RVAs** (add the module base at runtime). Prologue bytes were read from the dump, so they are the real runtime bytes.
 
 Scripts: `re/re2_flags.py`, `re/re2_cam.py`, `re/re2_misc.py`, `re/re2_boss.py`, `re/re2_boss2.py`, `re/re2_idol.py`, `re/re2_sync.py`.
-Decompiled output: `F:\SekiroRE\outRE2\{flags,cam,misc,boss,boss2,idol,sync}\` (one `.c` per function, plus `summary.txt`).
+Decompiled output: `outRE2\{flags,cam,misc,boss,boss2,idol,sync}\` (one `.c` per function, plus `summary.txt`).
 
 Confidence tags:
 - **[V]** verified by decompile
@@ -361,7 +361,7 @@ sx = (ndcX * 0.5f + 0.5f) * W;  sy = (1.f - (ndcY * 0.5f + 0.5f)) * H;
 
 ## § Ghost animation playback (2026-10-22)
 
-Scripts: `re/ghostanim.py` … `re/ghostanim5.py` (headless `idat -A -S<script> -L<log> F:\SekiroRE\quick.i64`, same dump as above). Output: `F:\SekiroRE\out16` … `out20`. Static analysis only; nothing below has been run in game yet. RVAs are relative to the module base.
+Scripts: `re/ghostanim.py` … `re/ghostanim5.py` (headless `idat -A -S<script> -L<log> quick.i64`, same dump as above). Output: `out16` … `out20`. Static analysis only; nothing below has been run in game yet. RVAs are relative to the module base.
 
 ### Why the current path returns null [V]
 
@@ -449,7 +449,7 @@ Other leads checked:
 
 ## § Ghost appearance (2026-10-22)
 
-Scripts: `re/ghostlook.py`, `re/ghostlook2.py` … `re/ghostlook9.py` (headless IDA on the same dump; copies run from `F:\SekiroRE\scripts\`, because `-S` breaks on paths with spaces). Output: `F:\SekiroRE\out21` … `out29`. Static analysis only. RVAs are relative to the module base. Tags as above: **[V]** decompile, **[I]** inferred, **[G]** guess.
+Scripts: `re/ghostlook.py`, `re/ghostlook2.py` … `re/ghostlook9.py` (headless IDA on the same dump; copies run from `scripts\`, because `-S` breaks on paths with spaces). Output: `out21` … `out29`. Static analysis only. RVAs are relative to the module base. Tags as above: **[V]** decompile, **[I]** inferred, **[G]** guess.
 
 ### Short answer
 
@@ -556,7 +556,7 @@ I did not trace what `+0xD8 = −0.5` and draw group 8 do inside GX. PhantomPara
 ## § Ghost animation, part 2 (2026-10-22)
 
 Follow-up to the live test where the raise hook on `0xFF1D10` saw almost no events for the player's graph.
-Scripts: `re/ghostanim6.py` … `re/ghostanim11.py` and `re/ga2_*.py` (headless IDA, run on a private copy `F:\SekiroRE\anim2db\quick_anim2.i64` so the shared IDB is never locked). Output: `F:\SekiroRE\out30` … `out45`. Static analysis only. RVAs are relative to the module base. Tags as above ([V] decompile, [I] inferred, [G] guess).
+Scripts: `re/ghostanim6.py` … `re/ghostanim11.py` and `re/ga2_*.py` (headless IDA, run on a private copy `anim2db\quick_anim2.i64` so the shared IDB is never locked). Output: `out30` … `out45`. Static analysis only. RVAs are relative to the module base. Tags as above ([V] decompile, [I] inferred, [G] guess).
 
 ### Why the 0xFF1D10 hook misses the player [V]
 
@@ -670,7 +670,7 @@ So the replay's event channel is a **state diff**. It sends the set of active sy
 ## § Solid ghost (2) (2026-10-22, pass 3)
 
 Follow-up to the live result "vtable clone with slot 248 → `0xA2B5B0` + `ChrAsmModel+0xD8 = 0` every frame + optional type 8 + re-dress: still a phantom".
-Scripts: `re/re3_job.py` (generic job runner; job list in `F:\SekiroRE\scripts\re3_job.txt`), run on a private copy `F:\SekiroRE\re3db\quick_re3.i64`. Output: `F:\SekiroRE\out50` … `out79`. Static analysis only. Tags as above.
+Scripts: `re/re3_job.py` (generic job runner; job list in `scripts\re3_job.txt`), run on a private copy `re3db\quick_re3.i64`. Output: `out50` … `out79`. Static analysis only. Tags as above.
 
 ### Short answer
 
@@ -879,7 +879,7 @@ No WorldChrManDbg "all no think" global was found in this pass (WorldChrManDbgIm
 ## § Native remote player (2026-10-22, pass 4)
 
 Question: is the DS3 "remote player" path (a PlayerIns driven by a NetworkManipulator from received packets, drawn as another player) still in 1.06 and usable offline?
-Scripts: `re/re6_job.py` (job runner, adds an `rtti` scan; job lists in `F:\SekiroRE\scripts6\job.txt`) and `re/re6_vtab.py`, run on a private copy `F:\SekiroRE\re6db\quick_re6.i64`. Output: `F:\SekiroRE\out100` … `out112` (`out100/netnames.txt` = all net-related RTTI classes with vtables). Static analysis only. Tags as above.
+Scripts: `re/re6_job.py` (job runner, adds an `rtti` scan; job lists in `scripts6\job.txt`) and `re/re6_vtab.py`, run on a private copy `re6db\quick_re6.i64`. Output: `out100` … `out112` (`out100/netnames.txt` = all net-related RTTI classes with vtables). Static analysis only. Tags as above.
 
 ### Short answer
 

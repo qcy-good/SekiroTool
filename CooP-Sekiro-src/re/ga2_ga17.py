@@ -1,6 +1,6 @@
-# pass 13 -> F:\SekiroRE\out44 : ReplayGhostIns / PlayerIns vtable slots 53/54 (is-remote predicate)
+# pass 13 -> out44 : ReplayGhostIns / PlayerIns vtable slots 53/54 (is-remote predicate)
 import os, ida_funcs, ida_hexrays, idautils, idc, ida_bytes, ida_name
-OUT_DIR = r"F:\SekiroRE\out44"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out44"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()
 for ea, name in idautils.Names():

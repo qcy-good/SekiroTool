@@ -10,7 +10,7 @@ now confirms or corrects them.
 **Method.** Nexus pages (description + full changelog) were read in a real browser (webcmd
 Cloak profile), because raw fetches get 403. The ERSC docs site was fetched directly. The
 ERSC 2.0.1 `ersc_settings.ini` and `locale/english.json` were read from the local extract
-`F:\Temp\re_ersc\extract\SeamlessCoop\`. BBSC and the other Bloodborne port's docs were
+`re_ersc\extract\SeamlessCoop\`. BBSC and the other Bloodborne port's docs were
 downloaded raw from GitHub (copies in this session's scratchpad). Steam threads and press
 articles were used only as secondary sources.
 
@@ -568,7 +568,7 @@ Where we diverge, the reason is one of four Sekiro or architecture facts:
 Primary [V]:
 - S1 ERSC Nexus description: https://www.nexusmods.com/eldenring/mods/510 (read 2026-10-24 in a real browser)
 - S2 ERSC Nexus changelog (1.0.1–1.9.7): https://www.nexusmods.com/eldenring/mods/510?tab=logs
-- S3 ERSC 2.0.1 `ersc_settings.ini` (local extract `F:\Temp\re_ersc\extract\SeamlessCoop\ersc_settings.ini`)
+- S3 ERSC 2.0.1 `ersc_settings.ini` (local extract `re_ersc\extract\SeamlessCoop\ersc_settings.ini`)
 - S4 ERSC 2.0.1 `locale/english.json` (same folder): `YKNX3_INFORMBEGINSPECTATEPLAYER`, `YKNX3_PLAYERDIED`, `YKNX3_EVERGAOLRADIUSERROR`, `ACTIONBUTTON_BOSSROOMKICKOUT`
 - S5 ERSC FAQ: https://ersc-docs.github.io/faq/
 - S6 ERSC Workarounds: https://ersc-docs.github.io/workarounds/ (and https://ersc-docs.github.io/how-to-install-and-update/)

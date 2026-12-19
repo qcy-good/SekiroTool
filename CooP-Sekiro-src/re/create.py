@@ -6,7 +6,7 @@ import ida_hexrays
 import ida_pro
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out4"
+OUT_DIR = r"out4"
 ROOTS = [0x140A05550, 0x1409CB210, 0x1407CEAF0]
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000
 os.makedirs(OUT_DIR, exist_ok=True)

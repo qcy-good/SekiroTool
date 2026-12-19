@@ -1,8 +1,8 @@
 # IDAPython (headless): how to play an animation on a ReplayGhostIns.
-# Output: F:\SekiroRE\out16 (one .c per function + summary.txt). Static only.
+# Output: out16 (one .c per function + summary.txt). Static only.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_pro, ida_segment, idautils, idc
 
-OUT_DIR = r"F:\SekiroRE\out16"
+OUT_DIR = r"out16"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

@@ -5,7 +5,7 @@ import ida_hexrays
 import ida_pro
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out7"
+OUT_DIR = r"out7"
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000
 TARGETS = [
     (0x1409A7F70, "data_ctor"),

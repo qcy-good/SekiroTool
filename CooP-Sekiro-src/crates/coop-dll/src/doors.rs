@@ -2,7 +2,7 @@
 //!
 //! Live 7.4 (2026-10-24 01:30-02:05): a door one player opened ended up closed for the
 //! other, and opening it there did not fix it. Root cause from IDA (copy
-//! `F:\Temp\ida_world`, jobs w1-w6):
+//! `ida_world`, jobs w1-w6):
 //! - the player's own ObjAct (`0x6BA7B0` -> `0x6BC1B0` with `info+114 = 1`) does not SET
 //!   the door's event flag, it TOGGLES it: state vtable slot 4 (`0x6B6470`, door and
 //!   one-way door; `0x6B64A0` one-loop) is `SetFlag(f, GetFlag(f) == 0)`, `f = state+0x10`;
@@ -31,7 +31,7 @@
 //! played an ObjAct player animation (`ObjActParam.playerAnimId`, like ownworld.rs).
 //! Guards 2/3 stay off for a while after a rest (rest-reset flags are no toggles).
 //!
-//! Layout, re-derived 2026-10-24 (copy `F:\Temp\ida_doors`, jobs d1-d7) — [VAR] = read in
+//! Layout, re-derived 2026-10-24 (copy `ida_doors`, jobs d1-d7) — [VAR] = read in
 //! the IDA output, [ARV] = inferred:
 //! - `*(base+0x3D55EC8)` is the `FD4Singleton<SprjWorldObjActMan>` instance: `0x6B8400`
 //!   and `0x810BB0` pass it straight to its update `0x6BE1B0` -> `0x6BE740` [VAR];

@@ -3,8 +3,8 @@
 Toteutusspeksi kahdelle ominaisuudelle nykyisellä mallilla (oma UDP, isäntä on vihollisten
 HP-auktoriteetti, pelin nettisessio pois). Pohjana RE-ERSC.md §3/§4.2/§6, RE-SEKIRO-ONLINE.md §4,
 RE-BACKSTAB.md, RE-DEATH-RESET.md §1–§3 ja enemies.rs.
-- IDA-kanta `F:\Temp\re_debuff\db.i64` (kopio `quick_re7.i64`), ajuri `F:\Temp\re_debuff\job.py`,
-  tulokset `F:\Temp\re_debuff\o1 … o13` (`summary.txt` + `f_<ea>.c`), param-indeksikartta `pmap2.txt`.
+- IDA-kanta `re_debuff\db.i64` (kopio `quick_re7.i64`), ajuri `re_debuff\job.py`,
+  tulokset `re_debuff\o1 … o13` (`summary.txt` + `f_<ea>.c`), param-indeksikartta `pmap2.txt`.
 - **[VAR]** = luettu dekompiloinnista/tavuista, **[ARV]** = päätelmä, **[LIVE]** = varmistettava ajossa.
 - RVA = IDA-osoite − 0x140000000. Peliä ei ajettu, repon koodiin ei koskettu.
 

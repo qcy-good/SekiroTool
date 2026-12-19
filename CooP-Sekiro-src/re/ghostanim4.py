@@ -1,7 +1,7 @@
-# IDAPython (headless): ghost animation, pass 4 -> F:\SekiroRE\out19
+# IDAPython (headless): ghost animation, pass 4 -> out19
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_pro, ida_segment, idautils, idc
 
-OUT_DIR = r"F:\SekiroRE\out19"
+OUT_DIR = r"out19"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

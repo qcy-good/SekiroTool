@@ -1,6 +1,6 @@
-# pass 8 -> F:\SekiroRE\out38 : find invokers of the delegate at singleton(0x143D92828)+0x20
+# pass 8 -> out38 : find invokers of the delegate at singleton(0x143D92828)+0x20
 import os, ida_bytes, ida_funcs, ida_hexrays, idautils, idc
-OUT_DIR = r"F:\SekiroRE\out38"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out38"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 summary = []

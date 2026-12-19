@@ -63,7 +63,7 @@ def main():
     ap.add_argument("pngs", nargs="*", default=[os.path.join(DESIGN, f"gpt-{n}.png") for n in ("bell", "charm", "thread")])
     ap.add_argument("--ids", default=",".join(map(str, DEFAULT_IDS)))
     ap.add_argument("--out", default=OUT)
-    ap.add_argument("--preview", default=r"F:\Temp\icons\preview_blob")
+    ap.add_argument("--preview", default=r"icons\preview_blob")
     args = ap.parse_args()
     ids = [int(v) for v in args.ids.split(",")]
     assert len(args.pngs) == 3 and len(ids) == 3

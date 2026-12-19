@@ -9,7 +9,7 @@
 //! of the player who triggered it; the friend's NPC then has the shared "already given"
 //! flags and never gives it again: a soft-lock for the friend.
 //!
-//! IDA (copy `F:\Temp\ida_grant\db.i64`, outputs `o1`..`o5`):
+//! IDA (copy `ida_grant\db.i64`, outputs `o1`..`o5`):
 //! - `0x918810 AwardItemLot(MapItemMan*, lot, bool)` is only reached from script code:
 //!   `0x689FF0` (EMEVD 2003[4] = case 4 of the EMEVD dispatcher `0x904EF0`, ESD talk command
 //!   104 in `0x11C63A0`, the Lua binding registered at `0x8FBB0`), `0x68A010` (EMEVD case 36),

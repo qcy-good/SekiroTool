@@ -1,7 +1,7 @@
 //! No pausing while a companion is connected (`[GAMEPLAY] no_pause_in_coop = 1`,
 //! IMPLEMENTATION-NOTES §28, NOT verified live). Solo play pauses as before.
 //!
-//! How Sekiro pauses [VAR, IDA copy `F:\Temp\ida_v73\db.i64`, jobs o1-o8]:
+//! How Sekiro pauses [VAR, IDA copy `ida_v73\db.i64`, jobs o1-o8]:
 //! - `NS_SPRJ::CSPauseManagerImp` (instance `0x143E9DA30`, built in `0x140A6F060` by
 //!   `0x1411731C0`) keeps a list of `CSPauseIns` objects: `_Instant` (vtable `0x142BBEC18`,
 //!   pauses one frame), `_MenuHandle` (`0x142BBEC40`, made by `0x141173830` for every menu

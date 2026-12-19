@@ -1,6 +1,6 @@
 # RE-FINDINGS-2: flag network-sync predicate (sub_1406C4240) and SetEventFlagAndSync callers
 import os, ida_funcs, ida_hexrays, ida_pro, idautils, idc
-OUT_DIR = r"F:\SekiroRE\outRE2\sync"
+OUT_DIR = r"outRE2\sync"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 BASE = 0x140000000

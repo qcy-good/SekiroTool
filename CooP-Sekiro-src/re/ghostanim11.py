@@ -1,8 +1,8 @@
-# IDAPython (headless): ghost animation part 2, pass 9 -> F:\SekiroRE\out39
+# IDAPython (headless): ghost animation part 2, pass 9 -> out39
 # Locomotion variable table near 0x143B08E40 (MoveAngle / MoveSpeedLevel / MoveDirection): contents and users.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_segment, idautils, idc
 
-OUT_DIR = r"F:\SekiroRE\out39"
+OUT_DIR = r"out39"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

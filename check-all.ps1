@@ -64,19 +64,77 @@ $checks = @(
     [pscustomobject]@{
         Id    = '1.1'
         Group = '1. 容器结构'
-        Title = '跟踪文件无个人标识'
-        Desc  = 'git 跟踪文件里不得出现作者 SteamID 或本机用户路径等个人标识，避免公开仓库泄露。'
+        Title = '跟踪文件无绝对路径'
+        Desc  = 'git 跟踪文件里不得出现带盘符的绝对路径（盘符 + 冒号 + 反斜杠或正斜杠），对别人毫无意义；改成相对路径或占位符。白名单按前缀放行（不区分大小写）：标准系统路径（C:\Windows\、C:\Program Files\、C:\Program Files (x86)\）、占位符（C:\Users\<user>、C:\Users\<你>、C:\path\to\）、上游快照示例（C:\Users\admin\、C:\game-archive\、D:\ModBase）、单测夹具（C:\Users\xCl、C:\Users\a\、C:\S0000.sl2\、C:\x\、C:\mods\、D:\Games\SteamLibrary、E:\MoreGames）。'
         Run   = {
             param($ctx)
-            try { git --version | Out-Null } catch { return @{ Skip = $true; Msg = 'git 不可用，跳过个人标识扫描' } }
-            # 这两个串故意拆开拼：本文件自己也在扫描范围内，整串写进来会被自己命中。
-            $steamId  = '76561198989' + '302711'
-            $userPath = 'C:\Users\' + [char]0x59 + 'ang'
-            $leaks = @()
-            if (@(git -C $ctx.Root grep -l -I -F $steamId 2>$null).Count -gt 0) { $leaks += 'steam id' }
-            if (@(git -C $ctx.Root grep -l -I -F $userPath 2>$null).Count -gt 0) { $leaks += 'local user path' }
-            if ($leaks.Count -eq 0) { return @{ Ok = $true; Msg = '跟踪文件里没有 SteamID / 本机路径' } }
-            return @{ Ok = $false; Msg = ('personal identifiers in tracked files: ' + ($leaks -join ', ')) }
+            try { git --version | Out-Null } catch { return @{ Skip = $true; Msg = 'git 不可用，跳过绝对路径扫描' } }
+
+            # 白名单前缀：命中路径把 / 归一成 \ 并压掉连续反斜杠后（转义字符串里的 \\），
+            # 不区分大小写以这些前缀开头就放行。本文件也在扫描范围内，所以下面每一条
+            # 示例本身必须能被白名单放行，否则会自己判红。
+            $allow = @(
+                'C:\Windows',                     # 标准系统路径（含第三方头文件里的 c:/windows/fonts、WINDIR 兜底）
+                'C:\Program Files\',              # 标准系统路径
+                'C:\Program Files (x86)\',        # 标准系统路径（vcvars64.bat 候选、Steam 默认目录）
+                'C:\Users\<user>',                # 占位符（文档惯例）
+                'C:\Users\<你>',                   # 占位符（旧迁移说明）
+                'C:\path\to\',                    # 占位符（deploy.ps1 示例）
+                'C:\Users\admin\',                # 上游 me3-src 文档示例
+                'C:\game-archive\',               # 上游 me3-src FAQ 示例
+                'D:\ModBase',                     # 上游 me3-src 单测夹具
+                'C:\Users\xCl',                   # 单测夹具 coop-dll savefile.rs（含 xCl\xf8 转义字节串）
+                'C:\Users\a\',                    # 单测夹具 coop-dll savefile.rs
+                'C:\S0000.sl2\',                  # 单测夹具 coop-dll savefile.rs
+                'C:\x\',                          # 单测夹具 coop-audit lib.rs
+                'C:\mods\',                       # 单测夹具 coop-dll testsync.rs（转义字符串）
+                'D:\Games\SteamLibrary',          # 单测夹具 coop-launcher main.rs
+                'E:\MoreGames'                    # 单测夹具 coop-launcher main.rs
+            )
+            $rx = [regex]'(?<![A-Za-z0-9+._%-])[A-Za-z]:[\\/]'
+
+            $raw = @()
+            $gitExit = 0
+            $prevEnc = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+                $raw = @(& git -C $ctx.Root -c core.quotepath=false grep -n -I --no-color -E '[A-Za-z]:[\\/]' 2>$null)
+                $gitExit = $LASTEXITCODE
+            } finally {
+                [Console]::OutputEncoding = $prevEnc
+            }
+            if ($gitExit -gt 1) { return @{ Skip = $true; Msg = 'git grep 失败，跳过绝对路径扫描' } }
+
+            $hits = @()
+            $badFiles = @{}
+            foreach ($ln in $raw) {
+                if ([string]::IsNullOrEmpty($ln)) { continue }
+                $c1 = $ln.IndexOf(':')
+                if ($c1 -lt 1) { continue }
+                $c2 = $ln.IndexOf(':', $c1 + 1)
+                if ($c2 -lt 0) { continue }
+                $file = $ln.Substring(0, $c1)
+                $lineNo = $ln.Substring($c1 + 1, $c2 - $c1 - 1)
+                $txt = $ln.Substring($c2 + 1)
+                foreach ($m in $rx.Matches($txt)) {
+                    $len = [Math]::Min(64, $txt.Length - $m.Index)
+                    $probe = $txt.Substring($m.Index, $len).Replace('/', '\') -replace '\\+', '\'
+                    $ok = $false
+                    foreach ($a in $allow) {
+                        if ($probe.StartsWith($a, [System.StringComparison]::OrdinalIgnoreCase)) { $ok = $true; break }
+                    }
+                    if ($ok) { continue }
+                    $tok = ($txt.Substring($m.Index) -split '[\s`"'']')[0]
+                    if ($tok.Length -gt 60) { $tok = $tok.Substring(0, 60) }
+                    $hits += ('{0}:{1} {2}' -f $file, $lineNo, $tok)
+                    $badFiles[$file] = 1
+                }
+            }
+            if ($hits.Count -eq 0) { return @{ Ok = $true; Msg = '跟踪文件里没有带盘符的绝对路径' } }
+            $head = @($hits | Select-Object -First 8) -join '; '
+            $more = ''
+            if ($hits.Count -gt 8) { $more = ' ... (+' + ($hits.Count - 8) + ' more)' }
+            return @{ Ok = $false; Msg = ('absolute paths in tracked files: ' + $hits.Count + ' hit(s) in ' + $badFiles.Count + ' file(s): ' + $head + $more) }
         }
     }
 )

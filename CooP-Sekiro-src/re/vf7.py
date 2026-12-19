@@ -1,5 +1,5 @@
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_pro, idc
-OUT_DIR = r"F:\SekiroRE\out14"
+OUT_DIR = r"out14"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000

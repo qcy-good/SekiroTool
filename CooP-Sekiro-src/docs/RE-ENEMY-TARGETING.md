@@ -1,7 +1,7 @@
 # Vihollisten kohteenvalinta ja aktivointi vs. kaverin natiivi PlayerIns (2026-10-23)
 
 Kysymys: miksi isännän pelissä viholliset eivät reagoi kaveriin (natiivi remote-PlayerIns, chr type 1, team `+0x74 = 2`), ja mikä on pienin muutos.
-Lähde: staattinen analyysi, IDA 9.3 + Hex-Rays, oma kopio `F:\Temp\re_enemy\db.i64` (sekiro.exe 1.06, image base `0x140000000`). Ajot: `F:\Temp\re_enemy\o1` … `o24` (`summary.txt` + `f_<ea>.c`). Peliä ei käynnistetty, mitään ei muokattu.
+Lähde: staattinen analyysi, IDA 9.3 + Hex-Rays, oma kopio `re_enemy\db.i64` (sekiro.exe 1.06, image base `0x140000000`). Ajot: `re_enemy\o1` … `o24` (`summary.txt` + `f_<ea>.c`). Peliä ei käynnistetty, mitään ei muokattu.
 Merkinnät: **[VAR]** = luettu dekompiloidusta koodista. **[ARV]** = päätelmä. Osoitteet ovat RVA:ita (`0x140xxxxxx - 0x140000000`).
 
 ## Lyhyt vastaus

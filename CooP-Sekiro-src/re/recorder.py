@@ -1,7 +1,7 @@
 # IDAPython: ReplayRecorder (records the player for bloodstains/Remnants in
 # the same bit-packed frame format ReplayManipulator plays back).
 import os, ida_funcs, ida_hexrays, ida_name, ida_pro, ida_xref, idautils, idc
-OUT_DIR = r"F:\SekiroRE\out11"
+OUT_DIR = r"out11"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000

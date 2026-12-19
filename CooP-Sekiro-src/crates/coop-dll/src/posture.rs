@@ -1,7 +1,7 @@
 //! Posture and deathblow sync next to the HP sync (setting `sync_posture`,
 //! IMPLEMENTATION-NOTES § 20, protocol VERSION 9, NOT verified live).
 //!
-//! Game side [V, IDA on a private re7db copy, F:\Temp\ida_post o1-o6]:
+//! Game side [V, IDA on a private re7db copy, ida_post o1-o6]:
 //! - Posture lives in the chr data module (`*(*(chr+0x1FF8)+0x18)`): current
 //!   `+0x148`, max `+0x14C` (base max `+0x150`, scaling.rs). It counts DOWN:
 //!   the hit path `0xB6E6A0` calls `0xBD4DE0(data, -hit.postureDamage(+484), 1)`.

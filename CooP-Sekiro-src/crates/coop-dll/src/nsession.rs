@@ -61,7 +61,7 @@
 //! With one peer everything behaves as the 2-player PROTO 4 build.
 //!
 //! Every RVA and byte below was re-read in IDA on a private copy
-//! (F:\Temp\ida_ns\db.i64, jobs o1-o4, 2026-10-23).
+//! (ida_ns\db.i64, jobs o1-o4, 2026-10-23).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};

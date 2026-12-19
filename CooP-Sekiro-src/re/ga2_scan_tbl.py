@@ -1,6 +1,6 @@
-# brute-force: rip-relative refs into the variable-name table 0x143B08E28..0x143B09400 -> F:\SekiroRE\out40\scan.txt
+# brute-force: rip-relative refs into the variable-name table 0x143B08E28..0x143B09400 -> out40\scan.txt
 import os, struct, ida_bytes, ida_segment, idautils, idc, ida_funcs, ida_hexrays
-OUT = r"F:\SekiroRE\out40"; os.makedirs(OUT, exist_ok=True)
+OUT = r"out40"; os.makedirs(OUT, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 LO, HI = B + 0x3B08E28, B + 0x3B09800

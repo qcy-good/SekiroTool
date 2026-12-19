@@ -1,8 +1,8 @@
-# IDAPython (headless): ghost animation part 2, pass 4 -> F:\SekiroRE\out33
+# IDAPython (headless): ghost animation part 2, pass 4 -> out33
 # Who calls the per-event notify 0xB42390 (fn pointer); hks hkbFireEvent binding; recorder frame timing.
 import os, ida_bytes, ida_funcs, ida_hexrays, ida_name, ida_segment, idautils, idc, ida_search
 
-OUT_DIR = r"F:\SekiroRE\out33"
+OUT_DIR = r"out33"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()

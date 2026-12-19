@@ -143,7 +143,7 @@ mixed versions locked out by version bump.
 
 ## 5. P0 results + API freeze (2026-10-24)
 
-IDA on a private copy `F:\Temp\ida_multi\db.i64` (from ida_v75), jobs `o1`-`o7` (decompiles
+IDA on a private copy `ida_multi\db.i64` (from ida_v75), jobs `o1`-`o7` (decompiles
 and disassembly in those folders). Addresses are RVAs (image base 0x140000000).
 
 ### 5.1 IDA answers

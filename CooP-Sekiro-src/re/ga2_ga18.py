@@ -1,6 +1,6 @@
-# pass 14 -> F:\SekiroRE\out45 : ReplayManipulator vtable; who consumes +864 (velocity) / writes move input (+16)
+# pass 14 -> out45 : ReplayManipulator vtable; who consumes +864 (velocity) / writes move input (+16)
 import os, ida_funcs, ida_hexrays, idautils, idc, ida_bytes, ida_name, ida_segment
-OUT_DIR = r"F:\SekiroRE\out45"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out45"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary, done = [], set()
 def is_code(ea):

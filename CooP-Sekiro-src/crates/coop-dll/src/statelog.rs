@@ -42,7 +42,7 @@ const DATA_HP: usize = 0x130;
 const DATA_FLAGS: usize = 0x228;
 const MENU_MAN_RVA: usize = 0x3D67408;
 const MENU_STATES: usize = 0x20;
-/// The setter `0x1408C68B0(id, v)` accepts ids up to 0x3E7 [VAR, IDA `F:\Temp\ida_102`]:
+/// The setter `0x1408C68B0(id, v)` accepts ids up to 0x3E7 [VAR, IDA `ida_102`]:
 /// 1000 slots, not 256 (live 2026-10-24 lock: no change in 0..255, so log them all).
 const MENU_STATE_COUNT: usize = 1000;
 /// ChrIns modules: ThrowModule `+0x88`, its node `+0x10`, node timer `+0x144`
@@ -362,7 +362,7 @@ fn resurrect_blocks(p: usize) -> String {
 const SP_NODE_FLAGS: usize = 0x1C;
 const SP_NODE_INACTIVE: u32 = 0x800C_0003;
 /// stateInfo 302: the chr's team for every targeting and hit check (`0x9F1510`) is its owner's
-/// team instead of chr+0x74, but only while chr+0x70 == 2 (IDA 2026-10-27, `F:\Temp\re_puppet`).
+/// team instead of chr+0x74, but only while chr+0x70 == 2 (IDA 2026-10-27, `re_puppet`).
 /// The Puppeteer Ninjutsu puppet [I: the only vanilla use we know that turns an enemy to our side].
 const STATE_OWNER_TEAM: u16 = 302;
 const OWNER_TEAM_TYPE: u32 = 2;

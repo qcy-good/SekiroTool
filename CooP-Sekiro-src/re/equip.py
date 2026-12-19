@@ -8,7 +8,7 @@ import ida_funcs
 import ida_hexrays
 import ida_pro
 
-OUT_DIR = r"F:\SekiroRE\out8"
+OUT_DIR = r"out8"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 summary = []

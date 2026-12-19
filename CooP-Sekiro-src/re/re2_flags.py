@@ -1,6 +1,6 @@
 # RE-FINDINGS-2: event flag set/get + rest + RTTI class list for camera/boss
 import os, ida_funcs, ida_hexrays, ida_name, ida_pro, idautils, idc, ida_bytes, ida_ua
-OUT_DIR = r"F:\SekiroRE\outRE2\flags"
+OUT_DIR = r"outRE2\flags"
 os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000

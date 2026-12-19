@@ -8,7 +8,7 @@ import ida_hexrays
 import ida_pro
 import idc
 
-OUT_DIR = r"F:\SekiroRE\out2"
+OUT_DIR = r"out2"
 STEPS = 0x143D88050
 TEXT_LO, TEXT_HI = 0x140001000, 0x14291D000
 os.makedirs(OUT_DIR, exist_ok=True)

@@ -6,7 +6,7 @@ Kysymys: onko ersc.dll:n Themida/WinLicense-suojauksen purkamisesta tai analyysi
 - Tarvitsemamme tieto on joko jo luettavassa koodissa, saatavilla suojaamattomasta Sekiro Onlinesta (sama tekijä, sama peli), tai selvitettävissä omalla ajonaikaisella lokituksella Sekirossa.
 - Suojatut osat ovat pääosin Elden Ring -kohtaisia osoitteita ja tunnisteita. Ne eivät siirry Sekiroon.
 
-Pohja: `docs\RE-ERSC.md` ja agentin työtiedostot `F:\Temp\re_ersc\` (`ersc.i64`, `ersc.asm`, `o1`, `o2\all.c`). Alkuperäinen DLL on muuttamaton (`extract\SeamlessCoop\ersc.dll`, SHA-256 FCD11A18…). Tähän arvioon ei ajettu uusia IDA-analyyseja. Mittaukset on tehty olemassa olevasta IDA-listauksesta (`ersc.asm`) tekstihauilla. Modia tai sen testiversiota ei muutettu.
+Pohja: `docs\RE-ERSC.md` ja agentin työtiedostot `re_ersc\` (`ersc.i64`, `ersc.asm`, `o1`, `o2\all.c`). Alkuperäinen DLL on muuttamaton (`extract\SeamlessCoop\ersc.dll`, SHA-256 FCD11A18…). Tähän arvioon ei ajettu uusia IDA-analyyseja. Mittaukset on tehty olemassa olevasta IDA-listauksesta (`ersc.asm`) tekstihauilla. Modia tai sen testiversiota ei muutettu.
 
 Merkinnät: **[VAR]** = mitattu tiedostoista, **[ARV]** = päätelmä.
 
@@ -47,7 +47,7 @@ Ne ovat saavuttamattomissa, koska Themida korvaa nämä funktiot virtuaalikoneen
 
 - **Siirrettävyys.** Suojatut tiedot ovat ER-binäärin osoitteita ja ER:n event-id:itä. Sekirossa ne pitää joka tapauksessa löytää uudelleen, eikä ER:n osoite auta.
 - **Parempi lähde samaan kysymykseen.** Sekiro Online on saman tekijän modi *Sekirolle*, eikä sitä ole pakattu.
-  - Siitä on jo ratkaistu 84/85 kutsuttua pelin funktiota ja 119/121 hook-kohtaa 1.06-osoitteiksi (RE-SEKIRO-ONLINE.md, `F:\Temp\re_so\gsig2.txt`).
+  - Siitä on jo ratkaistu 84/85 kutsuttua pelin funktiota ja 119/121 hook-kohtaa 1.06-osoitteiksi (RE-SEKIRO-ONLINE.md, `re_so\gsig2.txt`).
   - Se kattaa juuri ne asiat, joita ERSC:n suojattu osa piilottaa: session väärennyskohdat, vihollispakettien send/recv-kohdat, lippupaketti 26, EMEVD-moninpeliehdot.
 - **Mekanismit tunnetaan jo** luettavasta koodista ja julkisista lähteistä. Arkkitehtuuripäätökseen riittää tieto *miten* ERSC toimii, eikä tarkkoja ER-osoitteita tarvita.
 - **Kustannus ja riski.**

@@ -1,6 +1,6 @@
-# pass 10 -> F:\SekiroRE\out41 : who writes the cached locomotion vars (bm+0x980+4k) each frame
+# pass 10 -> out41 : who writes the cached locomotion vars (bm+0x980+4k) each frame
 import os, ida_funcs, ida_hexrays, idautils, idc, ida_bytes
-OUT_DIR = r"F:\SekiroRE\out41"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out41"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 summary, done = [], set()

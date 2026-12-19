@@ -284,7 +284,7 @@ fn parse_vdf_library_paths(content: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for line in content.lines() {
         let parts: Vec<&str> = line.split('"').collect();
-        // Matches `"path"   "D:\\SteamLibrary"` or legacy `"1"   "D:\\SteamLibrary"`
+        // Matches `"path"   "<library dir>"` or legacy `"1"   "<library dir>"`
         if parts.len() >= 5 {
             let key = parts[1].trim();
             let val = parts[3].trim();

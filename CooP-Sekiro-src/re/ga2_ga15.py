@@ -1,6 +1,6 @@
-# pass 11 -> F:\SekiroRE\out42 : accessors of the bm var-index cache (+980h indexed)
+# pass 11 -> out42 : accessors of the bm var-index cache (+980h indexed)
 import os, ida_funcs, ida_hexrays, idautils, idc
-OUT_DIR = r"F:\SekiroRE\out42"; os.makedirs(OUT_DIR, exist_ok=True)
+OUT_DIR = r"out42"; os.makedirs(OUT_DIR, exist_ok=True)
 ida_hexrays.init_hexrays_plugin()
 B = 0x140000000
 summary, done = [], set()
