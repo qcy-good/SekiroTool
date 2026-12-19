@@ -807,6 +807,9 @@ impl Puppet {
             if !hands_off {
                 crash::breadcrumb("itemdrop");
                 self.itemdrop.tick(n, &self.peers, player, here, in_world_since.elapsed(), self.menu_open);
+                if crate::nsession::step_aside::enemy_sync_off() {
+                    crate::nsession::sync_enemy_targets(n);
+                }
             }
         } else {
             self.itemdrop.on_disconnected();

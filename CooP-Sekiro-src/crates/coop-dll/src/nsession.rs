@@ -1598,6 +1598,108 @@ fn clear_queues() {
             q.clear();
         }
     }
+    clear_enemy_targets();
+}
+
+static SENT_TARGETS: Mutex<Option<HashMap<u16, u8>>> = Mutex::new(None);
+static REMOTE_TARGETS: Mutex<Option<HashMap<u16, u8>>> = Mutex::new(None);
+
+fn clear_enemy_targets() {
+    if let Ok(mut g) = SENT_TARGETS.lock()
+        && let Some(m) = g.as_mut()
+    {
+        m.clear();
+    }
+    if let Ok(mut g) = REMOTE_TARGETS.lock()
+        && let Some(m) = g.as_mut()
+    {
+        m.clear();
+    }
+}
+
+/// Pure: maps a local player netId (from either `chr+0x78` or `0xA4CE60`) to its session slot.
+fn resolve_player_slot(raw_nid: u16, map_a: &PnetMap, map_b: &PnetMap) -> Option<u8> {
+    if raw_nid == NO_NET_ID {
+        return None;
+    }
+    map_a
+        .iter()
+        .position(|&m| m == raw_nid)
+        .or_else(|| map_b.iter().position(|&m| m == raw_nid))
+        .map(|s| s as u8)
+}
+
+/// Pure: maps a wire session slot back to this machine's local player/remote netId.
+fn map_target_slot_to_local(slot: u8, local_map: &PnetMap) -> Option<u16> {
+    let idx = slot as usize;
+    (idx < SLOTS && local_map[idx] != NO_NET_ID).then_some(local_map[idx])
+}
+
+/// world.rs (`EV_ENEMY_TARGET`): records the owner's current player-target slot for `enemy_nid`.
+pub fn on_enemy_target_event(enemy_nid: u16, slot: u8) {
+    if let Ok(mut g) = REMOTE_TARGETS.lock() {
+        let map = g.get_or_insert_with(HashMap::new);
+        if (slot as usize) < SLOTS {
+            map.insert(enemy_nid, slot);
+        } else {
+            map.remove(&enemy_nid);
+        }
+    }
+}
+
+/// Keeps `WorldChrMan+0x630` / `NetAIManipulator` player targets translated across session
+/// slots so ranged attacks and projectiles from host-driven bosses (e.g. Genichiro's bow) aim
+/// at the same player on joiners instead of inverting `0xA000` to the local player.
+pub fn sync_enemy_targets(net: &mut crate::net::Net) {
+    if !OWNS_ENEMIES.load(Ordering::Relaxed) {
+        return;
+    }
+    let map_a = pnet_map(false);
+    let map_b = pnet_map(true);
+    for chr in enemy_chrs() {
+        let Some(nid) = crate::netai::net_id(chr) else { continue };
+        match crate::netai::active_kind(chr) {
+            1 => {
+                // ComAI locally owns this enemy: publish player target changes by slot.
+                let slot = crate::netai::read_behavior_target(nid)
+                    .and_then(|(mode, raw)| (mode == crate::netai::TARGET_CHR).then(|| resolve_player_slot(raw, &map_a, &map_b)).flatten());
+                if let Ok(mut g) = SENT_TARGETS.lock() {
+                    let sent = g.get_or_insert_with(HashMap::new);
+                    match slot {
+                        Some(s) => {
+                            if sent.get(&nid).copied() != Some(s) {
+                                sent.insert(nid, s);
+                                net.send_event(crate::world::EV_ENEMY_TARGET, nid as i32, s as i32);
+                            }
+                        }
+                        None => {
+                            if sent.get(&nid).is_some_and(|&s| s != 0xFF) {
+                                sent.insert(nid, 0xFF);
+                                net.send_event(crate::world::EV_ENEMY_TARGET, nid as i32, 0xFF);
+                            }
+                        }
+                    }
+                }
+            }
+            0 => {
+                // NetAI remote-driven: rewrite pending behavior record + manipulator target to our local netId for that slot.
+                let remote_slot = REMOTE_TARGETS.lock().ok().and_then(|g| g.as_ref()?.get(&nid).copied());
+                if let Some(slot) = remote_slot {
+                    let want = map_target_slot_to_local(slot, &map_a);
+                    crate::netai::rewrite_pending_behavior_target(nid, want);
+                    match want {
+                        Some(t) => {
+                            let _ = crate::netai::write_manip_target_chr(chr, t);
+                        }
+                        None => {
+                            let _ = crate::netai::write_manip_target_none(chr);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A peer that left alone: what it sent and the game has not taken yet goes.
@@ -4179,7 +4281,7 @@ fn slot_pnets(slot: u8) -> [u16; 2] {
 /// A throw with a remote player (any peer's, here a native remote) as attacker or defender
 /// keeps that peer's native pin off this long: the game owns both characters' positions
 /// for the paired animation (native.rs `follow_peers`; v7.11 puppet.rs for the friend).
-const REMOTE_THROW_MS: u64 = 4000;
+const REMOTE_THROW_MS: u64 = 5000;
 /// Per slot: `now_ms` until which that slot's player (its remote here) is in a throw
 /// (0 = never). Our own slot is never set.
 static REMOTE_THROW_UNTIL: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
@@ -4218,6 +4320,25 @@ fn throw_remote_slots(sent: bool, attacker: Option<u16>, defender: u16, me: u8, 
     mask
 }
 
+/// Wire-form (`WIRE_SLOT | slot`) remote slots involved in a received `T_THROW`.
+fn throw_wire_remote_slots(d: &[u8], me: u8) -> u8 {
+    let Some(defender) = get_u16(d, THROW_DEFENDER) else { return 0 };
+    let attacker = get_u16(d, THROW_ATTACKER);
+    let empty = [[NO_NET_ID; 2]; SLOTS];
+    throw_remote_slots(true, attacker, defender, me, &empty)
+}
+
+/// Extends `REMOTE_THROW_UNTIL` and notifies `native` immediately to release the pin and
+/// flush pre-throw `PTYPE_FRAME` pose updates for every slot bit in `remotes`.
+fn release_remote_throw_pins(remotes: u8, now: u64) {
+    for (s, until) in REMOTE_THROW_UNTIL.iter().enumerate() {
+        if remotes & (1 << s) != 0 {
+            until.fetch_max(now + REMOTE_THROW_MS, Ordering::Relaxed);
+            crate::native::on_remote_throw(crate::net::PeerId(s as u8));
+        }
+    }
+}
+
 /// Send hook / serve (game threads): note the defender of a throw. Never blocks. `d` is
 /// the wire form when sent (our player = `WIRE_SLOT | ME`), ours when received from
 /// `origin`.
@@ -4233,11 +4354,7 @@ fn note_throw(d: &[u8], sent: bool, origin: u8) {
     let now = crate::game::now_ms();
     let pnets: [[u16; 2]; SLOTS] = std::array::from_fn(|s| slot_pnets(s as u8));
     let remotes = throw_remote_slots(sent, attacker, defender, me, &pnets);
-    for (s, until) in REMOTE_THROW_UNTIL.iter().enumerate() {
-        if remotes & (1 << s) != 0 {
-            until.store(now + REMOTE_THROW_MS, Ordering::Relaxed);
-        }
-    }
+    release_remote_throw_pins(remotes, now);
     // 2026-10-24: always logged (throws are rare) so the attacker field can be checked live.
     if THROW_EVIDENCE_LOGS.fetch_add(1, Ordering::Relaxed) < 200 {
         log::line(&format!(
@@ -5147,6 +5264,12 @@ fn on_game(from: u8, t: u8, body: &[u8]) {
             if t == T_THROW && whitelisted(t as u32) {
                 let defender = get_u16(d, THROW_DEFENDER).unwrap_or(NO_NET_ID);
                 if dblock::boss_body_net(defender) {
+                    // v1.3.7.40 (P0 upstream): release the remote thrower's native pin and
+                    // flush stale pre-throw pose frames so the paired deathblow pose sticks.
+                    release_remote_throw_pins(
+                        throw_wire_remote_slots(d, ME.load(Ordering::Relaxed)),
+                        crate::game::now_ms(),
+                    );
                     // v1.3.7.31: shared boss mode (`boss_shared = 1`) the host's body is the
                     // one both players fight. Dropping the peer's throw outright let the host
                     // body keep walking/attacking through the client's deathblow, which could
@@ -5167,6 +5290,12 @@ fn on_game(from: u8, t: u8, body: &[u8]) {
             }
             if relays(host, mode) && whitelisted(t as u32) && !targets(true, Dst::All, origin, engaged_links()).is_empty() {
                 relay(t, origin, d);
+            }
+            if t == T_THROW && whitelisted(t as u32) {
+                release_remote_throw_pins(
+                    throw_wire_remote_slots(d, ME.load(Ordering::Relaxed)),
+                    crate::game::now_ms(),
+                );
             }
             push_in(origin, t, d.to_vec());
         }
@@ -7304,6 +7433,7 @@ pub fn on_rest(why: &str) {
 /// before the world goes; the next world starts new handshakes (and netId checks).
 pub fn on_world_reset(why: &str) {
     dblock::reset();
+    clear_enemy_targets();
     set_client_stealth_miniboss(Vec::new());
     let mut g = engine();
     let Some(e) = g.as_mut() else { return };
@@ -7428,6 +7558,12 @@ mod tests {
         assert_eq!(throw_remote_slots(false, Some(0x100), 9, 0, &pnets), 0b100);
         assert_eq!(throw_remote_slots(false, Some(0xA000), 0x101, 0, &pnets), 0);
         assert_eq!(throw_remote_slots(false, Some(NO_NET_ID), NO_NET_ID, 0, &pnets), 0);
+        // Wire helper extracts remote slots without needing local pnet tables.
+        let mut wire = vec![0u8; 0x2C];
+        put_u16(&mut wire, THROW_DEFENDER, 0x0821);
+        put_u16(&mut wire, THROW_ATTACKER, WIRE_SLOT | 1);
+        assert_eq!(throw_wire_remote_slots(&wire, 0), 0b10);
+        assert_eq!(throw_wire_remote_slots(&wire, 1), 0);
     }
 
     #[test]
@@ -8662,6 +8798,36 @@ mod tests {
         assert_eq!(s[7], 0xE9);
         assert_eq!(i32::from_le_bytes([s[8], s[9], s[10], s[11]]), 0x1000 - 12);
         assert_eq!(s.len(), 12);
+    }
+
+    #[test]
+    fn p0_enemy_target_slot_translation_swaps_local_player_to_remote() {
+        let map_of = |me: usize, own: u16, peers: &[(usize, u16)]| -> PnetMap {
+            let mut m = [NO_NET_ID; SLOTS];
+            m[me] = own;
+            for &(s, n) in peers {
+                m[s] = n;
+            }
+            m
+        };
+        let host_a = map_of(0, 0xA000, &[(1, 0xA001), (2, 0xA002)]);
+        let host_b = map_of(0, 0xB000, &[(1, 0xB001), (2, 0xB002)]);
+        let joiner_a = map_of(1, 0xA000, &[(0, 0xA001), (2, 0xA002)]);
+
+        let s0 = resolve_player_slot(0xA000, &host_a, &host_b);
+        assert_eq!(s0, Some(0));
+        assert_eq!(resolve_player_slot(0xB000, &host_a, &host_b), Some(0));
+        assert_eq!(map_target_slot_to_local(s0.unwrap(), &joiner_a), Some(0xA001));
+
+        let s1 = resolve_player_slot(0xA001, &host_a, &host_b);
+        assert_eq!(s1, Some(1));
+        assert_eq!(map_target_slot_to_local(s1.unwrap(), &joiner_a), Some(0xA000));
+
+        let s2 = resolve_player_slot(0xB002, &host_a, &host_b);
+        assert_eq!(s2, Some(2));
+        assert_eq!(map_target_slot_to_local(s2.unwrap(), &joiner_a), Some(0xA002));
+        assert_eq!(resolve_player_slot(NO_NET_ID, &host_a, &host_b), None);
+        assert_eq!(map_target_slot_to_local(4, &joiner_a), None);
     }
 }
 

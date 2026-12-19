@@ -63,10 +63,15 @@ pub const EV_OBJACT: u8 = 45;
 /// Full party wipe (`a = 0`) or boss-fight wipe (`a = boss entity`): clear persisted boss HP
 /// and guard against pre-wipe state until everyone finishes reloading.
 pub const EV_WIPE: u8 = 46;
+/// Boss gauge name/entity sync: a = entity id, b = boss param id (npc_name_id).
+pub const EV_BOSS_GAUGE: u8 = 47;
+/// Enemy player-target slot sync: a = enemy netId, b = session slot (0xFF = none).
+pub const EV_ENEMY_TARGET: u8 = 48;
 /// Stand-in learned on one machine (v1.3.7.8): `a` = copy entity, `b` = table boss entity.
 /// Both machines must know a `双倍敌人` copy is a shared boss body: live 2026-12-18 17:27,
 /// only the client learned 1400474; the host kept treating it as an ordinary enemy.
-pub const EV_STAND_IN: u8 = 47;
+/// Moved from 47 to 49 in P0 (upstream reserves 47 = EV_BOSS_GAUGE, 48 = EV_ENEMY_TARGET).
+pub const EV_STAND_IN: u8 = 49;
 /// Bulk from the killer of a boss: the item lots the fight gave it (bossrules.rs).
 pub const BULK_BOSS_REWARD: u8 = 6;
 /// Bulk transfer kind of the host's flag dump.
@@ -526,6 +531,8 @@ pub struct World {
     peer_world: BTreeMap<PeerId, PeerWorld>,
     /// New `EV_BOSS(1)`s from these peers; bossrules.rs shows the notices and clears them.
     boss_announce: Vec<PeerId>,
+    /// Boss gauge entity -> boss name id learned from `EV_BOSS_GAUGE`.
+    boss_names: HashMap<i32, i32>,
     writes_per_id: HashMap<u32, u32>,
     sent: u32,
     received: u32,
@@ -629,6 +636,7 @@ impl World {
                 p.down = false;
             }
             self.boss_announce.clear();
+            self.boss_names.clear();
             crate::doors::reset();
             self.intro.reset();
             self.talk_tagged.clear();
@@ -990,6 +998,24 @@ impl World {
                         }
                     }
                 }
+                EV_BOSS_GAUGE => {
+                    if a > 0 && b > 0 {
+                        self.boss_names.insert(a, b);
+                    }
+                    if is_host {
+                        for p in peers.iter().map(|p| p.id).filter(|&p| p != from) {
+                            net.send_event_to(Dest::Peer(p), EV_BOSS_GAUGE, a, b);
+                        }
+                    }
+                }
+                EV_ENEMY_TARGET => {
+                    crate::nsession::on_enemy_target_event(a as u16, b as u8);
+                    if is_host {
+                        for p in peers.iter().map(|p| p.id).filter(|&p| p != from) {
+                            net.send_event_to(Dest::Peer(p), EV_ENEMY_TARGET, a, b);
+                        }
+                    }
+                }
                 // Stand-in learned on one machine (v1.3.7.8): teach the other.
                 EV_STAND_IN => {
                     if let Some(enc) = crate::bosses::encounter_by_body(b) {
@@ -1329,6 +1355,11 @@ impl World {
         if let Some(p) = self.peer_world.get_mut(&id) {
             p.boss = None;
         }
+    }
+
+    /// Boss gauge name id a peer told us for `entity` (`EV_BOSS_GAUGE`).
+    pub fn peer_boss_name(&self, entity: i32) -> Option<i32> {
+        self.boss_names.get(&entity).copied()
     }
 
     /// Every peer's running boss fight: (peer, entity, since), in id order.

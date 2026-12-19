@@ -193,6 +193,7 @@ static EPOCHS: AtomicU64 = AtomicU64::new(0);
 /// `auto_connect = 1` the old automatic session comes back once we are in a world.
 pub fn on_title() {
     crate::optmenu::on_title();
+    crate::bossrules::clear_remote_boss_positions();
     SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     let was = INTENT.load(Ordering::Acquire);
     if INVITE_LOBBY.load(Ordering::Acquire) == 0 && (was == INTENT_HOST || was == INTENT_JOIN) {
@@ -1492,6 +1493,7 @@ impl Net {
                 let epoch = self.epoch_of(from);
                 if !crate::nsession::on_raw(id, ptype, &data, epoch)
                     && !crate::artfx::on_raw(id, ptype, &data)
+                    && !crate::bossrules::on_raw(id, ptype, &data)
                 {
                     crate::native::push_inbound(id, ptype, data)
                 }
@@ -1744,6 +1746,7 @@ impl Drop for Net {
         }
         // No session any more: stop teeing our player's packets.
         crate::native::set_forward(0);
+        crate::bossrules::clear_remote_boss_positions();
         publish_link(Link::Off);
         if let Some(Ok(state)) = self.upnp.as_ref().map(|s| s.lock())
             && let UpnpState::Mapped(m) = &*state

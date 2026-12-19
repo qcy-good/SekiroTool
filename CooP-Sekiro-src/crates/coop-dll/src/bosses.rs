@@ -397,6 +397,119 @@ pub fn final_entity(enc: &Encounter) -> i32 {
     if enc.hbd_final > 0 { enc.hbd_final } else { enc.entities[0] }
 }
 
+/// For a multi-phase boss's second entity (`1000810`, `1110801`, `1110920`, `1120860`), returns the
+/// prior phase entity id (`1000800`, `1110800`, `1110900`, `1120830`).
+pub fn prior_phase_of(entity: i32) -> Option<i32> {
+    encounter_of(entity).and_then(|e| {
+        (!e.phase_flags.is_empty() && e.final_entities.contains(&entity))
+            .then(|| e.entities.first().copied())
+            .flatten()
+            .filter(|&p| p != entity)
+    })
+}
+
+/// True for Folding Screen Monkeys' invisible controller (`2000800`) and monkey targets
+/// (`2000801..=2000804`, including the Invisible Monkey `2000804`) whose Draw bit must not be
+/// forced on blindly.
+pub fn is_invisible_gauge_or_monkey(entity: i32) -> bool {
+    matches!(entity, 2000800..=2000804)
+}
+
+/// Known single-life miniboss entity IDs (`NPC_DEATHBLOWS == 1`).
+pub fn is_known_single_life_miniboss(entity: i32) -> bool {
+    matches!(entity, 1110440 | 2500570 | 2000400 | 2500406 | 1110660 | 2500550 | 2500551)
+}
+
+/// True when `entity` belongs to a main boss encounter or is a known single-life miniboss.
+pub fn is_boss_or_miniboss_entity(entity: i32) -> bool {
+    encounter_of(entity).is_some() || is_known_single_life_miniboss(entity)
+}
+
+/// Returns the primary boss entity for pre-loaded Phase-2 companions, illusions, or helpers
+/// that sit dormant off-arena / at full HP during Phase 1.
+pub fn phase2_companion_of(entity: i32) -> Option<i32> {
+    match entity {
+        1700852 | 1700851 => Some(1700850),
+        1000901 => Some(1000900),
+        2500851 | 2500853 | 2500854 => Some(2500850),
+        1700801 => Some(1700800),
+        _ => None,
+    }
+}
+
+/// Pure predicate: `entity` is a dormant Phase-2 companion/illusion whose primary boss still
+/// has all starting lives intact (`primary_full_lives`) and whose own entity is untouched.
+pub fn is_dormant_companion(entity: i32, active_gauge: Option<i32>, primary_full_lives: bool, self_untouched: bool) -> bool {
+    phase2_companion_of(entity).is_some() && active_gauge != Some(entity) && primary_full_lives && self_untouched
+}
+
+/// Pure predicate: `entity` is a pre-loaded later phase whose prior phase is still alive and whose
+/// own boss gauge is not active yet (e.g. Lady Butterfly `1000810` hidden under the floor during P1).
+pub fn is_dormant_phase(entity: i32, active_gauge: Option<i32>, prior_alive: bool) -> bool {
+    prior_phase_of(entity).is_some() && active_gauge != Some(entity) && prior_alive
+}
+
+static PEER_ACTIVE_BOSSES: [std::sync::atomic::AtomicI32; 4] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; 4];
+
+/// Publishes up to 4 active boss entity IDs currently fought by connected peers so
+/// `dormant_phase_now` never treats an active peer boss (e.g. Phase-2 Way of Tomoe) as dormant.
+pub fn set_peer_active_bosses(entities: &[i32]) {
+    use std::sync::atomic::Ordering;
+    let mut i = 0;
+    for &ent in entities {
+        if ent > 0 && i < PEER_ACTIVE_BOSSES.len() {
+            PEER_ACTIVE_BOSSES[i].store(ent, Ordering::Release);
+            i += 1;
+        }
+    }
+    while i < PEER_ACTIVE_BOSSES.len() {
+        PEER_ACTIVE_BOSSES[i].store(0, Ordering::Release);
+        i += 1;
+    }
+}
+
+/// True when any connected peer is currently reporting `entity` as an active boss.
+pub fn is_peer_active_boss(entity: i32) -> bool {
+    entity > 0
+        && PEER_ACTIVE_BOSSES
+            .iter()
+            .any(|a| a.load(std::sync::atomic::Ordering::Acquire) == entity)
+}
+
+/// Live query: whether `entity` is currently a dormant later-phase boss (`1000810`, `1110801`,
+/// `1110920`, `1120860`) or a dormant Phase-2 companion/illusion (`1700852`, `1000901`, `2500851`..`854`).
+/// Learned stand-ins return false here: their dormancy is judged per body in bossrules.rs.
+pub fn dormant_phase_now(entity: i32) -> bool {
+    let prior = prior_phase_of(entity);
+    let companion = phase2_companion_of(entity);
+    if prior.is_none() && companion.is_none() {
+        return false;
+    }
+    if is_peer_active_boss(entity) {
+        return false;
+    }
+    let gauge = crate::game::boss_state().map(|b| b.entity);
+    if let Some(prior) = prior {
+        let prior_alive = crate::game::chr_by_entity_id(prior)
+            .and_then(|c| c.hp())
+            .is_some_and(|hp| hp > 0);
+        return is_dormant_phase(entity, gauge, prior_alive);
+    }
+    if let Some(primary) = companion {
+        let primary_full_lives = crate::game::chr_by_entity_id(primary).is_some_and(|c| {
+            let lives0 = crate::livesync::lives0_of(c);
+            let lives = crate::livesync::read_data(c).map(|d| d.4);
+            lives0 >= 2 && lives.is_some_and(|l| l >= lives0)
+        });
+        let self_untouched = crate::game::chr_by_entity_id(entity).is_none_or(|c| {
+            crate::livesync::read_data(c).is_none_or(|(_, hp, max_hp, _, _)| max_hp <= 0 || hp >= max_hp)
+        });
+        return is_dormant_companion(entity, gauge, primary_full_lives, self_untouched);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
