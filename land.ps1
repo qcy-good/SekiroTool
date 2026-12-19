@@ -68,6 +68,74 @@ function Invoke-Gate([string]$phase) {
     }
 }
 
+function Write-LandDoc($lockObj) {
+    # 每次运行顺手刷新本机的 land说明.md（被 .gitignore 的 /* 忽略，不入库）。
+    try {
+        $lines = @()
+        $lines += '# land说明（land.ps1 自动生成，勿手改）'
+        $lines += ''
+        $lines += ('- 生成时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+        $lines += '- 脚本：`land.ps1`'
+        $lines += ''
+        $lines += '## 一句话'
+        $lines += ''
+        $lines += '改完代码或文档、验证通过后，用一条命令收尾：自检 → 本地提交 → 刷新「最近变更」和变更索引；发版时再写 CHANGELOG、改 plugins.lock.json 版本、打本地 tag。**不编译、不部署、不 push**。'
+        $lines += ''
+        $lines += '## 用法'
+        $lines += ''
+        $lines += '```powershell'
+        $lines += 'pwsh -NoProfile -File .\land.ps1 -Unit <单元> -Type <类型> -Summary "改了什么" -Why "为什么" -Verified "怎么验证的"'
+        $lines += '# 发版再加 -Release -Version <版本>；只预览加 -DryRun'
+        $lines += '```'
+        $lines += ''
+        $lines += '| 参数 | 必填 | 说明 |'
+        $lines += '| --- | --- | --- |'
+        $lines += '| `-Unit` | 是 | 单元 id（见文末表格），或 `docs` 表示只改文档/容器级内容 |'
+        $lines += '| `-Type` | 否 | 普通改动类型：`feat` / `fix` / `docs` / `chore` / `refactor` / `test` / `perf`，默认 `feat` |'
+        $lines += '| `-Summary` | 是 | 这次改了什么；只能一行，不能含竖线字符 |'
+        $lines += '| `-Why` | 是 | 为什么改；只能一行 |'
+        $lines += '| `-Verified` | 是 | 怎么验证的；只能一行 |'
+        $lines += '| `-Release` | 否 | 发版本，需同时给 `-Version`；只能用于 authored / assets 单元（`docs` 和 vendored 不能发版） |'
+        $lines += '| `-Version` | 随 -Release | 版本号，如 `0.2.0` 或 `1.3.7-beta`；`coop` 要求 `crates\coop-dll\src\ui.rs` 里的 `MOD_VERSION` 已等于它 |'
+        $lines += '| `-DryRun` | 否 | 只打印会做什么，不改文件、不提交、不打 tag |'
+        $lines += ''
+        $lines += '## 它按顺序做什么'
+        $lines += ''
+        $lines += '1. 校验参数和单元（Summary / Why / Verified 必须非空、单行，Summary 不能含竖线字符）'
+        $lines += '2. 发版时：校验 `MOD_VERSION`（仅 coop）、tag 不能已存在、CHANGELOG 不能已有该版本小节；写 `<单元>/CHANGELOG.md` 顶部小节并更新 `plugins.lock.json` 的 version'
+        $lines += '3. 跑 `check-all.ps1` 第一道门禁（失败自动还原第 2 步写的 CHANGELOG / plugins.lock.json 并中止）'
+        $lines += '4. `git add -A` + `git commit`（仅本地）：把工作区所有未被忽略的改动都提交'
+        $lines += '5. 跑 `make-recent.ps1` 刷新最近变更块和变更索引 → 有变化就 `git commit --amend --no-edit` 折进同一个提交 → 再跑 `make-recent.ps1 -Check` 复查'
+        $lines += '6. 再跑一次 `check-all.ps1`（amend 后复查）'
+        $lines += '7. 发版时 `git tag -a` 打本地注释 tag（coop 用 `v<版本>`，其他用 `<单元>/v<版本>`）'
+        $lines += ''
+        $lines += '## 提交信息长什么样'
+        $lines += ''
+        $lines += '- 普通：`<Type>(<范围>): <Summary>`；范围：`-Unit docs` 写成 `container`，其他就是单元 id'
+        $lines += '- 发版：`release(<单元>): v<版本> - <Summary>`'
+        $lines += '- 正文：空行后一行 `Why: ...`，再一行 `Verified: ...`'
+        $lines += ''
+        $lines += '## 注意'
+        $lines += ''
+        $lines += '- 它会把工作区里所有未被 `.gitignore` 忽略的改动一起提交，跑前先 `git status` 确认只有这一轮的改动。'
+        $lines += '- 本机约定：land 通过 `工具\wmi-run.ps1` 跑（WMI 隐藏窗口，原因见 `docs\沙箱回收站.md`）；WMI 返回 0 只代表启动成功，要核对日志、`git log -1`、`git status`。'
+        $lines += '- 只做本地提交和本地 tag，不会 push；结尾会打印 push 命令，推不推你自己定。'
+        $lines += ''
+        $lines += '## 当前单元（来自 plugins.lock.json）'
+        $lines += ''
+        $lines += '| 单元 | 类型 | 版本 | 目录 | 可发版 |'
+        $lines += '| --- | --- | --- | --- | --- |'
+        foreach ($lu in @($lockObj.units)) {
+            $k = [string]$lu.kind
+            $rel = if ($k -eq 'authored' -or $k -eq 'assets') { '是' } else { '否' }
+            $ver = if ($lu.version) { [string]$lu.version } else { '—' }
+            $lines += ('| `' + $lu.id + '` | ' + $k + ' | ' + $ver + ' | `' + $lu.path + '` | ' + $rel + ' |')
+        }
+        $docPath = Join-Path $root 'land说明.md'
+        [IO.File]::WriteAllText($docPath, (($lines -join "`n") + "`n"), $utf8NoBom)
+    } catch { }
+}
+
 foreach ($pair in @(@('Summary', $Summary), @('Why', $Why), @('Verified', $Verified))) {
     $name = $pair[0]
     $val = [string]$pair[1]
@@ -82,6 +150,7 @@ if ($Summary.Contains('|')) { throw 'Summary must not contain a pipe character' 
 $lockPath = Join-Path $root 'plugins.lock.json'
 $lockText = Read-Text $lockPath
 $lock = $lockText | ConvertFrom-Json
+Write-LandDoc $lock
 
 $u = $null
 if ($Unit -ne 'docs') {

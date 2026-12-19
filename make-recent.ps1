@@ -46,6 +46,55 @@ foreach ($u in @($lock.units)) {
 # fall through into the container digest/index. Keep in sync with unit removals.
 $retiredScopes = @('launcher', 'savemanager')
 
+function Write-RecentDoc {
+    # 每次运行顺手刷新本机的 make-recent说明.md（被 .gitignore 的 /* 忽略，不入库）。
+    try {
+        $lines = @()
+        $lines += '# make-recent说明（make-recent.ps1 自动生成，勿手改）'
+        $lines += ''
+        $lines += ('- 生成时间：' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
+        $lines += '- 脚本：`make-recent.ps1`'
+        $lines += ''
+        $lines += '## 一句话'
+        $lines += ''
+        $lines += '从 `git log` 重新生成「最近变更」块和变更索引，让交接文档 / 单元交接页里的记录始终跟提交历史一致。平时由 `land.ps1` 自动调用，一般不用手跑。'
+        $lines += ''
+        $lines += '## 会刷新的 4 类文件'
+        $lines += ''
+        $lines += '| 产物 | 位置 | 内容 | 写法 |'
+        $lines += '| --- | --- | --- | --- |'
+        $lines += '| 最近变更块 | `交接文档.md` 的 `<!-- recent:begin -->`…`<!-- recent:end -->` | 容器级提交，最近 10 条 | 只替换标记之间的内容 |'
+        $lines += '| 最近变更块 | `docs\handover\<单元>\单元交接页.md` 的同款标记 | 该单元提交，最近 10 条 | 只替换标记之间的内容 |'
+        $lines += '| 变更索引 | `docs\变更索引.md` 的 `<!-- index:begin -->`…`<!-- index:end -->` | 容器级提交全量 | 重写整个文件（自动生成，勿手改） |'
+        $lines += '| 变更索引 | `docs\handover\<单元>\变更索引.md` | 该单元提交全量 | 重写整个文件（自动生成，勿手改） |'
+        $lines += ''
+        $lines += '## 归属规则'
+        $lines += ''
+        $lines += '- 提交标题是 `release(<单元>): v… - …` 或 `<类型>(<单元>): …` → 归该单元；'
+        $lines += '- 其余（`container`、旧的无 scope 提交、merge 等）→ 归容器；'
+        $lines += ('- 已退役单元的旧提交（' + (($retiredScopes | ForEach-Object { '`' + $_ + '`' }) -join '、') + '）直接跳过，不落进容器；')
+        $lines += '- 时间取作者时间（北京时间 `yyyy-MM-dd HH:mm:ss`），按时间倒序；最近变更块只保留前 10 条；'
+        $lines += '- 比较新旧内容时忽略 CRLF / LF 差异。'
+        $lines += ''
+        $lines += '## 用法'
+        $lines += ''
+        $lines += '```powershell'
+        $lines += 'pwsh -NoProfile -File .\make-recent.ps1          # 生成 / 刷新上面 4 类文件'
+        $lines += 'pwsh -NoProfile -File .\make-recent.ps1 -Check   # 只检查是否过期：过期打印 stale: ... 并退出 1'
+        $lines += 'pwsh -NoProfile -File .\make-recent.ps1 -DryRun  # 只列出每个目标多少条、stale 还是 up to date'
+        $lines += '```'
+        $lines += ''
+        $lines += '## 当前配置（来自 plugins.lock.json 和脚本）'
+        $lines += ''
+        $lines += ('- 已登记单元（各自有一份单元交接页最近变更块 + 变更索引）：' + (($units | ForEach-Object { '`' + $_.Id + '`' }) -join '、'))
+        $lines += ('- 退役跳过：' + (($retiredScopes | ForEach-Object { '`' + $_ + '`' }) -join '、'))
+        $lines += ('- 最近变更块条数上限：' + $blockLimit)
+        $docPath = Join-Path $root 'make-recent说明.md'
+        [IO.File]::WriteAllText($docPath, (($lines -join "`n") + "`n"), $utf8NoBom)
+    } catch { }
+}
+Write-RecentDoc
+
 $prevEnc = [Console]::OutputEncoding
 try {
     [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
