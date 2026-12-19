@@ -606,11 +606,13 @@ extern "C" fn core_detour(
         if swapped && ret != 0 && id == 104030 && entity > 0
             && crate::livesync::is_local_boss_body(entity)
         {
-            let res = crate::anim::play(game::Chr(chr), 20110);
+            let body = game::Chr(chr);
+            let we = crate::anim::play_wevent(body, 20110);
+            let pl = crate::anim::play(body, 20110);
             let n = FC_ANIM_PLAYS.fetch_add(1, Ordering::Relaxed) + 1;
             if n <= 32 {
                 log::line(&format!(
-                    "enemyfx: remote firecracker trying native anim 20110 on boss {entity}: {res:?} (#{n})"
+                    "enemyfx: remote firecracker trying native anim 20110 on boss {entity}: play_wevent {we:?} play {pl:?} (#{n})"
                 ));
             }
         }
