@@ -882,15 +882,7 @@ impl Enemies {
             return;
         }
         self.last_world_seed = Some(now);
-        let mut seen = HashSet::new();
-        self.known = crate::nsession::enemy_chrs()
-            .into_iter()
-            .filter(|&c| c != player)
-            .filter_map(|c| {
-                let id = c.entity_id().filter(|&id| id > 0)?;
-                seen.insert(id).then_some((id, c))
-            })
-            .collect();
+        self.known = world_enemy_list(player);
     }
 
     fn seed_loaded_from_world(&mut self, player: Chr) {
@@ -899,11 +891,10 @@ impl Enemies {
             return;
         }
         self.last_world_seed = Some(now);
-        for c in crate::nsession::enemy_chrs() {
-            if c == player || self.known.iter().any(|&(_, k)| k == c) {
+        for (id, c) in world_enemy_list(player) {
+            if self.known.iter().any(|&(k, _)| k == id) {
                 continue;
             }
-            let Some(id) = c.entity_id().filter(|&id| id > 0) else { continue };
             self.known.push((id, c));
         }
     }
@@ -2230,6 +2221,34 @@ fn shared_boss_claim_blocked(boss_local: bool, shared_boss: bool, posture_ready:
 
 /// Starts with two or more lives (NpcParam deathblows): a boss or a miniboss, also one that
 /// is missing from the bosses table and shows no gauge here (Headless, live 2026-10-27).
+/// Every tracked enemy here plus learned stand-ins. Stand-ins (e.g. 1400474)
+/// are spawned copies that are not EnemyIns instances, so `enemy_chrs()`
+/// misses them: host never streamed states/NetAI for them and the client's
+/// copy stayed on its own local AI (live 2026-12-19: its perilous attack
+/// facing the host's player showed a 危 on the client).
+fn world_enemy_list(player: Chr) -> Vec<(i32, Chr)> {
+    let mut seen = HashSet::new();
+    let mut v: Vec<(i32, Chr)> = crate::nsession::enemy_chrs()
+        .into_iter()
+        .filter(|&c| c != player)
+        .filter_map(|c| {
+            let id = c.entity_id().filter(|&id| id > 0)?;
+            seen.insert(id).then_some((id, c))
+        })
+        .collect();
+    for (id, _) in crate::bosses::stand_ins() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some(c) = game::chr_by_entity_id(id)
+            && c != player
+        {
+            v.push((id, c));
+        }
+    }
+    v
+}
+
 fn boss_like_lives(chr: Chr) -> bool {
     crate::livesync::multi_life(crate::livesync::lives0_of(chr))
 }
