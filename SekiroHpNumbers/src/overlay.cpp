@@ -234,6 +234,7 @@ void RenderHud(HWND window) {
     ImGui::SetWindowFontScale(s.numberScale);
 
     PlayerState player;
+    ResetMemoryReadCache();
     bool playerOk = ReadPlayerState(player);
     std::vector<EnemyState> enemies = ReadEnemyStates();
 

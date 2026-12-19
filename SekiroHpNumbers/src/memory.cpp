@@ -17,8 +17,71 @@ constexpr int AREA_COUNT = 19;
 constexpr size_t MAP_AREAS_ARRAY_OFF = 0x518;
 constexpr int AREA_MAX_ENTITIES = 4096;
 
-// Fast exception-guarded read. VirtualQuery per field was far too slow
-// (tens of thousands of syscalls per frame while the world is loading).
+// Address probing. SEH alone is enough to survive a bad pointer, but every
+// caught access violation still reaches vectored exception handlers first, so
+// the coop mod's crash monitor logged the HP mod as "CRASH?" noise while the
+// world was loading. Validate the address range with VirtualQuery before
+// touching it; SEH stays as a last-resort safety net for races.
+//
+// VirtualQuery is cached per memory region and the cache is cleared once per
+// frame (see ResetMemoryReadCache), so a field read costs a few comparisons
+// instead of a syscall (the reason SEH replaced per-field VirtualQuery).
+constexpr uintptr_t MIN_USER_ADDRESS = 0x10000;
+constexpr uintptr_t MAX_USER_ADDRESS = 0x7FFFFFFEFFFFull;
+constexpr size_t REGION_CACHE_CAPACITY = 128;
+
+struct RegionVerdict {
+    uintptr_t begin;
+    uintptr_t end;
+    bool readable;
+};
+
+RegionVerdict g_regionCache[REGION_CACHE_CAPACITY];
+size_t g_regionCacheCount = 0;
+size_t g_regionCacheNext = 0;
+
+void CacheRegion(uintptr_t begin, uintptr_t end, bool readable) {
+    if (g_regionCacheCount < REGION_CACHE_CAPACITY) {
+        g_regionCache[g_regionCacheCount++] = {begin, end, readable};
+    } else {
+        g_regionCache[g_regionCacheNext] = {begin, end, readable};
+        g_regionCacheNext = (g_regionCacheNext + 1) % REGION_CACHE_CAPACITY;
+    }
+}
+
+bool IsReadableProtection(DWORD protect) {
+    if ((protect & PAGE_GUARD) != 0) return false;
+    return (protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                       PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+}
+
+bool IsRangeReadable(uintptr_t address, size_t size) {
+    if (size == 0) return true;
+    if (address < MIN_USER_ADDRESS) return false;
+    if (address > MAX_USER_ADDRESS || size - 1 > MAX_USER_ADDRESS - address) return false;
+    const uintptr_t end = address + size;
+
+    for (size_t i = 0; i < g_regionCacheCount; ++i) {
+        const RegionVerdict& region = g_regionCache[i];
+        if (address >= region.begin && end <= region.end) return region.readable;
+    }
+
+    bool allReadable = true;
+    uintptr_t cursor = address;
+    while (cursor < end) {
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQuery(reinterpret_cast<LPCVOID>(cursor), &info, sizeof(info)) == 0) return false;
+        const uintptr_t regionBegin = reinterpret_cast<uintptr_t>(info.BaseAddress);
+        const uintptr_t regionEnd = regionBegin + info.RegionSize;
+        if (regionEnd <= cursor) return false;
+        const bool readable = info.State == MEM_COMMIT && IsReadableProtection(info.Protect);
+        CacheRegion(regionBegin, regionEnd, readable);
+        if (!readable) allReadable = false;
+        cursor = regionEnd;
+    }
+    return allReadable;
+}
+
 __declspec(noinline) bool SafeCopyMemory(void* destination, const void* source, size_t size) {
     __try {
         std::memcpy(destination, source, size);
@@ -33,6 +96,7 @@ __declspec(noinline) bool SafeCopyMemory(void* destination, const void* source, 
 template <typename T>
 bool ReadValue(uintptr_t address, T& value) {
     if (address == 0) return false;
+    if (!IsRangeReadable(address, sizeof(T))) return false;
     return SafeCopyMemory(&value, reinterpret_cast<const void*>(address), sizeof(T));
 }
 
@@ -79,6 +143,11 @@ bool ReadVec3At(uintptr_t vecObject, uintptr_t ox, uintptr_t oy, uintptr_t oz, V
 }
 
 } // namespace
+
+void ResetMemoryReadCache() {
+    g_regionCacheCount = 0;
+    g_regionCacheNext = 0;
+}
 
 bool ReadPlayerState(PlayerState& out) {
     uintptr_t base = GameBase();
