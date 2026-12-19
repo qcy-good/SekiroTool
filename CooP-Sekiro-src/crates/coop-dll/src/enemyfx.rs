@@ -13,11 +13,188 @@
 //! `me <entity>` to see whether the source was our own player.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::game;
 use crate::hook;
 use crate::log;
+
+/// v1.3.7.25: the v1.3.7.24 log (host + client, 12/19 16:22) saw NO player-sourced
+/// SpEffect on any boss through `0x9E9C00` / `0x9E9D10`, even on the host that owns the
+/// boss. So the hit path must use another apply: the call at `0x9E9F53` -> `0x9F8320`
+/// (11 args; the call site Sekiro Online hooks for enemy SpEffect sync, SPEC-NATIVE-
+/// SESSION stage 5). Hook that call site and dump every call that involves a boss body
+/// or our own player (first 4 calls unconditionally) without touching the registers.
+const HIT_CALL_RVA: usize = 0x9E9F53;
+const HIT_FN_RVA: usize = 0x9F8320;
+/// `E8 C8 E3 00 00` = call 0x9F8320 from 0x9E9F53 (0x9E9F58 + 0xE3C8).
+const HIT_CALL_ORIG: [u8; 5] = [0xE8, 0xC8, 0xE3, 0x00, 0x00];
+
+static HIT_OBSERVER: AtomicUsize = AtomicUsize::new(0);
+static HIT_ORIG: AtomicUsize = AtomicUsize::new(0);
+static HIT_CALLS: AtomicU64 = AtomicU64::new(0);
+static HIT_SEEN: Mutex<Vec<[u64; 11]>> = Mutex::new(Vec::new());
+const MAX_HIT_LOGS: usize = 256;
+
+/// Register/stack snapshot taken by the asm stub. Layout must match the stub offsets.
+#[repr(C)]
+struct HitCall {
+    rcx: u64,
+    rdx: u64,
+    r8: u64,
+    r9: u64,
+    rcx_saved_rax: u64,
+    r10: u64,
+    r11: u64,
+    stack_args: *const u64,
+    xmm: [u64; 8],
+}
+
+std::arch::global_asm!(
+    r#"
+.globl coop_sp_hit_stub
+coop_sp_hit_stub:
+    sub rsp, 0x158
+    mov [rsp+0x00], rcx
+    mov [rsp+0x08], rdx
+    mov [rsp+0x10], r8
+    mov [rsp+0x18], r9
+    mov [rsp+0x20], rax
+    mov [rsp+0x28], r10
+    mov [rsp+0x30], r11
+    movdqu [rsp+0x40], xmm0
+    movdqu [rsp+0x50], xmm1
+    movdqu [rsp+0x60], xmm2
+    movdqu [rsp+0x70], xmm3
+    lea rax, [rsp+0x180]
+    mov [rsp+0x38], rax
+    mov rcx, rsp
+    mov rax, qword ptr [rip + {obs}]
+    sub rsp, 0x20
+    call rax
+    add rsp, 0x20
+    movdqu xmm3, [rsp+0x70]
+    movdqu xmm2, [rsp+0x60]
+    movdqu xmm1, [rsp+0x50]
+    movdqu xmm0, [rsp+0x40]
+    mov r11, [rsp+0x30]
+    mov r10, [rsp+0x28]
+    mov rax, [rsp+0x20]
+    mov r9, [rsp+0x18]
+    mov r8, [rsp+0x10]
+    mov rdx, [rsp+0x08]
+    mov rcx, [rsp+0x00]
+    add rsp, 0x158
+    mov rax, qword ptr [rip + {orig}]
+    jmp rax
+"#,
+    obs = sym HIT_OBSERVER,
+    orig = sym HIT_ORIG,
+);
+
+unsafe extern "C" {
+    fn coop_sp_hit_stub();
+}
+
+fn hit_arg_tag(v: u64, me: u64) -> Option<String> {
+    if v == 0 {
+        return None;
+    }
+    if me != 0 && v == me {
+        return Some("ME".into());
+    }
+    if v < 0x100_0000 {
+        return Some(format!("{v}"));
+    }
+    let p = v as usize;
+    if let Some(ent) = game::Chr(p).entity_id() {
+        if crate::livesync::is_local_boss_body(ent) {
+            return Some(format!("boss({ent})"));
+        }
+        if game::read::<usize>(p + 0x1FF8).is_some() {
+            return Some(format!("chr({ent})"));
+        }
+    }
+    None
+}
+
+fn hit_involves_boss(a: &[u64; 11], me: u64) -> bool {
+    a.iter().any(|&v| {
+        if v == 0 {
+            return false;
+        }
+        if me != 0 && v == me {
+            return true;
+        }
+        v >= 0x10000 && game::Chr(v as usize).entity_id().is_some_and(crate::livesync::is_local_boss_body)
+    })
+}
+
+extern "C" fn observe_sp_hit(p: *const HitCall) {
+    let _ = std::panic::catch_unwind(|| unsafe {
+        let c = &*p;
+        let mut a = [0u64; 11];
+        a[0] = c.rcx;
+        a[1] = c.rdx;
+        a[2] = c.r8;
+        a[3] = c.r9;
+        let st = c.stack_args as usize;
+        for i in 0..7 {
+            a[4 + i] = game::read::<u64>(st + i * 8).unwrap_or(0);
+        }
+        let me = game::player().map(|pl| pl.0 as u64).unwrap_or(0);
+        let boss = hit_involves_boss(&a, me);
+        let n = HIT_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+        if !boss && n > 4 {
+            return;
+        }
+        let Ok(mut seen) = HIT_SEEN.try_lock() else { return };
+        if seen.len() >= MAX_HIT_LOGS || seen.iter().any(|&k| k == a) {
+            return;
+        }
+        seen.push(a);
+        let tags: Vec<String> = a
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &v)| hit_arg_tag(v, me).map(|t| format!("a{i}={t}")))
+            .collect();
+        log::line(&format!(
+            "enemyfx: hit sp call 9E9F53 #{n} boss={boss}: {} | raw {a:016x?} | xmm {:016x?} | host role {}",
+            tags.join(" "),
+            c.xmm,
+            crate::nsession::is_host_now()
+        ));
+    });
+}
+
+fn install_hit_call_hook() {
+    let base = game::module_base();
+    let site = base + HIT_CALL_RVA;
+    let Some(found) = game::read::<[u8; 5]>(site) else { return };
+    if found != HIT_CALL_ORIG {
+        log::line(&format!("enemyfx: hit call site bytes {found:02x?} unexpected, not hooking"));
+        return;
+    }
+    let Some(page) = hook::alloc_near_pub(site) else {
+        log::line("enemyfx: no near page for the hit call hook");
+        return;
+    };
+    let mut tr = [0u8; 12];
+    tr[0] = 0x48;
+    tr[1] = 0xB8; // mov rax, imm64
+    tr[2..10].copy_from_slice(&(coop_sp_hit_stub as *const () as usize as u64).to_le_bytes());
+    tr[10] = 0xFF; // jmp rax
+    tr[11] = 0xE0;
+    unsafe { std::ptr::copy_nonoverlapping(tr.as_ptr(), page as *mut u8, 12) };
+    let rel = (page as i64 - (site as i64 + 5)) as i32;
+    let mut new = found;
+    new[1..5].copy_from_slice(&rel.to_le_bytes());
+    HIT_ORIG.store(base + HIT_FN_RVA, Ordering::Release);
+    HIT_OBSERVER.store(observe_sp_hit as *const () as usize, Ordering::Release);
+    if hook::patch_code(HIT_CALL_RVA, &found, &new, "SpEffect hit call (0x9E9F53)") {
+        log::line("enemyfx: 9E9F53 call hook live (calls 0x9F8320 through coop_sp_hit_stub)");
+    }
+}
 
 /// Core SpEffect add (called by `0x9E9C00` and the damage path): bool(chr, id, r8, r9,
 /// u8, u8, Vec4*, f32, u8, i32, u8). Prologue bytes from the dump at 0x9E9D10.
@@ -59,9 +236,10 @@ fn note_effect(via: &str, chr: usize, id: i32, r8: usize, r9: usize, a: u8, b: u
         return;
     }
     seen.push(key);
-    let me = crate::game::player().and_then(|p| p.entity_id()).unwrap_or(-1);
+    let me = crate::game::player().map_or(0, |p| p.0);
+    let is_me = if r9 == me && me != 0 { 1 } else { 0 };
     log::line(&format!(
-        "enemyfx: boss sp add via {via}: entity {entity} id {id} ret {ret} (source chr {r9:#x} entity {src}, me {me}, r8 {r8:#x}; a {a} b {b} vec {vec4:#x} f {f:.2} c {c} d {d} e {e}; host role {})",
+        "enemyfx: boss sp add via {via}: entity {entity} id {id} ret {ret} (source chr {r9:#x} entity {src}, is_me {is_me}, r8 {r8:#x}; a {a} b {b} vec {vec4:#x} f {f:.2} c {c} d {d} e {e}; host role {})",
         crate::nsession::is_host_now()
     ));
 }
@@ -155,4 +333,5 @@ pub fn install() {
     ) {
         CORE_TRAMP.store(page, Ordering::Release);
     }
+    install_hit_call_hook();
 }
