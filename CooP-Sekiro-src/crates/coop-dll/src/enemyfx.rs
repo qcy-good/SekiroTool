@@ -344,7 +344,7 @@ pub fn tick() {
         let has = sp.contains(&c.id);
         let fc: Vec<i32> = sp.iter().copied().filter(|x| (104000..=104999).contains(x)).collect();
         let anim = crate::anim::Probe::default().current(game::Chr(c.chr));
-        if FC_CHECK_LOGS.fetch_add(1, Ordering::Relaxed) < 64 {
+        if FC_CHECK_LOGS.fetch_add(1, Ordering::Relaxed) < 160 {
             log::line(&format!(
                 "enemyfx: firecracker check +{}ms: entity {} id {} chr {:#x} sp_has {} fc_sp {:?} anim {:?} (swapped {})",
                 c.delay_ms, c.entity, c.id, c.chr, has, fc, anim, c.swapped
@@ -609,6 +609,10 @@ extern "C" fn core_detour(
         if entity > 0 && let Ok(mut q) = FC_CHECKS.try_lock() {
             q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(200), chr, entity, id, delay_ms: 200, swapped });
             q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(700), chr, entity, id, delay_ms: 700, swapped });
+            q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(1200), chr, entity, id, delay_ms: 1200, swapped });
+            q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(1800), chr, entity, id, delay_ms: 1800, swapped });
+            q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(2600), chr, entity, id, delay_ms: 2600, swapped });
+            q.push(FcCheck { at: Instant::now() + std::time::Duration::from_millis(3500), chr, entity, id, delay_ms: 3500, swapped });
         }
     }
     if is_firecracker(id) && crate::nsession::is_host_now() && src != r9 {
@@ -619,18 +623,12 @@ extern "C" fn core_detour(
                 "enemyfx: remote firecracker id {id} on boss {entity} core add with ME source -> ret {ret} (#{n})"
             ));
         }
-        // v1.3.7.33: 104030 applies cleanly now but is gone by +700 ms and the boss still
-        // does not stagger (live 20:55). Freeze the authoritative body's AI briefly so the
-        // client's firecracker has a real stagger window; skip finished corpses.
-        if id == 104030 && ret != 0 {
-            let boss = game::Chr(chr);
-            if boss.entity_id().is_some_and(crate::livesync::is_local_boss_body)
-                && crate::posture::lives(boss).is_none_or(|l| l > 0)
-                && let Some(net) = crate::netai::net_id(boss)
-            {
-                crate::nsession::dblock::hold_boss_stagger(net, crate::nsession::dblock::STAGGER_HOLD_MS);
-            }
-        }
+        // v1.3.7.35: drop the FreezeAi substitute for 104030. The user wants the
+        // same native firecracker hit effect/animation as the host's own cast;
+        // the source swap above already made the native hit call accept 104030
+        // (ret 1, anim 41500 in the 22:05 log). The longer check timeline below
+        // will tell us whether the native stagger animation runs its full
+        // course without any FreezeAi help.
     }
     let _ = std::panic::catch_unwind(|| note_effect("core", chr, id, r8, src, a, b, vec4, f, c, d, e, ret));
     ret

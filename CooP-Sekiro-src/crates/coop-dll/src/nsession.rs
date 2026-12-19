@@ -4625,36 +4625,9 @@ pub(crate) mod dblock {
     /// after the peer's throw arrives. Released early when the friend's deathblow
     /// report lands, or at expiry.
     static BOSS_HOLDS: Mutex<Vec<(u16, Instant)>> = Mutex::new(Vec::new());
-    /// v1.3.7.33: host, remote firecracker 104030 landed on a boss. The SpEffect is only
-    /// the smoke (the client's 104030 now applies with ret 1 and is gone by +700 ms, same
-    /// as the host's own, yet the boss does not stagger). Hold the authoritative body's AI
-    /// frozen for a short window so the client's firecracker visibly staggers it.
-    static STAGGER_HOLDS: Mutex<Vec<(u16, Instant)>> = Mutex::new(Vec::new());
     static BOSS_FROZEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
     static BOSS_HOLD_LOGS: AtomicU32 = AtomicU32::new(0);
     const BOSS_HOLD_MS: u64 = 6000;
-    pub const STAGGER_HOLD_MS: u64 = 1800;
-
-    /// Host: a remote firecracker landed on boss `net`; freeze its AI briefly.
-    pub fn hold_boss_stagger(net: u16, ms: u64) {
-        if net == NO_NET_ID || ms == 0 {
-            return;
-        }
-        let until = Instant::now() + Duration::from_millis(ms);
-        if let Ok(mut holds) = STAGGER_HOLDS.try_lock() {
-            if let Some(e) = holds.iter_mut().find(|e| e.0 == net) {
-                e.1 = until;
-            } else {
-                holds.push((net, until));
-            }
-        }
-        let n = BOSS_HOLD_LOGS.fetch_add(1, Ordering::Relaxed) + 1;
-        if n <= 48 {
-            log::line(&format!(
-                "enemyfx: remote firecracker stagger hold on boss body {net:#x}: FreezeAi for {ms} ms (#{n})"
-            ));
-        }
-    }
 
     /// Host, shared mode: a peer's type 18 on `net` (boss body). Keep the hold alive;
     /// `boss_hold_tick` (frame task) freezes the local body while it lasts.
@@ -4721,14 +4694,6 @@ pub(crate) mod dblock {
             }
             Err(_) => return,
         };
-        if let Ok(mut staggers) = STAGGER_HOLDS.try_lock() {
-            staggers.retain(|e| e.1 > now);
-            for &(net, _) in staggers.iter() {
-                if !active.contains(&net) {
-                    active.push(net);
-                }
-            }
-        }
         let Ok(mut frozen) = BOSS_FROZEN.try_lock() else { return };
         // Release first: expired holds and bodies we can no longer find.
         let mut released: Vec<u16> = Vec::new();
