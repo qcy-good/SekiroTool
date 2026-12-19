@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## v1.3.7.27（2026-12-19）
+
+- 修 v1.3.7.26 用手里剑必崩：子弹创建 spy 保留原 E8 call，只改 rel32 到近桩（不再用 E9 顶掉 call）
+
 ## v1.3.7.26（2026-12-19）
 
 - 诊断：加子弹创建 spy 与 arrowwatch 掉血/Boss目标对齐，过滤 SpEffect 噪声；修 ownfill 休眠残体与 HP1 误报阈值

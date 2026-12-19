@@ -95,7 +95,7 @@ fn install() {
         log::line("arrowdiag: no near page for the bullet-create spy");
         return;
     };
-    let mut edits: Vec<(usize, [u8; 5], [u8; 5])> = Vec::new();
+    let mut edits: Vec<(usize, [u8; 4], [u8; 4])> = Vec::new();
     let mut rvas: Vec<String> = Vec::new();
     for (idx, &site) in sites.iter().enumerate() {
         let stub = page + idx * 32;
@@ -109,13 +109,13 @@ fn install() {
         code[20] = 0xFF;
         code[21] = 0xE0; // jmp rax
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, code.len()) };
+        // Keep the original E8 `call` opcode and only retarget its rel32 to the
+        // stub: the call's pushed return address keeps RSP 16-byte aligned (the
+        // compiler's movaps on the stack frame faults otherwise) and lets
+        // spy_create's ret return to the instruction after the call.
         let old_rel = ((fn_addr as i64) - (site as i64 + 5)) as i32;
-        let mut old = [0xE8, 0x00, 0x00, 0x00, 0x00];
-        old[1..5].copy_from_slice(&old_rel.to_le_bytes());
         let new_rel = (stub as i64 - (site as i64 + 5)) as i32;
-        let mut new = [0xE9, 0x00, 0x00, 0x00, 0x00];
-        new[1..5].copy_from_slice(&new_rel.to_le_bytes());
-        edits.push((site, old, new));
+        edits.push((site + 1, old_rel.to_le_bytes(), new_rel.to_le_bytes()));
         rvas.push(format!("+{:#x}", site - base));
     }
     let items: Vec<(usize, &[u8], &[u8])> = edits.iter().map(|(a, o, n)| (*a, &o[..], &n[..])).collect();
