@@ -48,8 +48,8 @@
 //! HP (`+480`, `0xBD4D40`) AND posture (`+484`, `0xBD4DE0`) locally. So the
 //! friend's bullet copies and sword hits on the native remote are already
 //! visual only; the earlier patch `[3..6][2] = 3` made them real local damage
-//! on top of the client's HP report (double HP). The table is no longer
-//! patched; `check_damage_table` only logs that it reads vanilla.
+//! on top of the client's HP report (double HP). The table is no longer patched
+//! and the startup table check was removed in v1.3.7.39.
 //!
 //! Game thread only: every hook runs inside the BulletManager update; `tick`
 //! runs on our FrameBegin task. Hooks never panic into the game.
@@ -57,7 +57,6 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 use coop_net::MAX_PLAYER_RAW;
 
@@ -78,17 +77,8 @@ const FN_MEMBERS: usize = 0x8E4010;
 const SITE_RECV_A: usize = 0xB1D77B;
 const SITE_RECV_B: usize = 0xB1D7BF;
 const FN_RECV: usize = 0x8E6B50;
-const SITE_CREATE: usize = 0xB1D7FB;
-const FN_CREATE: usize = 0xB1A960;
 /// `int* (int* out, int handle)`: chr handle -> network form (player handles carry PGD+0x10).
 const TO_NET_OWNER_RVA: usize = 0xE8F040;
-/// Damage action tables `u32 [7][7]` used by `0xB6A040` (`+0xFC` byte selects one).
-const DMG_TABLES: [usize; 2] = [0x2A7C590, 0x2A7C660];
-const DMG_COLS: usize = 7;
-const ATTACKER_REMOTE: usize = 2;
-const VICTIMS: [usize; 4] = [3, 4, 5, 6];
-/// Vanilla action of `[3..6][2]`: `0xB6AB40` only, no HP / posture write.
-const ACTION_REACTION_ONLY: u32 = 0;
 
 const BULLET_SYNC_TYPE: u32 = 63;
 const REC: usize = 224;
@@ -105,8 +95,6 @@ const MAX_INBOX: usize = 16;
 const NONE: u32 = u32::MAX;
 /// A remote handle older than this is not used (no tick during a load).
 const HANDLE_FRESH_MS: u64 = 1000;
-const STATS_EVERY: Duration = Duration::from_secs(20);
-const DETAIL_LOGS: u32 = 30;
 
 // --- State -----------------------------------------------------------------
 
@@ -114,14 +102,12 @@ static INSTALL_TRIED: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 /// Setting on and hooks installed: the hooks do their work.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-static TABLE_CHECKED: AtomicBool = AtomicBool::new(false);
 /// The friend shows us natively (net.rs `forward`): only then are records queued.
 static FORWARD: AtomicBool = AtomicBool::new(false);
 
 static ORIG_BCAST: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MEMBERS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RECV: AtomicUsize = AtomicUsize::new(0);
-static ORIG_CREATE: AtomicUsize = AtomicUsize::new(0);
 
 static OWN_HANDLE: AtomicU32 = AtomicU32::new(NONE);
 /// Each peer's native remote chr handle (by `PeerId::index`) and when `tick` last saw it.
@@ -143,42 +129,6 @@ static OUTBOX: Mutex<VecDeque<Vec<u8>>> = Mutex::new(VecDeque::new());
 /// Incoming, as the game's own format `u8 n, n records`, with the sending peer.
 static INBOX: Mutex<VecDeque<(PeerId, Vec<u8>)>> = Mutex::new(VecDeque::new());
 
-struct Counters {
-    sent_msgs: AtomicU32,
-    sent_bullets: AtomicU32,
-    foreign_skipped: AtomicU32,
-    outbox_full: AtomicU32,
-    recv_msgs: AtomicU32,
-    recv_bad: AtomicU32,
-    served: AtomicU32,
-    created: AtomicU32,
-    create_failed: AtomicU32,
-    no_remote: AtomicU32,
-    too_big: AtomicU32,
-    inbox_full: AtomicU32,
-    send_logs: AtomicU32,
-    create_logs: AtomicU32,
-}
-
-static C: Counters = Counters {
-    sent_msgs: AtomicU32::new(0),
-    sent_bullets: AtomicU32::new(0),
-    foreign_skipped: AtomicU32::new(0),
-    outbox_full: AtomicU32::new(0),
-    recv_msgs: AtomicU32::new(0),
-    recv_bad: AtomicU32::new(0),
-    served: AtomicU32::new(0),
-    created: AtomicU32::new(0),
-    create_failed: AtomicU32::new(0),
-    no_remote: AtomicU32::new(0),
-    too_big: AtomicU32::new(0),
-    inbox_full: AtomicU32::new(0),
-    send_logs: AtomicU32::new(0),
-    create_logs: AtomicU32::new(0),
-};
-
-static LAST_STATS: Mutex<Option<Instant>> = Mutex::new(None);
-
 // --- Per-frame (game thread, FrameBegin) -------------------------------------
 
 /// puppet.rs, every frame: our player and the other players (their native remotes).
@@ -188,16 +138,9 @@ pub fn tick(player: Option<Chr>, peers: &PeerSet) {
         let ok = install();
         INSTALLED.store(ok, Ordering::Relaxed);
     }
-    // v1.3.7.26: after artfx's own call-site patches (so it never sees our E9 on
-    // SITE_CREATE), install the Genichiro-arrow bullet-create spy once.
-    crate::arrowdiag::ensure_installed();
     let active = on && INSTALLED.load(Ordering::Relaxed);
     if ACTIVE.swap(active, Ordering::Relaxed) != active {
         log::line(&format!("artfx: friend's bullet effects {}", if active { "on" } else { "off" }));
-    }
-    // Damage-free copies come from the game's own table (module doc): only checked.
-    if active && !TABLE_CHECKED.swap(true, Ordering::Relaxed) {
-        check_damage_table();
     }
 
     let handle = |c: Chr| read::<u32>(c.0 + 8).filter(|&h| h != NONE && h != 0);
@@ -222,7 +165,6 @@ pub fn tick(player: Option<Chr>, peers: &PeerSet) {
     if !active && let Ok(mut q) = INBOX.lock() {
         q.clear();
     }
-    log_stats();
 }
 
 /// net.rs: messages for the peers since the last call. `forward` = at least one peer
@@ -244,24 +186,16 @@ pub fn on_raw(from: PeerId, ptype: u32, data: &[u8]) -> bool {
     if ptype != PTYPE {
         return false;
     }
-    C.recv_msgs.fetch_add(1, Ordering::Relaxed);
     if !ACTIVE.load(Ordering::Relaxed) {
         return true;
     }
-    let Some((_, n)) = parse_message(data) else {
-        C.recv_bad.fetch_add(1, Ordering::Relaxed);
-        return true;
-    };
-    if !remote_fresh(from.index()) {
-        C.no_remote.fetch_add(n as u32, Ordering::Relaxed);
-        return true;
+    if parse_message(data).is_some() && remote_fresh(from.index()) {
+        let Ok(mut q) = INBOX.lock() else { return true };
+        if q.len() >= MAX_INBOX {
+            q.pop_front();
+        }
+        q.push_back((from, data[HEADER..].to_vec()));
     }
-    let Ok(mut q) = INBOX.lock() else { return true };
-    if q.len() >= MAX_INBOX {
-        q.pop_front();
-        C.inbox_full.fetch_add(1, Ordering::Relaxed);
-    }
-    q.push_back((from, data[HEADER..].to_vec()));
     true
 }
 
@@ -314,12 +248,11 @@ fn call_rel(site: usize, target: usize) -> Option<[u8; 4]> {
 
 fn install() -> bool {
     let base = module_base();
-    let sites: [(usize, usize, usize, &str); 5] = [
+    let sites: [(usize, usize, usize, &str); 4] = [
         (SITE_BCAST, FN_BCAST, bcast_hook as *const () as usize, "artfx bullet broadcast"),
         (SITE_MEMBERS, FN_MEMBERS, members_hook as *const () as usize, "artfx bullet members"),
         (SITE_RECV_A, FN_RECV, recv_hook as *const () as usize, "artfx bullet recv 1"),
         (SITE_RECV_B, FN_RECV, recv_hook as *const () as usize, "artfx bullet recv 2"),
-        (SITE_CREATE, FN_CREATE, create_hook as *const () as usize, "artfx bullet create"),
     ];
     // Check every site first: all or nothing.
     let mut rels = Vec::with_capacity(sites.len());
@@ -339,7 +272,6 @@ fn install() -> bool {
     ORIG_BCAST.store(base + FN_BCAST, Ordering::Relaxed);
     ORIG_MEMBERS.store(base + FN_MEMBERS, Ordering::Relaxed);
     ORIG_RECV.store(base + FN_RECV, Ordering::Relaxed);
-    ORIG_CREATE.store(base + FN_CREATE, Ordering::Relaxed);
     let member = FAKE_MEMBER.as_ptr() as usize;
     FAKE_VEC[1].store(member, Ordering::Relaxed);
     FAKE_VEC[2].store(member + 56, Ordering::Relaxed);
@@ -365,30 +297,9 @@ fn install() -> bool {
         }
     }
     log::line(&format!(
-        "artfx: bullet sync hooks installed in 0xB1D600 (broadcast, members, recv x2, create), stubs {page:#x}"
+        "artfx: bullet sync hooks installed in 0xB1D600 (broadcast, members, recv x2), stubs {page:#x}"
     ));
     true
-}
-
-/// Remote-player attacker vs. NPC/enemy victims must read action 0 (reaction
-/// only). Read-only: logs the entries once, so a changed exe shows up in the log.
-fn check_damage_table() {
-    let base = module_base();
-    let mut vals = Vec::with_capacity(8);
-    for table in DMG_TABLES {
-        for victim in VICTIMS {
-            vals.push(read::<u32>(base + table + (victim * DMG_COLS + ATTACKER_REMOTE) * 4).unwrap_or(u32::MAX));
-        }
-    }
-    let vanilla = vals.iter().all(|&v| v == ACTION_REACTION_ONLY);
-    log::line(&format!(
-        "artfx: damage table [3..6][2] = {vals:?}: {}",
-        if vanilla {
-            "remote-player hits on NPCs/enemies are reaction-only (vanilla, not patched)"
-        } else {
-            "NOT vanilla, the friend's copies may deal local damage"
-        }
-    ));
 }
 
 /// lib.rs, when the mod disables itself: every hook passes straight through.
@@ -441,14 +352,12 @@ fn capture(data: usize, size: usize) {
     let Some(own) = net_owner(OWN_HANDLE.load(Ordering::Relaxed)) else { return };
     // Only our player's bullets: enemy bullets exist on both machines anyway.
     let mine: Vec<&[u8]> = blob.chunks_exact(REC).filter(|r| r[REC_OWNER..REC_OWNER + 4] == own.to_le_bytes()).collect();
-    C.foreign_skipped.fetch_add((n - mine.len()) as u32, Ordering::Relaxed);
     if mine.is_empty() {
         return;
     }
     let Ok(mut q) = OUTBOX.lock() else { return };
     for part in mine.chunks(PER_MSG) {
         if q.len() >= MAX_OUTBOX {
-            C.outbox_full.fetch_add(part.len() as u32, Ordering::Relaxed);
             continue;
         }
         let mut msg = Vec::with_capacity(HEADER + 1 + part.len() * REC);
@@ -459,12 +368,6 @@ fn capture(data: usize, size: usize) {
         }
         debug_assert!(msg.len() <= MAX_PLAYER_RAW);
         q.push_back(msg);
-        C.sent_msgs.fetch_add(1, Ordering::Relaxed);
-        C.sent_bullets.fetch_add(part.len() as u32, Ordering::Relaxed);
-    }
-    if C.send_logs.fetch_add(1, Ordering::Relaxed) < DETAIL_LOGS {
-        let ids: Vec<i32> = mine.iter().map(|r| i32::from_le_bytes(r[REC_BULLET_ID..REC_BULLET_ID + 4].try_into().unwrap_or([0xFF; 4]))).collect();
-        log::line(&format!("artfx: sending {} of our bullets to the friend, bullet ids {ids:?} (owner {own:#x})", mine.len()));
     }
 }
 
@@ -496,9 +399,7 @@ extern "C" fn members_hook(mgr: usize) -> usize {
                 *o = net_owner(REMOTE_HANDLE[i].load(Ordering::Relaxed)).unwrap_or(NONE);
             }
         }
-        let before = q.len();
         q.retain(|(from, _)| owners.get(from.index()).is_some_and(|&o| o != NONE));
-        C.no_remote.fetch_add((before - q.len()) as u32, Ordering::Relaxed);
         if q.is_empty() {
             return v;
         }
@@ -531,17 +432,14 @@ fn serve(ptype: u32, buf: usize, cap: usize) -> i32 {
         |from: PeerId| PASS_OWNER.get(from.index()).map(|o| o.load(Ordering::Relaxed)).filter(|&o| o != NONE);
     while let Some((from, mut msg)) = q.pop_front() {
         if msg.len() > cap {
-            C.too_big.fetch_add(1, Ordering::Relaxed);
             continue;
         }
         let Some(owner) = owner_of(from) else {
             // Queued after members_hook looked: no owner known for this pass.
-            C.no_remote.fetch_add(((msg.len() - 1) / REC) as u32, Ordering::Relaxed);
             continue;
         };
         rewrite_records(&mut msg, owner);
         unsafe { std::ptr::copy_nonoverlapping(msg.as_ptr(), buf as *mut u8, msg.len()) };
-        C.served.fetch_add(((msg.len() - 1) / REC) as u32, Ordering::Relaxed);
         return msg.len() as i32;
     }
     0
@@ -556,8 +454,6 @@ fn serve(ptype: u32, buf: usize, cap: usize) -> i32 {
 /// the same as the host's own firecracker). No auto-attack / HP change is intended: a
 /// firecracker bullet carries no direct HP damage.
 const FIRECRACKER_BULLET_IDS: [i32; 4] = [107100150, 107100160, 710050, 710060];
-static FIRECRACKER_REOWN: AtomicU32 = AtomicU32::new(0);
-static FIRECRACKER_REOWN_LOGS: AtomicU32 = AtomicU32::new(0);
 
 fn firecracker_bullet(id: i32) -> bool {
     FIRECRACKER_BULLET_IDS.contains(&id)
@@ -576,63 +472,11 @@ fn rewrite_records(msg: &mut [u8], owner: u32) {
         let mut use_owner = owner;
         if firecracker_bullet(bullet) && let Some(local) = host_own {
             use_owner = local;
-            let n = FIRECRACKER_REOWN.fetch_add(1, Ordering::Relaxed) + 1;
-            if FIRECRACKER_REOWN_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
-                log::line(&format!(
-                    "artfx: friend firecracker bullet {bullet} re-owned to the host player ({local:#x}) for the native hit reaction (#{n})"
-                ));
-            }
         }
         r[REC_OWNER..REC_OWNER + 4].copy_from_slice(&use_owner.to_le_bytes());
         r[REC_TARGET_NETID..REC_TARGET_NETID + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
         r[REC_TARGET_LOCK] = 0;
     }
-}
-
-/// `0xB1A960(bulletMan, int* out, param) -> out`: counts the bullets made from our records.
-extern "C" fn create_hook(bm: usize, out: *mut i32, param: usize) -> *mut i32 {
-    let f: extern "C" fn(usize, *mut i32, usize) -> *mut i32 =
-        unsafe { std::mem::transmute(ORIG_CREATE.load(Ordering::Relaxed)) };
-    let r = f(bm, out, param);
-    if PASS_SERVING.load(Ordering::Relaxed) {
-        let _ = std::panic::catch_unwind(|| {
-            let handle = if r.is_null() { -1 } else { unsafe { r.read() } };
-            if handle == -1 {
-                C.create_failed.fetch_add(1, Ordering::Relaxed);
-            } else {
-                C.created.fetch_add(1, Ordering::Relaxed);
-            }
-            if C.create_logs.fetch_add(1, Ordering::Relaxed) < DETAIL_LOGS {
-                let id = read::<i32>(param + 4).unwrap_or(-1);
-                log::line(&format!("artfx: friend's bullet {id} created on the native remote, handle {handle:#x}"));
-            }
-        });
-    }
-    r
-}
-
-fn log_stats() {
-    let Ok(mut last) = LAST_STATS.lock() else { return };
-    let now = Instant::now();
-    let Some(t) = *last else {
-        *last = Some(now);
-        return;
-    };
-    if now.duration_since(t) < STATS_EVERY {
-        return;
-    }
-    *last = Some(now);
-    let take = |a: &AtomicU32| a.swap(0, Ordering::Relaxed);
-    let (sm, sb, fs, of) = (take(&C.sent_msgs), take(&C.sent_bullets), take(&C.foreign_skipped), take(&C.outbox_full));
-    let (rm, rb, sv, cr, cf) = (take(&C.recv_msgs), take(&C.recv_bad), take(&C.served), take(&C.created), take(&C.create_failed));
-    let (nr, tb, inf) = (take(&C.no_remote), take(&C.too_big), take(&C.inbox_full));
-    if sm + fs + of + rm + rb + sv + cr + cf + nr + tb + inf == 0 {
-        return;
-    }
-    log::line(&format!(
-        "artfx stats (20 s): sent {sb} bullets in {sm} msgs (other owners skipped {fs}, outbox full {of}); \
-         received {rm} msgs (bad {rb}), served {sv}, created {cr}, failed {cf}; dropped: no remote {nr}, too big {tb}, inbox full {inf}"
-    ));
 }
 
 #[cfg(test)]
@@ -692,11 +536,5 @@ mod tests {
             assert_eq!(r[REC_TARGET_LOCK], 0);
             assert_eq!(r[REC_BULLET_ID], 0x55);
         }
-    }
-
-    #[test]
-    fn damage_table_entries_are_remote_attacker_column() {
-        // [victim][attacker], u32: victim 5 (enemy owned here) x attacker 2 (remote) = byte 148.
-        assert_eq!((5 * DMG_COLS + ATTACKER_REMOTE) * 4, 148);
     }
 }

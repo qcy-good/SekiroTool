@@ -1218,14 +1218,6 @@ impl Net {
         for data in crate::artfx::take_outbound(forward) {
             self.send_raw_masked(mask, crate::artfx::PTYPE, &data, now);
         }
-        // Boss perilous-warning routing (enemyfx.rs): only the client whose player the
-        // boss is locked on gets the packet.
-        for (slot, data) in crate::enemyfx::take_outbound(forward) {
-            let m = mask & (1 << slot);
-            if m != 0 {
-                self.send_raw_masked(m, crate::enemyfx::PTYPE_DANGER, &data, now);
-            }
-        }
         // Native session (nsession.rs): sends nothing unless native_session = 1 queued something.
         crate::nsession::pump(&mut self.session, now);
 
@@ -1500,7 +1492,6 @@ impl Net {
                 let epoch = self.epoch_of(from);
                 if !crate::nsession::on_raw(id, ptype, &data, epoch)
                     && !crate::artfx::on_raw(id, ptype, &data)
-                    && !crate::enemyfx::on_raw(id, ptype, &data)
                 {
                     crate::native::push_inbound(id, ptype, data)
                 }

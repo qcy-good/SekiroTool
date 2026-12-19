@@ -8,7 +8,6 @@
 
 mod activation;
 mod artfx;
-mod arrowdiag;
 mod audit;
 mod backups;
 mod bossgate;

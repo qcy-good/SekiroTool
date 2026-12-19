@@ -7254,7 +7254,6 @@ pub fn tick(f: &Frame) {
     dblock::frame(f.player.0, f.peers);
     dblock::refresh_boss_bodies(crate::game::now_ms());
     dblock::boss_hold_tick();
-    crate::enemyfx::tick();
     let on = tuning::native_session();
     let mut g = engine();
     if !on {
