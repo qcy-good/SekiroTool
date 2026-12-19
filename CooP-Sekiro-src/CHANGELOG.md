@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## v1.3.7.26（2026-12-19）
+
+- 诊断：加子弹创建 spy 与 arrowwatch 掉血/Boss目标对齐，过滤 SpEffect 噪声；修 ownfill 休眠残体与 HP1 误报阈值
+
 ## v1.3.7.25（2026-12-19）
 
 - 诊断：再钩命中 SpEffect 调用点 0x9E9F53->0x9F8320（11 参寄存器快照），outer/core 的 me 改用指针比对

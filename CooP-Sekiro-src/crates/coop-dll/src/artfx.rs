@@ -188,6 +188,9 @@ pub fn tick(player: Option<Chr>, peers: &PeerSet) {
         let ok = install();
         INSTALLED.store(ok, Ordering::Relaxed);
     }
+    // v1.3.7.26: after artfx's own call-site patches (so it never sees our E9 on
+    // SITE_CREATE), install the Genichiro-arrow bullet-create spy once.
+    crate::arrowdiag::ensure_installed();
     let active = on && INSTALLED.load(Ordering::Relaxed);
     if ACTIVE.swap(active, Ordering::Relaxed) != active {
         log::line(&format!("artfx: friend's bullet effects {}", if active { "on" } else { "off" }));

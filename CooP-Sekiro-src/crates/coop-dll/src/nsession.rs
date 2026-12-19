@@ -3732,6 +3732,19 @@ pub(crate) mod ownfill {
                     drop.push((n, "dead or unloaded"));
                     continue;
                 };
+                // v1.3.7.26: a shared boss's finished phase body stays in the world at
+                // full HP with lives 0 (posture::shared_boss_dormant; live 1110800 after
+                // its last deathblow sat at (-113, 54, 250) for 40 s while 1110801 took
+                // over the gauge). The host must not keep forcing IsOwnedHere on it:
+                // it is not in the fight and only pollutes ownership/audit logs.
+                let ent = c.entity_id().unwrap_or(-1);
+                if me == 0
+                    && is_shared_boss(n, ent)
+                    && crate::posture::shared_boss_dormant(crate::posture::lives(c).unwrap_or(-1), c.hp())
+                {
+                    drop.push((n, "shared boss dormant body (lives 0, hp > 1)"));
+                    continue;
+                }
                 if me_down {
                     // Shared boss bodies stay with the host while it waits dead: the client
                     // refuses to own them (`shared boss: the host owns the body` below), so
@@ -3886,6 +3899,14 @@ pub(crate) mod ownfill {
                     let e = c.entity_id().unwrap_or(-1);
                     let shared_boss = is_shared_boss(n, e);
                     let host_shared_boss = me == 0 && shared_boss;
+                    // v1.3.7.26: never take a shared boss's dormant phase body (full HP
+                    // with lives 0). It is preloaded for a later phase and takes no part
+                    // in the current fight; the active body is a different netId.
+                    if host_shared_boss
+                        && crate::posture::shared_boss_dormant(crate::posture::lives(c).unwrap_or(-1), c.hp())
+                    {
+                        continue;
+                    }
                     if !puppet && !host_shared_boss && self.cooldown.contains_key(&n) {
                         continue;
                     }

@@ -34,7 +34,10 @@ static HIT_OBSERVER: AtomicUsize = AtomicUsize::new(0);
 static HIT_ORIG: AtomicUsize = AtomicUsize::new(0);
 static HIT_CALLS: AtomicU64 = AtomicU64::new(0);
 static HIT_SEEN: Mutex<Vec<[u64; 11]>> = Mutex::new(Vec::new());
-const MAX_HIT_LOGS: usize = 256;
+/// v1.3.7.26: 256 filled in the first ~44 s with self-adds (`a0 == a2 == ME`, buffs
+/// ids 220900/9281/109023...), so no fight-time call was ever recorded. Only
+/// cross-entity calls (target != source) involving a boss body or our player are kept.
+const MAX_HIT_LOGS: usize = 512;
 
 /// Register/stack snapshot taken by the asm stub. Layout must match the stub offsets.
 #[repr(C)]
@@ -118,16 +121,16 @@ fn hit_arg_tag(v: u64, me: u64) -> Option<String> {
     None
 }
 
-fn hit_involves_boss(a: &[u64; 11], me: u64) -> bool {
-    a.iter().any(|&v| {
-        if v == 0 {
-            return false;
-        }
-        if me != 0 && v == me {
-            return true;
-        }
-        v >= 0x10000 && game::Chr(v as usize).entity_id().is_some_and(crate::livesync::is_local_boss_body)
-    })
+fn is_boss_ptr(v: u64) -> bool {
+    v >= 0x10000 && game::Chr(v as usize).entity_id().is_some_and(crate::livesync::is_local_boss_body)
+}
+
+fn hit_cross_interesting(a: &[u64; 11], me: u64) -> bool {
+    if a[0] == a[2] {
+        return false;
+    }
+    let involves = |v: u64| is_boss_ptr(v) || (me != 0 && v == me);
+    involves(a[0]) || involves(a[2])
 }
 
 extern "C" fn observe_sp_hit(p: *const HitCall) {
@@ -143,9 +146,9 @@ extern "C" fn observe_sp_hit(p: *const HitCall) {
             a[4 + i] = game::read::<u64>(st + i * 8).unwrap_or(0);
         }
         let me = game::player().map(|pl| pl.0 as u64).unwrap_or(0);
-        let boss = hit_involves_boss(&a, me);
+        let boss = hit_cross_interesting(&a, me);
         let n = HIT_CALLS.fetch_add(1, Ordering::Relaxed) + 1;
-        if !boss && n > 4 {
+        if !boss {
             return;
         }
         let Ok(mut seen) = HIT_SEEN.try_lock() else { return };
@@ -159,7 +162,7 @@ extern "C" fn observe_sp_hit(p: *const HitCall) {
             .filter_map(|(i, &v)| hit_arg_tag(v, me).map(|t| format!("a{i}={t}")))
             .collect();
         log::line(&format!(
-            "enemyfx: hit sp call 9E9F53 #{n} boss={boss}: {} | raw {a:016x?} | xmm {:016x?} | host role {}",
+            "enemyfx: hit sp call 9E9F53 #{n} cross={boss}: {} | raw {a:016x?} | xmm {:016x?} | host role {}",
             tags.join(" "),
             c.xmm,
             crate::nsession::is_host_now()
@@ -216,7 +219,7 @@ static LOGGED: Mutex<Vec<(u8, i32, i32, i32, u8)>> = Mutex::new(Vec::new());
 /// (220900, 2002xx, ...), so anything later (a player's firecracker) was dropped.
 /// 512 leaves room for the fight; the log line now names the entry (`outer` / `core`)
 /// and our own player entity to tell a client's own attempt from the host's.
-const MAX_LOGS: usize = 512;
+const MAX_LOGS: usize = 1024;
 static DEATH_FX_BLOCKED: AtomicU32 = AtomicU32::new(0);
 static DEATH_FX_LOGS: AtomicU32 = AtomicU32::new(0);
 
@@ -226,6 +229,11 @@ fn note_effect(via: &str, chr: usize, id: i32, r8: usize, r9: usize, a: u8, b: u
         return;
     }
     let src = if r9 >= 0x10000 { game::Chr(r9).entity_id().unwrap_or(-1) } else { -1 };
+    // v1.3.7.26: a boss adding an effect to itself (the startup buffs 220900 / 2002xx /
+    // 3710xxx and every phase change) is noise; keep only another chr/our player as source.
+    if r9 == chr || (src >= 0 && src == entity) {
+        return;
+    }
     let code: u8 = if via == "outer" { 1 } else { 0 };
     let Ok(mut seen) = LOGGED.try_lock() else { return };
     let key = (code, entity, id, src, ret);

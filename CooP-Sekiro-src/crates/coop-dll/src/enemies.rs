@@ -259,6 +259,10 @@ pub struct Enemies {
     boss_diag_at: Option<Instant>,
     /// Diagnostic (v1.3.7.12): which player each boss is actually turned toward.
     facing_diag_at: Option<Instant>,
+    /// Diagnostic (v1.3.7.26): HP drops paired with the current boss targets
+    /// (Genichiro's air rapid-fire arrows hitting the wrong player).
+    hp_diag_us: Option<i32>,
+    hp_diag_peers: HashMap<u8, i32>,
     client_ai: HashMap<i32, ClientAi>,
     /// Client: enemies we set CompletelyNoMove on (fallback option).
     no_move: HashSet<i32>,
@@ -1711,6 +1715,22 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
     let me = peers.me();
     let us_pos = player.position();
     let us_hp = player.hp().unwrap_or(-1);
+    let old_us_hp = en.hp_diag_us.replace(us_hp);
+    let mut peer_hp_changes: Vec<String> = Vec::new();
+    for p in peers.iter() {
+        if let Some(hp) = p.snapshot.map(|s| s.hp) {
+            if let Some(old) = en.hp_diag_peers.insert(p.id.slot(), hp)
+                && old >= 0
+                && hp >= 0
+                && old != hp
+            {
+                peer_hp_changes.push(format!("peer{}_hp {old}->{hp}", p.id.slot()));
+            }
+        } else {
+            en.hp_diag_peers.remove(&p.id.slot());
+        }
+    }
+    let mut watch: Vec<String> = Vec::new();
     let facing_due = en.facing_diag_at.is_none_or(|t| now.duration_since(t) >= FACING_DIAG_EVERY);
     if facing_due {
         en.facing_diag_at = Some(now);
@@ -1753,6 +1773,9 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
             .collect();
         let hp = chr.hp().unwrap_or(-1);
         let lives = crate::posture::lives(chr).unwrap_or(-1);
+        if !target.starts_with("no behavior") {
+            watch.push(format!("boss {id} hp {hp} lives {lives} {target}"));
+        }
         if let Some(f) = &facing {
             log::line(&format!(
                 "facing diag: {} boss {id} hp {hp} lives {lives} standin {} yaw {:.3} {f}; target {target}",
@@ -1764,10 +1787,10 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
         let d = en.boss_diag.entry(id).or_default();
         if hp == 1 && lives > 0 {
             let since = *d.hp1_at.get_or_insert(now);
-            if !d.hp1_warned && now.duration_since(since) >= Duration::from_secs(2) {
+            if !d.hp1_warned && now.duration_since(since) >= Duration::from_secs(10) {
                 d.hp1_warned = true;
                 log::line(&format!(
-                    "aggro diag: WARNING host boss {id} stuck at HP 1 with lives {lives} for >=2 s (native hit may have blocked deathblow){peer_info}"
+                    "aggro diag: WARNING host boss {id} stuck at HP 1 with lives {lives} for >=10 s (native hit may have blocked deathblow){peer_info}"
                 ));
             }
         } else {
@@ -1798,6 +1821,15 @@ fn diag_boss_aggro(en: &mut Enemies, peers: &PeerSet, player: Chr, ghost: Option
             d.at = Some(now);
             d.changes = 0;
         }
+    }
+    let us_changed = old_us_hp.is_some_and(|old| old >= 0 && us_hp >= 0 && old != us_hp);
+    if (us_changed || !peer_hp_changes.is_empty()) && !watch.is_empty() {
+        let mut who: Vec<String> = Vec::new();
+        if us_changed {
+            who.push(format!("us_hp {}->{}", old_us_hp.unwrap_or(-1), us_hp));
+        }
+        who.extend(peer_hp_changes);
+        log::line(&format!("arrowwatch: hp {} | {}", who.join(" "), watch.join(" ; ")));
     }
 }
 
