@@ -6,12 +6,14 @@ What it does:
   1. validate arguments and unit (single-line, no pipe in Summary, no drive-letter absolute paths);
   2. for -Release: write unit CHANGELOG top section and update plugins.lock.json
      (coop must already have MOD_VERSION bumped, and the tag must not exist);
-  3. run check-all.ps1 (on failure restore release file edits);
-  4. stage all non-ignored changes and commit locally with Why / Verified;
-  5. run make-recent.ps1, amend the generated recent block and change index
+  3. stage all non-ignored changes (new files included) and fail if nothing to commit;
+  4. run check-all.ps1 on the staged worktree (on failure restore release file edits,
+     unstage and stop);
+  5. commit locally with Why / Verified;
+  6. run make-recent.ps1, amend the generated recent block and change index
      (of the landed unit, or of container for -Unit docs) into that commit,
      and verify with make-recent.ps1 -Check;
-  6. for -Release: create a local annotated tag (coop: v<version>;
+  7. for -Release: create a local annotated tag (coop: v<version>;
      others: <unit>/v<version>).
 
 Unit values: a releaseable unit id from plugins.lock.json, or "docs" for
@@ -103,10 +105,11 @@ function Write-LandDoc($lockObj) {
         $lines += ''
         $lines += '1. 校验参数和单元（Summary / Why / Verified 必须非空、单行、不能含带盘符的绝对路径，Summary 不能含竖线字符）'
         $lines += '2. 发版时：校验 `MOD_VERSION`（仅 coop）、tag 不能已存在、CHANGELOG 不能已有该版本小节；写 `<单元>/CHANGELOG.md` 顶部小节并更新 `plugins.lock.json` 的 version'
-        $lines += '3. 跑 `check-all.ps1` 第一道门禁（失败自动还原第 2 步写的 CHANGELOG / plugins.lock.json 并中止）'
-        $lines += '4. `git add -A` + `git commit`（仅本地）：把工作区所有未被忽略的改动都提交'
-        $lines += '5. 跑 `make-recent.ps1` 刷新最近变更块和变更索引 → 有变化就 `git commit --amend --no-edit` 折进同一个提交 → 再跑 `make-recent.ps1 -Check` 复查'
-        $lines += '6. 发版时 `git tag -a` 打本地注释 tag（coop 用 `v<版本>`，其他用 `<单元>/v<版本>`）'
+        $lines += '3. `git add -A` 把工作区所有未被忽略的改动（含本轮新建文件）放进暂存区，暂存区为空则报 nothing to commit 中止'
+        $lines += '4. 跑 `check-all.ps1` 门禁（暂存后的新文件也会被扫到；失败自动还原第 2 步写的 CHANGELOG / plugins.lock.json、`git reset -q` 取消暂存并中止）'
+        $lines += '5. `git commit`（仅本地）'
+        $lines += '6. 跑 `make-recent.ps1` 刷新最近变更块和变更索引 → 有变化就 `git commit --amend --no-edit` 折进同一个提交 → 再跑 `make-recent.ps1 -Check` 复查'
+        $lines += '7. 发版时 `git tag -a` 打本地注释 tag（coop 用 `v<版本>`，其他用 `<单元>/v<版本>`）'
         $lines += ''
         $lines += '## 提交信息长什么样'
         $lines += ''
@@ -272,14 +275,21 @@ if ($DryRun) {
     exit 0
 }
 
-if (-not $Release) {
-    $pre = @(& git -C $root status --porcelain 2>$null)
-    if ($pre.Count -eq 0) { throw 'nothing to commit' }
-}
-
 if ($Release) {
     Write-Text $changelogPath $newChangelogText
     Write-Text $lockPath $newLockText
+}
+
+& git -C $root add -A | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'git add failed' }
+$staged = @(& git -C $root diff --cached --name-only 2>$null)
+if ($staged.Count -eq 0) {
+    if ($Release) {
+        Write-Text $changelogPath $changelogText
+        Write-Text $lockPath $lockText
+        & git -C $root reset -q | Out-Null
+    }
+    throw 'nothing to commit'
 }
 try {
     Invoke-Gate 'before commit'
@@ -288,13 +298,9 @@ try {
         Write-Text $changelogPath $changelogText
         Write-Text $lockPath $lockText
     }
+    & git -C $root reset -q | Out-Null
     throw
 }
-
-& git -C $root add -A | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'git add failed' }
-$staged = @(& git -C $root diff --cached --name-only 2>$null)
-if ($staged.Count -eq 0) { throw 'nothing to commit' }
 
 & git -C $root commit -m $commitMsg | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'git commit failed (commit hook or config?)' }
