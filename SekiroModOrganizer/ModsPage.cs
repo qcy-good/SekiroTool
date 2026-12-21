@@ -317,15 +317,17 @@ namespace SekiroModOrganizer
 
             if (res.Adds.Count == 0) { RefreshSummary(); return; }
 
-            // 清单里已经有同一路径的：不重复加，只把它打开
+            // 清单里已经有同一路径的：不重复加，只把它打开；旧条目缺 ASI initializer 的顺手补上
             bool touched = false;
             List<NewEntry> final = new List<NewEntry>();
+            List<NewEntry> fixInit = new List<NewEntry>();
             foreach (NewEntry a in res.Adds)
             {
                 ModEntry old = ModOps.FindEntry(_entries, a.Section, a.Path);
                 if (old != null)
                 {
                     if (!old.Enabled) { old.Enabled = true; touched = true; }
+                    if (!string.IsNullOrEmpty(a.Initializer) && !old.HasInitializer) fixInit.Add(a);
                     continue;
                 }
                 final.Add(a);
@@ -341,6 +343,18 @@ namespace SekiroModOrganizer
                     {
                         ModOps.DedupeIds(final, _entries);
                         _lines = ProfileStore.WriteNewBlocks(_profilePath, _lines, final, at);
+                        _entries = ProfileStore.Parse(_lines, baseDir);
+                    }
+                }
+                if (fixInit.Count > 0)
+                {
+                    _entries = ProfileStore.Parse(_lines, baseDir);
+                    foreach (NewEntry fx in fixInit)
+                    {
+                        ModEntry cur = ModOps.FindEntry(_entries, fx.Section, fx.Path);
+                        if (cur == null || cur.HasInitializer) continue;
+                        _lines = ProfileStore.AddInitializer(_profilePath, _lines, cur, fx.Initializer);
+                        _entries = ProfileStore.Parse(_lines, baseDir);
                     }
                 }
             }
@@ -472,22 +486,61 @@ namespace SekiroModOrganizer
             }
         }
 
-        // 删除 = 从清单里摘掉整块 + 把磁盘上的目录/文件移进回收站（绝不直接删）
+        // 删除 = 从清单里摘掉整块 + 把磁盘上的东西移进回收站（绝不直接删）。
+        // natives 条目按"整个 mod 文件夹"删：path 形如 natives/<文件夹>/<文件> 时，
+        // 删的是 natives/<文件夹> 整个目录（连同里面的资源/配置），并把指向该文件夹的条目一并摘掉；
+        // 只有不在这层结构里的（例如直接 natives/xxx.dll）才退回到删单个文件。
         void DeleteEntry(int idx)
         {
             if (_profilePath == null || idx < 0 || idx >= _entries.Count) return;
             ModEntry e = _entries[idx];
             string title = e.Title == null || e.Title.Length == 0 ? e.Id : e.Title;
 
-            // 算出这个条目在磁盘上占的路径（natives 下是单个 dll，packages 下是整个目录）
             string baseDir = Path.GetDirectoryName(_profilePath);
             string rel = e.Path == null ? "" : e.Path.Replace('/', '\\');
             string full = rel.Length == 0 ? null : Path.GetFullPath(Path.Combine(baseDir, rel));
-            bool onDisk = full != null && (Directory.Exists(full) || File.Exists(full));
 
-            string msg = onDisk
-                ? "删除「" + title + "」？\n\n文件会移到回收站，清单条目一并移除。"
-                : "删除「" + title + "」？\n\n磁盘上没有这个文件，只从清单移除。";
+            // 目标：natives 顶层文件夹存在 → 整个文件夹；否则退回单文件
+            List<ModEntry> victims = new List<ModEntry>();
+            victims.Add(e);
+            string deleteTarget = full;
+            string showPath = rel;
+            bool folderDelete = false;
+            if (e.Section == "natives")
+            {
+                string top = ModOps.NativeTopFolder(baseDir, rel);
+                if (top != null && Directory.Exists(top))
+                {
+                    deleteTarget = top;
+                    folderDelete = true;
+                    showPath = "natives\\" + Path.GetFileName(top);
+                    foreach (ModEntry o in _entries)
+                    {
+                        if (o == e || o.Section != "natives") continue;
+                        string orel = o.Path == null ? "" : o.Path.Replace('/', '\\');
+                        string otop = ModOps.NativeTopFolder(baseDir, orel);
+                        if (otop != null && string.Equals(otop, top, StringComparison.OrdinalIgnoreCase))
+                            victims.Add(o);
+                    }
+                }
+            }
+            bool targetIsDir = deleteTarget != null && Directory.Exists(deleteTarget);
+            bool onDisk = targetIsDir || (deleteTarget != null && File.Exists(deleteTarget));
+
+            string msg;
+            if (!onDisk)
+            {
+                msg = "删除「" + title + "」？\n\n磁盘上没有这个文件，只从清单移除。";
+            }
+            else if (folderDelete || targetIsDir)
+            {
+                msg = "删除「" + title + "」？\n\n会把整个文件夹 " + showPath + " 移到回收站"
+                    + (victims.Count > 1 ? "，并一并移除 " + victims.Count + " 条清单条目" : "，清单条目一并移除") + "。";
+            }
+            else
+            {
+                msg = "删除「" + title + "」？\n\n文件会移到回收站，清单条目一并移除。";
+            }
             if (!UiDialog.Confirm(FindForm(), "删除模组", msg, "删除", true))
             { Say("已取消删除"); return; }
 
@@ -496,7 +549,7 @@ namespace SekiroModOrganizer
             {
                 try
                 {
-                    if (!Native.Recycle(full))
+                    if (!Native.Recycle(deleteTarget))
                     {
                         UiDialog.Error(FindForm(), "删除失败", "删到回收站失败，清单未改动。\n请先关闭占用它的程序。");
                         return;
@@ -509,10 +562,13 @@ namespace SekiroModOrganizer
                 }
             }
 
-            // 2) 再摘清单块并写回
+            // 2) 再摘清单块并写回（从下往上摘，行号不会互相影响）
             try
             {
-                _lines = ProfileStore.RemoveBlock(_profilePath, _lines, e);
+                List<ModEntry> ordered = new List<ModEntry>(victims);
+                ordered.Sort(delegate(ModEntry a, ModEntry b) { return b.BlockStart.CompareTo(a.BlockStart); });
+                foreach (ModEntry v in ordered)
+                    _lines = ProfileStore.RemoveBlock(_profilePath, _lines, v);
             }
             catch (Exception ex)
             {
@@ -521,12 +577,12 @@ namespace SekiroModOrganizer
                 return;
             }
 
-            // 3) 记一笔，供"还原删除"用
-            if (onDisk) ModOps.RememberDeleted(title, e.Section, rel, full);
+            // 3) 记一笔，供"还原删除"用（文件夹删除时记录文件夹路径，rel 仍记入口文件路径）
+            if (onDisk) ModOps.RememberDeleted(title, e.Section, rel, deleteTarget);
 
             Reload();
             Say(onDisk
-                ? "已删除：" + title + "（右键可「还原删除」）"
+                ? "已删除：" + title + (folderDelete || targetIsDir ? "（整个文件夹已移到回收站" : "（") + "，右键可「还原删除」）"
                 : "已从清单移除：" + title);
         }
 
@@ -561,6 +617,13 @@ namespace SekiroModOrganizer
 
                 // 文件回来了，补清单条目
                 NewEntry n = ModOps.NewEntryOf(section, rel, Path.GetFileNameWithoutExtension(rel), title, _entries);
+                try
+                {
+                    string baseDir = Path.GetDirectoryName(_profilePath);
+                    string restoredFile = Path.Combine(baseDir, rel.Replace('/', '\\').TrimStart('\\'));
+                    n.Initializer = ModOps.InitializerFor(restoredFile);
+                }
+                catch { }
                 List<NewEntry> one = new List<NewEntry>();
                 one.Add(n);
                 try

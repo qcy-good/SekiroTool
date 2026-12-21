@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -14,6 +14,7 @@ namespace SekiroModOrganizer
         public string Id;
         public string Title;
         public bool Enabled;
+        public bool HasInitializer; // 条目块里是否已经写了 initializer 行（ASI 初始化函数）
         public int StartLine;
         public int EnabledLine;
         public int BlockStart;      // 本条目"整块"的第一行（含上方注释）
@@ -151,6 +152,7 @@ namespace SekiroModOrganizer
                         e.EnabledLine = j;
                         e.Enabled = ValueOf(s).ToLower() == "true";
                     }
+                    else if (s.StartsWith("initializer")) e.HasInitializer = true;
                 }
 
                 List<string> cs = new List<string>();
@@ -241,6 +243,8 @@ namespace SekiroModOrganizer
                 blk.Add("enabled = true");
                 blk.Add("id = \"" + ModOps.EscapeDouble(a.Id) + "\"");
                 blk.Add("path = '" + ModOps.EscapeSingle((a.Path ?? "").Replace('\\', '/')) + "'");
+                if (!string.IsNullOrEmpty(a.Initializer))
+                    blk.Add("initializer = { function = \"" + ModOps.EscapeDouble(a.Initializer) + "\" }");
                 if (pos > 0 && copy[pos - 1].Trim() != "") { copy.Insert(pos, ""); pos++; }
                 copy.InsertRange(pos, blk);
                 int after = pos + blk.Count;
@@ -271,6 +275,21 @@ namespace SekiroModOrganizer
             while (outp.Count > 0 && outp[outp.Count - 1].Trim() == "") outp.RemoveAt(outp.Count - 1);
             File.WriteAllText(path, string.Join("\r\n", outp.ToArray()) + "\r\n", new UTF8Encoding(false));
             return outp.ToArray();
+        }
+
+        // 给已有条目补一行 initializer（旧版本导入的 ASI 条目缺这行时用），紧跟 path 行写回。
+        public static string[] AddInitializer(string path, string[] lines, ModEntry e, string symbol)
+        {
+            List<string> copy = new List<string>(lines);
+            int insertAt = -1;
+            for (int i = e.StartLine + 1; i <= e.BlockEnd && i < copy.Count; i++)
+            {
+                if (copy[i].Trim().StartsWith("path")) { insertAt = i + 1; break; }
+            }
+            if (insertAt < 0) insertAt = Math.Min(copy.Count, e.StartLine + 1);
+            copy.Insert(insertAt, "initializer = { function = \"" + ModOps.EscapeDouble(symbol) + "\" }");
+            File.WriteAllText(path, string.Join("\r\n", copy.ToArray()) + "\r\n", new UTF8Encoding(false));
+            return copy.ToArray();
         }
 
         // 摘掉一个条目整块（含上方注释与块后空行），写回并返回新行数组
