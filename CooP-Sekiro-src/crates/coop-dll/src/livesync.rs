@@ -324,12 +324,13 @@ pub fn lives_write_ok(cur: i32, to: i32) -> bool {
     to <= cur.max(0)
 }
 
-/// Any entity of a `bosses.rs` encounter or holding the boss gauge: tracked for death and
-/// HP/throw sync even when an intermediate phase has a single life (`lives0 == 1`, e.g.
-/// Lady Butterfly P1 1000800, Emma 1110900, Way of Tomoe 1110801, Sword Saint's Genichiro
-/// 1120830, Folding Screen Monkeys 2000801..2000804).
+/// Any entity of a `bosses.rs` encounter, a known single-life miniboss, or holding the boss
+/// gauge: tracked for death and HP/throw sync even when an intermediate phase has a single
+/// life (`lives0 == 1`, e.g. Lady Butterfly P1 1000800, Emma 1110900, Way of Tomoe 1110801,
+/// Sword Saint's Genichiro 1120830, Folding Screen Monkeys 2000801..2000804; 1-orb
+/// minibosses Blazing Bull 1110440, Armored Warrior 2000400, ...).
 pub fn boss_tracked(entity: Option<i32>, gauge: Option<i32>) -> bool {
-    entity.is_some_and(|e| e > 0 && (gauge == Some(e) || crate::bosses::encounter_of(e).is_some()))
+    entity.is_some_and(|e| e > 0 && (gauge == Some(e) || crate::bosses::is_boss_or_miniboss_entity(e)))
 }
 
 /// The one writer of `data+0x25C` (also persist.rs): refuses and logs a raise.
@@ -1112,6 +1113,7 @@ mod own_getup_tests {
         assert!(boss_tracked(Some(1110900), None));
         assert!(boss_tracked(Some(1120830), None));
         assert!(boss_tracked(Some(2000801), None));
+        assert!(boss_tracked(Some(1110440), None) && boss_tracked(Some(2000400), None));
         assert!(boss_tracked(Some(5), Some(5)));
         assert!(!boss_tracked(Some(1100100), None));
         assert!(!boss_tracked(Some(5), Some(6)) && !boss_tracked(None, None));

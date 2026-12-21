@@ -54,7 +54,8 @@
 //! item lots dropped at the corpse, not AwardItemLot. For our own loot-step call (the
 //! friend's kill) the item lot is dropped at the corpse even when the game's kill record
 //! (`+0xC8` of the chr's modules: `+21 == 0 && +108 != -1`) would skip it. Boss / miniboss
-//! drops (NpcParam deathblows >= 2) are announced to the friend (`BULK_BOSS_DROP`); a friend
+//! drops (NpcParam deathblows >= 2, or one of the known 1-orb minibosses in
+//! `bosses::is_known_single_life_miniboss`) are announced to the friend (`BULK_BOSS_DROP`); a friend
 //! whose own drop of that enemy did not happen within 15 s gets the lot's sure goods with
 //! the normal pickup log, once (lot flags).
 //!
@@ -246,7 +247,7 @@ extern "C" fn drops_detour(chr: usize) {
         seen.item_drop = true;
         FORCED_DROPS.fetch_add(1, Ordering::Relaxed);
     }
-    if (seen.deathblows >= 2 || seen.forced)
+    if (seen.deathblows >= 2 || seen.forced || crate::bosses::is_known_single_life_miniboss(seen.entity))
         && let Ok(mut q) = DROPS_SEEN.lock()
         && q.len() < MAX_CAPTURED
     {
@@ -1827,7 +1828,7 @@ impl KeyItems {
                 d.kill21,
                 d.kill108
             ));
-            if d.deathblows < 2 {
+            if d.deathblows < 2 && !crate::bosses::is_known_single_life_miniboss(d.entity) {
                 continue;
             }
             let player_alive = game::player().and_then(|p| p.hp()).is_some_and(|h| h > 0);

@@ -314,6 +314,23 @@ pub fn encounter_of(entity: i32) -> Option<&'static Encounter> {
     STAND_INS.lock().ok().and_then(|s| s.iter().find(|(id, _)| *id == entity).map(|(_, e)| *e))
 }
 
+/// Known single-life miniboss entity IDs (`NPC_DEATHBLOWS == 1`) that should be treated as
+/// minibosses rather than ordinary mobs across scaling, ownership, life sync, spectate, and drops:
+/// - `1110440`: Blazing Bull
+/// - `2500570`: Sakura Bull of the Palace
+/// - `2000400`: Armored Warrior
+/// - `2500406`: Okami Leader Shizu
+/// - `1110660`: Headless (Ashina Castle moat, underwater)
+/// - `2500550 | 2500551`: Headless + Illusion Twin (Fountainhead Palace lake, underwater)
+pub fn is_known_single_life_miniboss(entity: i32) -> bool {
+    matches!(entity, 1110440 | 2500570 | 2000400 | 2500406 | 1110660 | 2500550 | 2500551)
+}
+
+/// True when `entity` belongs to a main boss encounter or is a known single-life miniboss.
+pub fn is_boss_or_miniboss_entity(entity: i32) -> bool {
+    encounter_of(entity).is_some() || is_known_single_life_miniboss(entity)
+}
+
 /// What the game showed us.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sig {
@@ -469,6 +486,19 @@ mod tests {
         );
         assert_eq!(classify(Sig::GaugeOff { entity: 1000999, chr_dead_or_gone: false }, &none), Verdict::Retreat);
         assert_eq!(classify(Sig::Hbd(1000999), &none), Verdict::Defeated(1000999));
+    }
+
+    #[test]
+    fn known_single_life_minibosses_are_boss_like() {
+        for e in [1110440, 2500570, 2000400, 2500406, 1110660, 2500550, 2500551] {
+            assert!(is_known_single_life_miniboss(e), "entity {e}");
+            assert!(is_boss_or_miniboss_entity(e), "entity {e}");
+            assert!(encounter_of(e).is_none(), "entity {e} must not be added to ENCOUNTERS");
+        }
+        assert!(!is_known_single_life_miniboss(1000300));
+        assert!(!is_known_single_life_miniboss(0) && !is_known_single_life_miniboss(-1));
+        assert!(is_boss_or_miniboss_entity(1110800) && is_boss_or_miniboss_entity(1000800));
+        assert!(!is_boss_or_miniboss_entity(1000300));
     }
 
     #[test]

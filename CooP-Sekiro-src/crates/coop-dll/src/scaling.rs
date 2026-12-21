@@ -99,12 +99,14 @@ pub fn scaled(base: i32, pct: i32, players: u32, decay: i64) -> i32 {
     (base as i64 * (100_000 + pct as i64 * w) / 100_000) as i32
 }
 
-/// The chr is a boss or miniboss by its NpcParam (2+ deathblows), as `apply` decides it.
+/// The chr is a boss or miniboss by its NpcParam (2+ deathblows) or known 1-orb miniboss ID,
+/// as `apply` decides it.
 pub fn npc_boss(chr: Chr) -> bool {
-    read_ptr(chr.0 + CHR_PARAM_REF)
-        .and_then(|r| read_ptr(r + REF_ROW))
-        .and_then(|row| read::<i8>(row + NPC_DEATHBLOWS))
-        .is_some_and(|n| n >= 2)
+    chr.entity_id().is_some_and(crate::bosses::is_known_single_life_miniboss)
+        || read_ptr(chr.0 + CHR_PARAM_REF)
+            .and_then(|r| read_ptr(r + REF_ROW))
+            .and_then(|row| read::<i8>(row + NPC_DEATHBLOWS))
+            .is_some_and(|n| n >= 2)
 }
 
 /// Adds the `extra` chrs that `list` does not have yet (same chr or same entity).
@@ -169,7 +171,9 @@ impl Scaling {
             if npc_hp <= 0 {
                 continue;
             }
-            let boss = read::<i8>(row + NPC_DEATHBLOWS).is_some_and(|n| n >= 2) || bosses.contains(&entity);
+            let boss = read::<i8>(row + NPC_DEATHBLOWS).is_some_and(|n| n >= 2)
+                || crate::bosses::is_known_single_life_miniboss(entity)
+                || bosses.contains(&entity);
             let (p_hp, p_po) = match cfg {
                 Some(c) if boss => (c.boss_hp as i32, c.boss_posture as i32),
                 Some(c) => (c.enemy_hp as i32, c.enemy_posture as i32),
@@ -256,7 +260,9 @@ fn row_of(entity: i32, chr: Chr, dist: f32, m: Option<&Mirror>) -> Option<Row> {
         return None;
     }
     let npc = (read::<i32>(row + NPC_HP)?, i32::from(read::<u16>(row + NPC_POSTURE)?));
-    let boss = read::<i8>(row + NPC_DEATHBLOWS).is_some_and(|n| n >= 2) || m.is_some_and(|m| m.bosses.contains(&entity));
+    let boss = read::<i8>(row + NPC_DEATHBLOWS).is_some_and(|n| n >= 2)
+        || crate::bosses::is_known_single_life_miniboss(entity)
+        || m.is_some_and(|m| m.bosses.contains(&entity));
     let (p_hp, p_po) = match m.and_then(|m| m.cfg) {
         Some(c) if boss => (i32::from(c.boss_hp), i32::from(c.boss_posture)),
         Some(c) => (i32::from(c.enemy_hp), i32::from(c.enemy_posture)),

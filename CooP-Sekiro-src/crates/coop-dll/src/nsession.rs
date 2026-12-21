@@ -4084,12 +4084,14 @@ fn set_client_stealth_miniboss(mut v: Vec<u16>) {
 }
 
 /// Pure eligibility rule for temporarily yielding a host-forced boss/miniboss netId to a
-/// client's stealth or scripted-event claim: Great Serpent (`c5010`) or an untouched
-/// non-table miniboss (`enemies::unengaged_miniboss`). Main table bosses are never yielded.
+/// client's stealth or scripted-event claim: Great Serpent (`c5010`), an untouched
+/// non-table miniboss (`enemies::unengaged_miniboss`), or a known single-life miniboss.
+/// Main table bosses are never yielded.
 pub(crate) fn is_client_yieldable_boss(
     table_boss: bool,
     char_id: Option<i32>,
     is_gauge: bool,
+    single_life_miniboss: bool,
     lives0: i32,
     lives: i32,
     hp: i32,
@@ -4098,22 +4100,45 @@ pub(crate) fn is_client_yieldable_boss(
     max_posture: i32,
 ) -> bool {
     char_id == Some(crate::enemies::SERPENT_CHAR_ID)
-        || crate::enemies::unengaged_miniboss(table_boss, is_gauge, lives0, lives, hp, max_hp, posture, max_posture)
+        || crate::enemies::unengaged_miniboss(
+            table_boss,
+            is_gauge,
+            single_life_miniboss,
+            lives0,
+            lives,
+            hp,
+            max_hp,
+            posture,
+            max_posture,
+        )
 }
 
 fn chr_is_client_yieldable_boss(chr: Chr, gauge: Option<i32>) -> bool {
     let char_id = chr.character_id();
     if char_id == Some(crate::enemies::SERPENT_CHAR_ID) {
-        return is_client_yieldable_boss(false, char_id, false, 1, 1, 1, 1, 0, 0);
+        return is_client_yieldable_boss(false, char_id, false, false, 1, 1, 1, 1, 0, 0);
     }
-    let table_boss = chr.entity_id().is_some_and(|e| crate::bosses::encounter_of(e).is_some());
-    let is_gauge = gauge.is_some() && chr.entity_id() == gauge;
+    let entity = chr.entity_id();
+    let table_boss = entity.is_some_and(|e| crate::bosses::encounter_of(e).is_some());
+    let single_life_miniboss = entity.is_some_and(crate::bosses::is_known_single_life_miniboss);
+    let is_gauge = gauge.is_some() && entity == gauge;
     let lives0 = crate::livesync::lives0_of(chr);
     let Some((data, hp, max_hp, max_posture, lives)) = crate::livesync::read_data(chr) else {
         return false;
     };
     let posture = crate::livesync::read_posture(data).unwrap_or(max_posture);
-    is_client_yieldable_boss(table_boss, char_id, is_gauge, lives0, lives, hp, max_hp, posture, max_posture)
+    is_client_yieldable_boss(
+        table_boss,
+        char_id,
+        is_gauge,
+        single_life_miniboss,
+        lives0,
+        lives,
+        hp,
+        max_hp,
+        posture,
+        max_posture,
+    )
 }
 
 /// A boss body the client has claimed for a deathblow: let the client run it. The
@@ -8951,14 +8976,16 @@ mod dblock_tests {
     #[test]
     fn client_yieldable_boss_rules() {
         // Untouched 2-life open-world miniboss (e.g. 2nd General 1100301): yieldable.
-        assert!(super::is_client_yieldable_boss(false, Some(1300), false, 2, 2, 1000, 1000, 500, 500));
+        assert!(super::is_client_yieldable_boss(false, Some(1300), false, false, 2, 2, 1000, 1000, 500, 500));
         // Great Serpent (c5010): yieldable.
-        assert!(super::is_client_yieldable_boss(false, Some(5010), false, 1, 1, 9999, 9999, 0, 0));
+        assert!(super::is_client_yieldable_boss(false, Some(5010), false, false, 1, 1, 9999, 9999, 0, 0));
+        // Known single-life miniboss (e.g. Blazing Bull 1110440): yieldable when untouched.
+        assert!(super::is_client_yieldable_boss(false, Some(2710), false, true, 1, 1, 3000, 3000, 800, 800));
         // Main table boss (Owl, Genichiro, Isshin): never yielded.
-        assert!(!super::is_client_yieldable_boss(true, Some(1000), true, 2, 2, 5000, 5000, 2000, 2000));
+        assert!(!super::is_client_yieldable_boss(true, Some(1000), true, false, 2, 2, 5000, 5000, 2000, 2000));
         // Damaged / engaged miniboss or active boss gauge: never yielded.
-        assert!(!super::is_client_yieldable_boss(false, Some(1300), false, 2, 2, 950, 1000, 500, 500));
-        assert!(!super::is_client_yieldable_boss(false, Some(1300), true, 2, 2, 1000, 1000, 500, 500));
+        assert!(!super::is_client_yieldable_boss(false, Some(1300), false, false, 2, 2, 950, 1000, 500, 500));
+        assert!(!super::is_client_yieldable_boss(false, Some(1300), true, false, 2, 2, 1000, 1000, 500, 500));
     }
 
     #[test]

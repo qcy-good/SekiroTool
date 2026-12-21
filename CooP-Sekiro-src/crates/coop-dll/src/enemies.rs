@@ -2147,11 +2147,13 @@ const STEALTH_HOLD_EXTRA_M: f32 = 5.0;
 /// Native session: a claim is dropped this long after the approach ended.
 const CLAIM_LINGER: Duration = Duration::from_millis(3000);
 
-/// Untouched non-table miniboss (2+ lives, full HP, full posture, no active boss gauge).
-/// Allows joiners to claim local AI during stealth/plunge approach (e.g. 2nd General 1100301).
+/// Untouched non-table miniboss (2+ lives or a known 1-orb miniboss, full HP, full posture,
+/// no active boss gauge). Allows joiners to claim local AI during stealth/plunge approach
+/// (e.g. 2nd General 1100301, Armored Warrior 2000400, Blazing Bull 1110440).
 pub fn unengaged_miniboss(
     table_boss: bool,
     is_gauge: bool,
+    single_life_miniboss: bool,
     lives0: i32,
     lives: i32,
     hp: i32,
@@ -2161,8 +2163,7 @@ pub fn unengaged_miniboss(
 ) -> bool {
     !table_boss
         && !is_gauge
-        && lives0 >= 2
-        && lives >= lives0
+        && ((lives0 >= 2 && lives >= lives0) || single_life_miniboss)
         && max_hp > 0
         && hp >= max_hp
         && (max_posture <= 0 || posture >= max_posture)
@@ -2255,14 +2256,16 @@ fn boss_like_lives(chr: Chr) -> bool {
 
 /// Reads whether `chr` is currently an untouched non-table miniboss eligible for stealth handoff.
 pub(crate) fn is_unengaged_miniboss_chr(chr: Chr, gauge: Option<i32>) -> bool {
-    let table_boss = chr.entity_id().is_some_and(|e| crate::bosses::encounter_of(e).is_some());
-    let is_gauge = gauge.is_some() && chr.entity_id() == gauge;
+    let entity = chr.entity_id();
+    let table_boss = entity.is_some_and(|e| crate::bosses::encounter_of(e).is_some());
+    let single_life_miniboss = entity.is_some_and(crate::bosses::is_known_single_life_miniboss);
+    let is_gauge = gauge.is_some() && entity == gauge;
     let lives0 = crate::livesync::lives0_of(chr);
     let Some((data, hp, max_hp, max_posture, lives)) = crate::livesync::read_data(chr) else {
         return false;
     };
     let posture = crate::livesync::read_posture(data).unwrap_or(max_posture);
-    unengaged_miniboss(table_boss, is_gauge, lives0, lives, hp, max_hp, posture, max_posture)
+    unengaged_miniboss(table_boss, is_gauge, single_life_miniboss, lives0, lives, hp, max_hp, posture, max_posture)
 }
 
 /// Another living player stands within `FIGHT_NEAR_M` of an enemy at `ep`: it is in a
@@ -2818,13 +2821,16 @@ mod tests {
 
     #[test]
     fn unengaged_miniboss_allows_untouched_blocks_engaged_and_table_bosses() {
-        assert!(unengaged_miniboss(false, false, 2, 2, 1000, 1000, 500, 500));
-        assert!(!unengaged_miniboss(true, false, 2, 2, 1000, 1000, 500, 500), "table boss");
-        assert!(!unengaged_miniboss(false, true, 2, 2, 1000, 1000, 500, 500), "boss gauge shown");
-        assert!(!unengaged_miniboss(false, false, 2, 1, 1000, 1000, 500, 500), "lost a life");
-        assert!(!unengaged_miniboss(false, false, 2, 2, 999, 1000, 500, 500), "damaged HP");
-        assert!(!unengaged_miniboss(false, false, 2, 2, 1000, 1000, 490, 500), "damaged posture");
-        assert!(!unengaged_miniboss(false, false, 1, 1, 500, 500, 200, 200), "normal 1-life enemy");
+        assert!(unengaged_miniboss(false, false, false, 2, 2, 1000, 1000, 500, 500));
+        assert!(!unengaged_miniboss(true, false, false, 2, 2, 1000, 1000, 500, 500), "table boss");
+        assert!(!unengaged_miniboss(false, true, false, 2, 2, 1000, 1000, 500, 500), "boss gauge shown");
+        assert!(!unengaged_miniboss(false, false, false, 2, 1, 1000, 1000, 500, 500), "lost a life");
+        assert!(!unengaged_miniboss(false, false, false, 2, 2, 999, 1000, 500, 500), "damaged HP");
+        assert!(!unengaged_miniboss(false, false, false, 2, 2, 1000, 1000, 490, 500), "damaged posture");
+        assert!(!unengaged_miniboss(false, false, false, 1, 1, 500, 500, 200, 200), "normal 1-life enemy");
+        assert!(unengaged_miniboss(false, false, true, 1, 1, 500, 500, 200, 200), "known 1-orb miniboss");
+        assert!(!unengaged_miniboss(true, false, true, 1, 1, 500, 500, 200, 200), "table boss wins over list");
+        assert!(!unengaged_miniboss(false, false, true, 1, 1, 499, 500, 200, 200), "damaged 1-orb miniboss");
     }
 
     #[test]

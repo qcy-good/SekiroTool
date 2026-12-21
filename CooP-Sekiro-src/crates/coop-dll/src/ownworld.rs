@@ -1021,6 +1021,8 @@ struct State {
     /// The crash / quit check ran for this load.
     checked_load: bool,
     last_in_world: Duration,
+    /// Last `world::current_rest_idol()` seen in own world (triggers solo Idol-rest repair).
+    last_solo_rest: Option<i32>,
     warp: game::WarpWait,
     classified_logged: u32,
     /// The latest join snapshot (for the quest baseline) and whether a load came since.
@@ -1580,6 +1582,14 @@ impl State {
         if let Some(items) = world::per_player_flags() {
             keep.extend(items.iter().filter(|&&id| bases.contains(&record_base(id))).map(|&id| (id, world::get_flag(fm, id))));
         }
+        // Any Ashina Castle idol grayout flag that was on in our backup and cleared during this
+        // session stays cleared on restore so leaving co-op never re-grays unlocked idols.
+        let own_index = index(&a.backup);
+        for &gflag in crate::idols::grayout_flags() {
+            if flag_in(&own_index, gflag) && !world::get_flag(fm, gflag) {
+                keep.push((gflag, false));
+            }
+        }
         // Idol activations of the session: every flag of the activation at its session value
         // (on or off), applied after the progress like the per-player flags.
         let idol_act: Vec<(u32, bool)> = a
@@ -1907,6 +1917,7 @@ pub fn on_frame(player: Chr, anim: Option<i32>, peers: &PeerSet, in_world_for: D
             // A load: check for a file again; the old gauge belongs to the old map.
             st.checked_load = false;
             st.gauge = None;
+            st.last_solo_rest = None;
             st.quest_loaded = true;
         }
         st.last_in_world = in_world_for;
@@ -1938,6 +1949,12 @@ pub fn on_frame(player: Chr, anim: Option<i32>, peers: &PeerSet, in_world_for: D
             }
         }
         if st.active.is_none() {
+            let rest_idol = world::current_rest_idol();
+            let rest_started = rest_idol > 0 && st.last_solo_rest != Some(rest_idol);
+            st.last_solo_rest = (rest_idol > 0).then_some(rest_idol);
+            if rest_started {
+                crate::idols::clear_grayout_on_rest(rest_idol);
+            }
             st.ring = None;
             return false;
         }

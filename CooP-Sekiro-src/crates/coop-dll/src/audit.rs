@@ -1207,13 +1207,14 @@ fn build_index() -> Option<Index> {
     }
     let mut npc_source = HashMap::new();
     if let Some(npcs) = file(NPC_PARAM_ST::NAME) {
-        for (_, r) in unsafe { npcs.rows::<NPC_PARAM_ST>() } {
+        for (id, r) in unsafe { npcs.rows::<NPC_PARAM_ST>() } {
             let p = r as *const NPC_PARAM_ST as usize;
             let (Some(lot), Some(db)) = (read::<i32>(p + NPC_ITEM_LOT_1), read::<i8>(p + NPC_DEATHBLOWS)) else { continue };
             if lot <= 0 {
                 continue;
             }
-            let src = if db >= 2 { Source::BossDrop } else { Source::Enemy };
+            let boss_like = db >= 2 || crate::bosses::is_known_single_life_miniboss(id as i32);
+            let src = if boss_like { Source::BossDrop } else { Source::Enemy };
             for row in lot..lot.saturating_add(8) {
                 if !rows.contains_key(&row) {
                     break;

@@ -130,6 +130,11 @@ fn base() -> usize {
     game::module_base()
 }
 
+/// Current Idol rest event value (`REST_NOW`, `-1` when not resting).
+pub(crate) fn current_rest_idol() -> i32 {
+    read::<i32>(base() + REST_NOW).unwrap_or(-1)
+}
+
 /// Player state flags each game toggles for itself (live 7.5: 9100 flips false -> true
 /// around a scripted moment; copied to the friend it left them able only to move, no
 /// menu, no attacks). Never shared, kept across the join snapshot like 9500..9599.
@@ -270,6 +275,11 @@ pub fn should_sync(id: u32) -> bool {
     }
     // Story phase (group 0, k = 8): shared, host authoritative.
     if STORY_PHASE.contains(&id) {
+        return true;
+    }
+    // Idol grayout flags (Ashina Castle invasion lockouts): the host's story state decides
+    // them, and a cleared flag must reach the client even though its group/k is not shared.
+    if crate::idols::is_grayout_flag(id) {
         return true;
     }
     let top = id / 10_000_000 % 10;
@@ -792,6 +802,7 @@ impl World {
         // Our rest -> friend (not when the rest was the friend's).
         let rest = read::<i32>(base() + REST_NOW).unwrap_or(-1);
         if rest != -1 && rest != self.last_rest {
+            crate::idols::clear_grayout_on_rest(rest);
             let echo = self.rest_from_friend_at.is_some_and(|t| t.elapsed() < REST_ECHO_FOR);
             if !echo {
                 net.send_event(EV_REST, rest, game::current_block().unwrap_or(-1));
@@ -1161,6 +1172,8 @@ impl World {
         // Idols (idols.rs): the unlock flag alone leaves the idol unlit; light its bonfire entry.
         if on {
             crate::idols::note_flag_on(id);
+        } else {
+            crate::idols::note_grayout_cleared(id);
         }
         if self.received <= 30 || self.received % 100 == 0 {
             log::line(&format!("world: friend set flag {id} = {on} (#{})", self.received));
@@ -1193,6 +1206,9 @@ impl World {
     }
 
     fn apply_rest(&mut self, from: PeerId, idol: i32, block: i32) {
+        if idol > 0 {
+            crate::idols::clear_grayout_on_rest(idol);
+        }
         let here = game::current_block().unwrap_or(-2);
         self.rest_from_friend_at = Some(Instant::now());
         if from.is_host() && idol > 0 {
