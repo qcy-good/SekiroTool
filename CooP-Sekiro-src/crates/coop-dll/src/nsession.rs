@@ -4179,7 +4179,7 @@ fn slot_pnets(slot: u8) -> [u16; 2] {
 /// A throw with a remote player (any peer's, here a native remote) as attacker or defender
 /// keeps that peer's native pin off this long: the game owns both characters' positions
 /// for the paired animation (native.rs `follow_peers`; v7.11 puppet.rs for the friend).
-const REMOTE_THROW_MS: u64 = 5000;
+const REMOTE_THROW_MS: u64 = 4000;
 /// Per slot: `now_ms` until which that slot's player (its remote here) is in a throw
 /// (0 = never). Our own slot is never set.
 static REMOTE_THROW_UNTIL: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
@@ -4218,25 +4218,6 @@ fn throw_remote_slots(sent: bool, attacker: Option<u16>, defender: u16, me: u8, 
     mask
 }
 
-/// Wire-form (`WIRE_SLOT | slot`) remote slots involved in a received `T_THROW`.
-fn throw_wire_remote_slots(d: &[u8], me: u8) -> u8 {
-    let Some(defender) = get_u16(d, THROW_DEFENDER) else { return 0 };
-    let attacker = get_u16(d, THROW_ATTACKER);
-    let empty = [[NO_NET_ID; 2]; SLOTS];
-    throw_remote_slots(true, attacker, defender, me, &empty)
-}
-
-/// Extends `REMOTE_THROW_UNTIL` and notifies `native` immediately to release the pin and
-/// flush pre-throw `PTYPE_FRAME` pose updates for every slot bit in `remotes`.
-fn release_remote_throw_pins(remotes: u8, now: u64) {
-    for (s, until) in REMOTE_THROW_UNTIL.iter().enumerate() {
-        if remotes & (1 << s) != 0 {
-            until.fetch_max(now + REMOTE_THROW_MS, Ordering::Relaxed);
-            crate::native::on_remote_throw(crate::net::PeerId(s as u8));
-        }
-    }
-}
-
 /// Send hook / serve (game threads): note the defender of a throw. Never blocks. `d` is
 /// the wire form when sent (our player = `WIRE_SLOT | ME`), ours when received from
 /// `origin`.
@@ -4252,7 +4233,11 @@ fn note_throw(d: &[u8], sent: bool, origin: u8) {
     let now = crate::game::now_ms();
     let pnets: [[u16; 2]; SLOTS] = std::array::from_fn(|s| slot_pnets(s as u8));
     let remotes = throw_remote_slots(sent, attacker, defender, me, &pnets);
-    release_remote_throw_pins(remotes, now);
+    for (s, until) in REMOTE_THROW_UNTIL.iter().enumerate() {
+        if remotes & (1 << s) != 0 {
+            until.store(now + REMOTE_THROW_MS, Ordering::Relaxed);
+        }
+    }
     // 2026-10-24: always logged (throws are rare) so the attacker field can be checked live.
     if THROW_EVIDENCE_LOGS.fetch_add(1, Ordering::Relaxed) < 200 {
         log::line(&format!(
@@ -5162,12 +5147,6 @@ fn on_game(from: u8, t: u8, body: &[u8]) {
             if t == T_THROW && whitelisted(t as u32) {
                 let defender = get_u16(d, THROW_DEFENDER).unwrap_or(NO_NET_ID);
                 if dblock::boss_body_net(defender) {
-                    // v1.3.7.40 (P0 upstream): release the remote thrower's native pin and
-                    // flush stale pre-throw pose frames so the paired deathblow pose sticks.
-                    release_remote_throw_pins(
-                        throw_wire_remote_slots(d, ME.load(Ordering::Relaxed)),
-                        crate::game::now_ms(),
-                    );
                     // v1.3.7.31: shared boss mode (`boss_shared = 1`) the host's body is the
                     // one both players fight. Dropping the peer's throw outright let the host
                     // body keep walking/attacking through the client's deathblow, which could
@@ -5188,12 +5167,6 @@ fn on_game(from: u8, t: u8, body: &[u8]) {
             }
             if relays(host, mode) && whitelisted(t as u32) && !targets(true, Dst::All, origin, engaged_links()).is_empty() {
                 relay(t, origin, d);
-            }
-            if t == T_THROW && whitelisted(t as u32) {
-                release_remote_throw_pins(
-                    throw_wire_remote_slots(d, ME.load(Ordering::Relaxed)),
-                    crate::game::now_ms(),
-                );
             }
             push_in(origin, t, d.to_vec());
         }
@@ -7455,12 +7428,6 @@ mod tests {
         assert_eq!(throw_remote_slots(false, Some(0x100), 9, 0, &pnets), 0b100);
         assert_eq!(throw_remote_slots(false, Some(0xA000), 0x101, 0, &pnets), 0);
         assert_eq!(throw_remote_slots(false, Some(NO_NET_ID), NO_NET_ID, 0, &pnets), 0);
-        // Wire helper extracts remote slots without needing local pnet tables.
-        let mut wire = vec![0u8; 0x2C];
-        put_u16(&mut wire, THROW_DEFENDER, 0x0821);
-        put_u16(&mut wire, THROW_ATTACKER, WIRE_SLOT | 1);
-        assert_eq!(throw_wire_remote_slots(&wire, 0), 0b10);
-        assert_eq!(throw_wire_remote_slots(&wire, 1), 0);
     }
 
     #[test]
