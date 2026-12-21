@@ -9,7 +9,7 @@ namespace SekiroModOrganizer
     // 位置：%LOCALAPPDATA%\SekiroTool\SekiroModOrganizer\设置.ini（UTF-8 无 BOM，LF 行尾）。
     public class AppSettings
     {
-        public const string Version = "1.1";
+        public const string Version = "1.2";
 
         // 统一窗口尺寸（默认 1000x640；最小 880x560 在 ShellForm 里管）
         public int Width = 1000;
@@ -23,6 +23,7 @@ namespace SekiroModOrganizer
         public string LibraryPath = "";   // 存档库路径=（空 = exe 同目录\存档库）
         public int AutoKeep = 10;         // 自动快照上限=
         public bool AutoBackup = false;   // 自动备份= 1 = 启动/退出游戏时各自动存一份
+        public SaveScope BackupScope = SaveScope.Both; // 备份范围= 手动备份档型（双档/主线/联机）
         public string AhkPath = "";       // ahk路径=（空 = exe 同目录 垫步Alt冲刺Shift分离_优化版A2.ahk）
 
         public static string SettingsDir()
@@ -67,6 +68,12 @@ namespace SekiroModOrganizer
                         else if (k == "存档库路径") s.LibraryPath = v;
                         else if (k == "自动快照上限" && int.TryParse(v, out n)) s.AutoKeep = Math.Max(1, Math.Min(50, n));
                         else if (k == "自动备份") s.AutoBackup = (v == "1");
+                        else if (k == "备份范围")
+                        {
+                            if (v == "主线" || v == "main" || v == "sl2") s.BackupScope = SaveScope.Main;
+                            else if (v == "联机" || v == "coop" || v == "co2") s.BackupScope = SaveScope.Coop;
+                            else s.BackupScope = SaveScope.Both;
+                        }
                         else if (k == "ahk路径") { s.AhkPath = v; sawAhk = true; }
                     }
                 }
@@ -112,6 +119,8 @@ namespace SekiroModOrganizer
                 sb.Append("自动快照上限=" + AutoKeep + "\n");
                 sb.Append("; 自动备份= 1 = 打开工具和退出游戏时各自动存一份；0 = 不自动存，只显示当前存档（默认 0）\n");
                 sb.Append("自动备份=" + (AutoBackup ? "1" : "0") + "\n");
+                sb.Append("; 备份范围= 手动备份默认档型：双档 / 主线 / 联机（默认 双档）\n");
+                sb.Append("备份范围=" + (BackupScope == SaveScope.Main ? "主线" : (BackupScope == SaveScope.Coop ? "联机" : "双档")) + "\n");
                 sb.Append("; ahk路径= 垫步/冲刺分离脚本；留空=exe 同目录 垫步Alt冲刺Shift分离_优化版A2.ahk\n");
                 sb.Append("ahk路径=" + (string.IsNullOrEmpty(AhkPath) ? DodgeHelper.DefaultAhkPath() : AhkPath) + "\n");
                 File.WriteAllText(IniPath(), sb.ToString(), new UTF8Encoding(false));

@@ -106,7 +106,7 @@ namespace SekiroModOrganizer
                 foreach (Snap x in snaps) if (!x.IsLive && x.IsCurrent) cur++;
                 sb.AppendLine("snapshots=" + (snaps.Count > 0 ? snaps.Count - 1 : 0) + " current=" + cur);
                 foreach (Snap x in snaps)
-                    sb.AppendLine("  " + (x.IsLive ? "[LIVE] " : "[SNAP] ") + x.Name + " | kind=" + x.Kind + " | note=" + x.Note + " | size=" + x.Size + (x.IsCurrent ? " | CURRENT" : ""));
+                    sb.AppendLine("  " + (x.IsLive ? "[LIVE] " : "[SNAP] ") + x.Name + " | kind=" + x.Kind + " | scope=" + SaveStore.ScopeLabel(x.Scope) + " | note=" + x.Note + " | size=" + x.Size + (x.IsCurrent ? " | CURRENT" : ""));
 
                 string me3 = Me3Find.Find();
                 sb.AppendLine("me3=" + (me3 == null ? "(not found)" : me3));

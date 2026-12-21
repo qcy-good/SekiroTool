@@ -18,8 +18,9 @@ namespace SekiroModOrganizer
         private AppSettings _settings;
         private SnapListView _list;
         private Panel _top, _bottom;
-        private Label _info, _warn, _lblNote;
+        private Label _info, _warn, _lblNote, _lblScope;
         private UiInput _note;
+        private ScopeSwitch _scopeSwitch;
         private AccentButton _backup;
         private AccentButton _launch;
         private string _accountDir;
@@ -91,6 +92,26 @@ namespace SekiroModOrganizer
             _note.Cue = "给这次备份起个名，可留空";
             _note.SetBounds(76, 50, 300, 30);
             _top.Controls.Add(_note);
+
+            _lblScope = new Label();
+            _lblScope.Text = "备份内容";
+            _lblScope.AutoSize = true;
+            _lblScope.ForeColor = Ui.TextSub;
+            _top.Controls.Add(_lblScope);
+
+            _scopeSwitch = new ScopeSwitch();
+            _scopeSwitch.Selected = _settings.BackupScope;
+            _scopeSwitch.HasMain = false;
+            _scopeSwitch.HasCoop = false;
+            _scopeSwitch.ScopeChanged += delegate
+            {
+                if (_settings.BackupScope != _scopeSwitch.Selected)
+                {
+                    _settings.BackupScope = _scopeSwitch.Selected;
+                    _settings.Save();
+                }
+            };
+            _top.Controls.Add(_scopeSwitch);
 
             _backup = new AccentButton();
             _backup.Text = "备份当前存档";
@@ -169,8 +190,12 @@ namespace SekiroModOrganizer
             if (w < 100) return;
             int btnX = w - 12 - _backup.Width;
             _backup.Location = new Point(btnX, 48);
-            int noteW = btnX - 12 - 76;
-            if (noteW < 160) noteW = 160;
+            int swW = 156;
+            int swX = btnX - 10 - swW;
+            _scopeSwitch.SetBounds(swX, 50, swW, 30);
+            _lblScope.Location = new Point(swX - 8 - _lblScope.Width, 58);
+            int noteW = _lblScope.Left - 12 - 76;
+            if (noteW < 120) noteW = 120;
             _note.SetBounds(76, 50, noteW, 30);
             int infoW = Math.Max(120, w - 24);
             _info.SetBounds(12, 9, infoW, 18);
@@ -317,6 +342,7 @@ namespace SekiroModOrganizer
         {
             _accountDir = accountDir;
             _libRoot = lib;
+            UpdateBackupScopeState();
             if (err != null)
             {
                 _warn.ForeColor = Color.FromArgb(180, 40, 40);
@@ -348,7 +374,8 @@ namespace SekiroModOrganizer
             int n = 0;
             long total = 0;
             int dupCount = 0;
-            bool anyMatch = false, sl2Any = false, co2Any = false;
+            bool anyMatch = false;
+            bool sl2Any = (hSl2 == null), co2Any = (hCo2 == null);
             Dictionary<string, bool> seenPair = new Dictionary<string, bool>();
             foreach (Snap s in snaps)
             {
@@ -361,8 +388,8 @@ namespace SekiroModOrganizer
                     if (s.Pair != null) seenPair[s.Pair] = true;
                     total += s.Size;
                 }
-                if (SaveStore.SameFile(s.Sl2, liveSl2, hSl2, _hashCache)) sl2Any = true;
-                if (SaveStore.SameFile(Path.Combine(s.Dir, SaveStore.SAVE_STEM + ".co2"), liveCo2, hCo2, _hashCache)) co2Any = true;
+                if (s.HasMain && hSl2 != null && SaveStore.SameFile(s.Sl2, liveSl2, hSl2, _hashCache)) sl2Any = true;
+                if (s.HasCoop && hCo2 != null && SaveStore.SameFile(s.Co2, liveCo2, hCo2, _hashCache)) co2Any = true;
             }
 
             string stat = "快照 " + n + " 份" + (n > 0 ? " · 实占 " + SaveStore.SizeText(total) : "");
@@ -374,7 +401,7 @@ namespace SekiroModOrganizer
                 if (!Directory.Exists(rootLive))
                     _warn.Text = "⚠ 还没找到游戏存档（这台机器没装只狼，或还没进过游戏）· " + stat;
                 else if (accountDir == null)
-                    _warn.Text = "⚠ 这个存档目录里没有 " + SaveStore.SAVE_STEM + ".sl2（还没在游戏里存过档？）· " + stat;
+                    _warn.Text = "⚠ 这个存档目录里没有 " + SaveStore.SAVE_STEM + ".sl2 或 " + SaveStore.SAVE_STEM + ".co2（还没在游戏里存过档？）· " + stat;
                 else
                     _warn.Text = "⚠ 读不到当前存档（游戏可能正占用着）· " + stat;
             }
@@ -425,44 +452,70 @@ namespace SekiroModOrganizer
         void AutoSnapshotStartup()
         {
             if (!_settings.AutoBackup || _accountDir == null) return;
-            string cur = Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2");
-            if (!File.Exists(cur)) return;
-            string hash = SaveStore.PairHash(_accountDir, _hashCache);
+            string hash = SaveStore.ContentKey(_accountDir, _hashCache);
             if (hash == null) return;
-            // 只要存档库里已有同样内容的快照就不新建，不必是最新那份
-            string same = SaveStore.FindSamePairSnapshot(_libRoot, _accountDir, hash, _hashCache);
+            // 只要存档库里已有同档型同内容的快照就不新建，不必是最新那份
+            string same = SaveStore.FindSameContentSnapshot(_libRoot, _accountDir, hash, _hashCache);
             if (same != null)
             {
                 Say("存档内容和「" + Path.GetFileName(same) + "」一样，未新建自动快照");
                 return;
             }
-            Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "自动", "启动", true, _hashCache);
+            Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "自动", "启动", true, _hashCache, SaveScope.Both);
             if (s == null) return;
             SaveStore.RotateAuto(_libRoot, _accountDir, _settings.AutoKeep, IsCustomLib(), Application.StartupPath);
             Reload();
-            Say("检测到存档有变化，已自动存一份");
+            Say("检测到存档有变化，已自动存一份（" + SaveStore.ScopeLabel(s.Scope) + "）");
         }
 
         // ---------- 备份当前存档 ----------
+
+        static SaveScope PickAvailableScope(SaveScope preferred, bool hasMain, bool hasCoop)
+        {
+            if (ScopeSwitch.IsAvailable(preferred, hasMain, hasCoop)) return preferred;
+            if (hasMain && hasCoop) return SaveScope.Both;
+            if (hasMain) return SaveScope.Main;
+            if (hasCoop) return SaveScope.Coop;
+            return preferred;
+        }
+
+        void UpdateBackupScopeState()
+        {
+            bool hm = _accountDir != null && File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2"));
+            bool hc = _accountDir != null && File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".co2"));
+            _scopeSwitch.HasMain = hm;
+            _scopeSwitch.HasCoop = hc;
+            // 界面按当前可用文件临时切到可用的档型；设置里仍保留用户上次主动选的偏好
+            _scopeSwitch.Selected = PickAvailableScope(_settings.BackupScope, hm, hc);
+        }
 
         void Backup()
         {
             if (_accountDir == null)
             {
-                UiDialog.Error(FindForm(), "SekiroModOrganizer", "没找到游戏存档（%APPDATA%\\Sekiro\\<账户>\\S0000.sl2）。");
+                UiDialog.Error(FindForm(), "SekiroModOrganizer", "没找到游戏存档（%APPDATA%\\Sekiro\\<账户>\\S0000.sl2 或 S0000.co2）。");
+                return;
+            }
+            bool hm = File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2"));
+            bool hc = File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".co2"));
+            SaveScope scope = PickAvailableScope(_scopeSwitch.Selected, hm, hc);
+            _scopeSwitch.Selected = scope;
+            if (!ScopeSwitch.IsAvailable(scope, hm, hc))
+            {
+                UiDialog.Error(FindForm(), "SekiroModOrganizer", "没有可备份的存档文件（S0000.sl2 / S0000.co2 都不存在）。");
                 return;
             }
             string note = (_note.Text ?? "").Trim();
-            Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "手动", note, false, _hashCache);
+            Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "手动", note, false, _hashCache, scope);
             if (s == null)
             {
-                UiDialog.Error(FindForm(), "备份失败", "复制存档失败（游戏可能正在运行，或存档目录不可写）。");
+                UiDialog.Error(FindForm(), "备份失败", "复制存档失败（所选的存档文件不存在，或游戏正在运行/存档目录不可写）。");
                 return;
             }
             _note.Text = "";
             _wantSelectDir = s.Dir;
             Reload();
-            Say("已备份到 存档库\\" + Path.GetFileName(_accountDir.TrimEnd('\\')) + "\\" + s.Name);
+            Say("已备份" + SaveStore.ScopeLabel(s.Scope) + "到 存档库\\" + Path.GetFileName(_accountDir.TrimEnd('\\')) + "\\" + s.Name);
         }
 
         // ---------- 存档读回 ----------
@@ -489,7 +542,7 @@ namespace SekiroModOrganizer
 
             // 三键每次都要问：备份并读取 / 直接读取 / 取消，不做"记住上次"
             bool backup;
-            using (RestoreDialog dlg = new RestoreDialog(s.Time, s.Note, s.Name, s.Auto))
+            using (RestoreDialog dlg = new RestoreDialog(s.Time, s.Note, s.Name, s.Auto, SaveStore.ScopeLabel(s.Scope)))
             {
                 UiDialog.PlaceCentered(dlg, owner);
                 if (dlg.ShowDialog(owner) != DialogResult.OK) return;
@@ -611,9 +664,8 @@ namespace SekiroModOrganizer
 
         void CollectAfterExit()
         {
-            string cur = _accountDir == null ? null : Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2");
-            string pair = (cur == null || !File.Exists(cur)) ? null : SaveStore.PairHash(_accountDir, _hashCache);
-            if (pair == null)
+            string key = _accountDir == null ? null : SaveStore.ContentKey(_accountDir, _hashCache);
+            if (key == null)
             {
                 // 文件还被占着 / 还没落盘 / 读不出哈希：再等几轮；实在不行就放弃，下次启动 AutoSnapshot 会补
                 if (_collectRetry++ < 3) { _collectAt = DateTime.Now; _collectTimer.Start(); return; }
@@ -631,7 +683,7 @@ namespace SekiroModOrganizer
                 return;
             }
 
-            string same = SaveStore.FindSamePairSnapshot(_libRoot, _accountDir, pair, _hashCache);
+            string same = SaveStore.FindSameContentSnapshot(_libRoot, _accountDir, key, _hashCache);
             if (same != null)
             {
                 SaveStore.SaveLastRead(settingsDir, SaveStore.LAST_READ_CURRENT);
@@ -640,13 +692,13 @@ namespace SekiroModOrganizer
                 return;
             }
 
-            Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "自动", "退出", true, _hashCache);
+            Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "自动", "退出", true, _hashCache, SaveScope.Both);
             if (s == null) { Reload(); return; }
             SaveStore.RotateAuto(_libRoot, _accountDir, _settings.AutoKeep, IsCustomLib(), Application.StartupPath);
             SaveStore.SaveLastRead(settingsDir, SaveStore.LAST_READ_CURRENT);
             _wantSelectDir = s.Dir;
             Reload();
-            Say("刚退出游戏，已自动把这次的存档收进存档库");
+            Say("刚退出游戏，已自动把这次的存档收进存档库（" + SaveStore.ScopeLabel(s.Scope) + "）");
         }
 
         // ---------- 从游戏切回来就重新比对一次（✔ 和未备份提示不停在旧状态） ----------
@@ -1188,7 +1240,7 @@ namespace SekiroModOrganizer
         private int[] ColWidths(int cardW)
         {
             int inner = Math.Max(200, cardW - 24);
-            int wState = 56, wBackup = 126, wKind = 44, wSaved = 126, wSize = 58;
+            int wState = 56, wBackup = 126, wKind = 78, wSaved = 126, wSize = 58;
             int wNote = Math.Max(100, inner * 20 / 100);
             int gaps = 6 * 8;
             int wFolder = inner - wState - wNote - wBackup - wKind - wSaved - wSize - gaps;
@@ -1255,7 +1307,8 @@ namespace SekiroModOrganizer
                     DrawCell(g, s.IsLive ? "—" : s.Time.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
                         new Rectangle(x, y, ws[2], h));
                     x += ws[2] + 8;
-                    DrawCell(g, s.Kind, _fSub, Ui.TextMain, new Rectangle(x, y, ws[3], h));
+                    string kindText = s.IsLive ? ("当前·" + SaveStore.ScopeLabel(s.Scope)) : (s.Kind + "·" + SaveStore.ScopeLabel(s.Scope));
+                    DrawCell(g, kindText, _fSub, Ui.TextMain, new Rectangle(x, y, ws[3], h));
                     x += ws[3] + 8;
                     DrawCell(g, s.SavedAt.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
                         new Rectangle(x, y, ws[4], h));
@@ -1421,7 +1474,8 @@ namespace SekiroModOrganizer
                 DrawGhostCell(g, s.IsLive ? "—" : s.Time.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
                     new Rectangle(x, y, ws[2], h), sf);
                 x += ws[2] + 8;
-                DrawGhostCell(g, s.Kind, _fSub, Ui.TextMain, new Rectangle(x, y, ws[3], h), sf);
+                string kindText = s.IsLive ? ("当前·" + SaveStore.ScopeLabel(s.Scope)) : (s.Kind + "·" + SaveStore.ScopeLabel(s.Scope));
+                DrawGhostCell(g, kindText, _fSub, Ui.TextMain, new Rectangle(x, y, ws[3], h), sf);
                 x += ws[3] + 8;
                 DrawGhostCell(g, s.SavedAt.ToString("yyyy-MM-dd HH:mm"), _fSub, Ui.TextMain,
                     new Rectangle(x, y, ws[4], h), sf);
