@@ -13,6 +13,7 @@ namespace SekiroModOrganizer
         public string Path;      // 相对 baseDir 的路径（正斜杠）
         public string Id;
         public string Title;
+        public string Initializer; // 非空时写进清单：initializer = { function = "..." }
     }
 
     // 模组页的纯逻辑操作（从原启动器迁过来，口径不变）。
@@ -57,6 +58,98 @@ namespace SekiroModOrganizer
         {
             foreach (string d in DataDirs) if (Directory.Exists(Path.Combine(dir, d))) return true;
             return Directory.GetFiles(dir, "*.dll").Length > 0 || Directory.GetFiles(dir, "*.asi").Length > 0;
+        }
+
+        // ---------- ASI 初始化符号 ----------
+
+        // me3 只有写了 initializer 才会调用导出的初始化函数；ASI 插件一般导出 InitializeASI，
+        // 不写这一行时 me3 只会 LoadLibrary，不会调它。这里直接读 PE 导出表确认有没有这个符号，
+        // 有才自动补 initializer = { function = "InitializeASI" }（没有的照旧走 me3 默认逻辑）。
+        public static string InitializerFor(string file)
+        {
+            if (string.IsNullOrEmpty(file)) return null;
+            if (!string.Equals(Path.GetExtension(file), ".asi", StringComparison.OrdinalIgnoreCase)) return null;
+            return ExportsSymbol(file, "InitializeASI") ? "InitializeASI" : null;
+        }
+
+        public static bool ExportsSymbol(string file, string symbol)
+        {
+            try
+            {
+                if (!File.Exists(file) || string.IsNullOrEmpty(symbol)) return false;
+                byte[] b = File.ReadAllBytes(file);
+                if (b.Length < 0x40 || b[0] != (byte)'M' || b[1] != (byte)'Z') return false;
+                int pe = BitConverter.ToInt32(b, 0x3C);
+                if (pe <= 0 || pe + 24 > b.Length) return false;
+                if (b[pe] != (byte)'P' || b[pe + 1] != (byte)'E' || b[pe + 2] != 0 || b[pe + 3] != 0) return false;
+                int numSections = BitConverter.ToUInt16(b, pe + 6);
+                int optSize = BitConverter.ToUInt16(b, pe + 20);
+                int opt = pe + 24;
+                if (opt + optSize > b.Length || optSize < 2) return false;
+                ushort magic = BitConverter.ToUInt16(b, opt);
+                int dataDir;
+                if (magic == 0x10b) dataDir = opt + 96;
+                else if (magic == 0x20b) dataDir = opt + 112;
+                else return false;
+                if (dataDir + 8 > b.Length) return false;
+                int expRva = BitConverter.ToInt32(b, dataDir);
+                int expSize = BitConverter.ToInt32(b, dataDir + 4);
+                if (expRva <= 0 || expSize <= 0) return false;
+                int secTable = opt + optSize;
+                if (secTable + numSections * 40 > b.Length) return false;
+                int expOff = RvaToOffset(b, secTable, numSections, expRva);
+                if (expOff < 0 || expOff + 40 > b.Length) return false;
+                int numNames = BitConverter.ToInt32(b, expOff + 24);
+                int namesRva = BitConverter.ToInt32(b, expOff + 32);
+                if (numNames <= 0 || numNames > 100000) return false;
+                int namesOff = RvaToOffset(b, secTable, numSections, namesRva);
+                if (namesOff < 0 || namesOff + numNames * 4 > b.Length) return false;
+                for (int i = 0; i < numNames; i++)
+                {
+                    int nrva = BitConverter.ToInt32(b, namesOff + i * 4);
+                    int noff = RvaToOffset(b, secTable, numSections, nrva);
+                    if (noff < 0 || noff >= b.Length) continue;
+                    int end = noff;
+                    while (end < b.Length && b[end] != 0) end++;
+                    if (end - noff != symbol.Length) continue;
+                    bool eq = true;
+                    for (int k = 0; k < symbol.Length; k++)
+                        if (b[noff + k] != (byte)symbol[k]) { eq = false; break; }
+                    if (eq) return true;
+                }
+                return false;
+            }
+            catch { return false; }
+        }
+
+        static int RvaToOffset(byte[] b, int secTable, int numSections, int rva)
+        {
+            for (int i = 0; i < numSections; i++)
+            {
+                int s = secTable + i * 40;
+                if (s + 40 > b.Length) break;
+                int vsize = BitConverter.ToInt32(b, s + 8);
+                int va = BitConverter.ToInt32(b, s + 12);
+                int rawSize = BitConverter.ToInt32(b, s + 16);
+                int rawPtr = BitConverter.ToInt32(b, s + 20);
+                int size = Math.Max(vsize, rawSize);
+                if (rva >= va && rva < va + size) return rawPtr + (rva - va);
+            }
+            return -1;
+        }
+
+        // natives 条目 path 形如 natives/<文件夹>/<文件> 时，返回顶层 mod 文件夹 natives/<文件夹> 的完整路径；
+        // 不在这层结构（例如直接 natives/xxx.dll）返回 null。
+        public static string NativeTopFolder(string baseDir, string rel)
+        {
+            if (string.IsNullOrEmpty(baseDir) || string.IsNullOrEmpty(rel)) return null;
+            string r = rel.Replace('\\', '/').Trim().Trim('/');
+            string[] parts = r.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 3) return null;
+            if (!string.Equals(parts[0], "natives", StringComparison.OrdinalIgnoreCase)) return null;
+            if (parts[1] == "." || parts[1] == "..") return null;
+            try { return Path.GetFullPath(Path.Combine(baseDir, parts[0], parts[1])); }
+            catch { return null; }
         }
 
         // 压缩包里常见的"套一层同名文件夹"：剥到真正的内容目录。
@@ -228,11 +321,12 @@ namespace SekiroModOrganizer
                             if (knownFull.Contains(relFile)) continue;   // 这个 dll 已经在清单里
 
                             NewEntry n = new NewEntry();
-                            n.Section = "natives";
-                            n.Title = name + " · " + fileName;
-                            n.Path = section + "/" + name + "/" + fileName;
-                            n.Id = UniqueId(name + "-" + Path.GetFileNameWithoutExtension(lib), entries);
-                            found.Add(n);
+                                n.Section = "natives";
+                                n.Title = name + " · " + fileName;
+                                n.Path = section + "/" + name + "/" + fileName;
+                                n.Id = UniqueId(name + "-" + Path.GetFileNameWithoutExtension(lib), entries);
+                                n.Initializer = InitializerFor(lib);
+                                found.Add(n);
                         }
                     }
                 }
@@ -281,8 +375,11 @@ namespace SekiroModOrganizer
                             string dstDir = Path.Combine(nativesRoot, baseName);
                             if (!confirmReplace(dstDir, baseName, "native")) continue;
                             Directory.CreateDirectory(dstDir);
-                            File.Copy(p, Path.Combine(dstDir, Path.GetFileName(p)), true);
-                            res.Adds.Add(NewEntryOf("natives", "natives/" + baseName + "/" + Path.GetFileName(p), baseName, baseName, new List<ModEntry>()));
+                            string dstFile = Path.Combine(dstDir, Path.GetFileName(p));
+                            File.Copy(p, dstFile, true);
+                            NewEntry one = NewEntryOf("natives", "natives/" + baseName + "/" + Path.GetFileName(p), baseName, baseName, new List<ModEntry>());
+                            one.Initializer = InitializerFor(dstFile);
+                            res.Adds.Add(one);
                             res.Said.Add(Path.GetFileName(p));
                             continue;
                         }
@@ -329,7 +426,9 @@ namespace SekiroModOrganizer
                         foreach (string dll in got)
                         {
                             string title = got.Count > 1 ? label + " · " + Path.GetFileNameWithoutExtension(dll) : label;
-                            res.Adds.Add(NewEntryOf("natives", "natives/" + label + "/" + Path.GetFileName(dll), label, title, new List<ModEntry>()));
+                            NewEntry n = NewEntryOf("natives", "natives/" + label + "/" + Path.GetFileName(dll), label, title, new List<ModEntry>());
+                            n.Initializer = InitializerFor(dll);
+                            res.Adds.Add(n);
                         }
                     }
                     res.Said.Add(label);
