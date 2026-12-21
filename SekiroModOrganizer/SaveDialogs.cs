@@ -87,10 +87,13 @@ namespace SekiroModOrganizer
         public int Mode;            // 0 取消 / 1 备份并读取 / 2 直接读取
 
         public RestoreDialog(DateTime when, string note, string folder)
-            : this(when, note, folder, false) { }
+            : this(when, note, folder, false, "双档") { }
+
+        public RestoreDialog(DateTime when, string note, string folder, bool isAuto)
+            : this(when, note, folder, isAuto, "双档") { }
 
         // isAuto=true：自动档本身就是"读取前备份的当前进度"，再备份没意义 → 置灰
-        public RestoreDialog(DateTime when, string note, string folder, bool isAuto)
+        public RestoreDialog(DateTime when, string note, string folder, bool isAuto, string scopeLabel)
         {
             Text = "SekiroModOrganizer";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -117,7 +120,7 @@ namespace SekiroModOrganizer
             lbl.Size = new Size(400, 20);
             lbl.ForeColor = Ui.TextSub;
             lbl.AutoEllipsis = true;
-            lbl.Text = when.ToString("yyyy-MM-dd HH:mm") + "　·　" + (string.IsNullOrEmpty(note) ? "无备注" : note);
+            lbl.Text = when.ToString("yyyy-MM-dd HH:mm") + "　·　" + (string.IsNullOrEmpty(scopeLabel) ? "双档" : scopeLabel) + "快照　·　" + (string.IsNullOrEmpty(note) ? "无备注" : note);
             Controls.Add(lbl);
 
             Label q = new Label();

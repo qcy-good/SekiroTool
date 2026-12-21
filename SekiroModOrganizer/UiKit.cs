@@ -157,6 +157,151 @@ namespace SekiroModOrganizer
         }
     }
 
+    // 三段式存档档型开关（双档 / 主线 / 联机），当前选中项持续高亮，缺文件的档位置灰
+    public class ScopeSwitch : Control
+    {
+        private SaveScope _selected = SaveScope.Both;
+        private bool _hasMain = true, _hasCoop = true;
+        private int _hover = -1;
+        public event EventHandler ScopeChanged;
+
+        public ScopeSwitch()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            BackColor = Ui.Page;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            Height = 30;
+            TabStop = false;
+        }
+
+        public SaveScope Selected
+        {
+            get { return _selected; }
+            set
+            {
+                if (_selected == value) return;
+                _selected = value;
+                Invalidate();
+            }
+        }
+
+        public bool HasMain
+        {
+            get { return _hasMain; }
+            set { if (_hasMain != value) { _hasMain = value; Invalidate(); } }
+        }
+
+        public bool HasCoop
+        {
+            get { return _hasCoop; }
+            set { if (_hasCoop != value) { _hasCoop = value; Invalidate(); } }
+        }
+
+        public static bool IsAvailable(SaveScope scope, bool hasMain, bool hasCoop)
+        {
+            if (scope == SaveScope.Main) return hasMain;
+            if (scope == SaveScope.Coop) return hasCoop;
+            return hasMain && hasCoop;
+        }
+
+        static SaveScope ScopeAt(int index)
+        {
+            if (index == 1) return SaveScope.Main;
+            if (index == 2) return SaveScope.Coop;
+            return SaveScope.Both;
+        }
+
+        bool SegmentEnabled(int index)
+        {
+            return IsAvailable(ScopeAt(index), _hasMain, _hasCoop);
+        }
+
+        int HitIndex(int x)
+        {
+            if (Width <= 4) return -1;
+            int innerW = Width - 4;
+            for (int i = 0; i < 3; i++)
+            {
+                int x0 = 2 + innerW * i / 3;
+                int x1 = 2 + innerW * (i + 1) / 3;
+                if (x >= x0 && x < x1) return i;
+            }
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int i = HitIndex(e.X);
+            bool ok = i >= 0 && Enabled && SegmentEnabled(i);
+            Cursor = ok ? Cursors.Hand : Cursors.Default;
+            if (i != _hover) { _hover = i; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hover = -1;
+            Cursor = Cursors.Default;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (!Enabled || e.Button != MouseButtons.Left) return;
+            int i = HitIndex(e.X);
+            if (i < 0 || !SegmentEnabled(i)) return;
+            SaveScope sc = ScopeAt(i);
+            _selected = sc;
+            Invalidate();
+            EventHandler h = ScopeChanged;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle outer = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath p = Ui.Round(outer, 8))
+            using (SolidBrush b = new SolidBrush(Color.White))
+                g.FillPath(b, p);
+            using (GraphicsPath p = Ui.Round(outer, 8))
+            using (Pen pen = new Pen(Color.FromArgb(208, 213, 220), 1f))
+                g.DrawPath(pen, p);
+
+            int innerW = Math.Max(0, Width - 4);
+            string[] labels = new string[] { "双档", "主线", "联机" };
+            for (int i = 0; i < 3; i++)
+            {
+                int x0 = 2 + innerW * i / 3;
+                int x1 = 2 + innerW * (i + 1) / 3;
+                Rectangle seg = new Rectangle(x0, 2, Math.Max(0, x1 - x0), Height - 4);
+                SaveScope sc = ScopeAt(i);
+                bool en = IsAvailable(sc, _hasMain, _hasCoop);
+                bool sel = en && sc == _selected;
+                if (sel)
+                {
+                    using (GraphicsPath p = Ui.Round(seg, 6))
+                    using (SolidBrush b = new SolidBrush(Ui.Accent))
+                        g.FillPath(b, p);
+                }
+                else if (en && i == _hover)
+                {
+                    using (GraphicsPath p = Ui.Round(seg, 6))
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(226, 244, 248)))
+                        g.FillPath(b, p);
+                }
+                Color tc = sel ? Color.White : (en ? Ui.TextMain : Ui.TextDim);
+                TextRenderer.DrawText(g, labels[i], Font, seg, tc,
+                    TextFormatFlags.NoPrefix | TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+        }
+    }
+
     // 轻量圆角输入框（搜索框 / 备注框共用）
     public class UiInput : Control
     {

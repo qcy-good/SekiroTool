@@ -10,6 +10,13 @@ using System.Windows.Forms;
 
 namespace SekiroModOrganizer
 {
+    public enum SaveScope
+    {
+        Both = 0,   // 主线 .sl2 + 联机 .co2
+        Main = 1,   // 仅主线 .sl2
+        Coop = 2    // 仅联机 .co2
+    }
+
     public class Snap
     {
         public bool IsLive;       // true = 列表顶上那条"游戏里的当前存档"，不是库里的快照
@@ -20,9 +27,13 @@ namespace SekiroModOrganizer
         public bool Auto;
         public DateTime Time;     // 快照创建时间（排序基准）；live 为最近写入
         public DateTime SavedAt;  // 快照里 sl2/co2 谁更新显示谁
-        public long Size;         // 名义大小
-        public string Sl2;        // 快照里 S0000.sl2 路径
-        public string Pair;       // sl2|co2 联合指纹（自动备份去重用）
+        public long Size;         // 名义大小（存档文件合计）
+        public string Sl2;        // 快照里 S0000.sl2 路径（仅联机快照为 null）
+        public string Co2;        // 快照里 S0000.co2 路径（仅主档快照为 null）
+        public bool HasMain;
+        public bool HasCoop;
+        public SaveScope Scope;   // 按快照里实际存在的文件判定
+        public string Pair;       // 含档型的内容指纹（去重/同内容统计用）
         public bool IsCurrent;    // ✔：内容与当前存档一致且是「上次读取」的那份；没有任何快照命中时 live 行打勾
     }
 
@@ -55,7 +66,7 @@ namespace SekiroModOrganizer
             return Environment.ExpandEnvironmentVariables(@"%APPDATA%\Sekiro");
         }
 
-        // 找 %APPDATA%\Sekiro\<账户>\S0000.sl2；多账户取主线档最近写入的那个
+        // 找 %APPDATA%\Sekiro\<账户>（S0000.sl2 或 S0000.co2 任意存在即可）；多账户取存档最近写入的那个
         public static string FindLiveAccountDir()
         {
             try
@@ -67,8 +78,9 @@ namespace SekiroModOrganizer
                 foreach (string d in Directory.GetDirectories(root))
                 {
                     string sl2 = Path.Combine(d, SAVE_STEM + ".sl2");
-                    if (!File.Exists(sl2)) continue;
-                    DateTime t = File.GetLastWriteTime(sl2);
+                    string co2 = Path.Combine(d, SAVE_STEM + ".co2");
+                    if (!File.Exists(sl2) && !File.Exists(co2)) continue;
+                    DateTime t = LatestWrite(d);
                     if (best == null || t > bestT) { best = d; bestT = t; }
                 }
                 return best;
@@ -146,18 +158,82 @@ namespace SekiroModOrganizer
             return h;
         }
 
-        // sl2 + co2 的联合指纹：只比 sl2 会漏掉"联机档变了但主线没动"的情况
-        public static string PairOf(string sl2, string co2, HashCache cache)
+        // ---------- 档型与内容指纹 ----------
+
+        public static string ScopeLabel(SaveScope scope)
         {
-            string a = HashOf(sl2, cache);
-            if (a == null) return null;
-            string b = HashOf(co2, cache);
-            return a + "|" + (b == null ? "-" : b);
+            if (scope == SaveScope.Main) return "主线";
+            if (scope == SaveScope.Coop) return "联机";
+            return "双档";
         }
 
-        public static string PairHash(string dir, HashCache cache)
+        public static SaveScope ScopeFrom(bool hasMain, bool hasCoop)
         {
-            return PairOf(Path.Combine(dir, SAVE_STEM + ".sl2"), Path.Combine(dir, SAVE_STEM + ".co2"), cache);
+            if (hasMain && hasCoop) return SaveScope.Both;
+            if (hasCoop) return SaveScope.Coop;
+            return SaveScope.Main;
+        }
+
+        public static SaveScope ScopeOfDir(string dir)
+        {
+            string sl2 = Path.Combine(dir, SAVE_STEM + ".sl2");
+            string co2 = Path.Combine(dir, SAVE_STEM + ".co2");
+            return ScopeFrom(File.Exists(sl2), File.Exists(co2));
+        }
+
+        // 按指定档型取指纹（缺所需文件返回 null）；前缀带档型，避免主线快照和双档快照误判同内容
+        public static string ContentKeyForScope(string dir, SaveScope scope, HashCache cache)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            string a = null, b = null;
+            if (scope != SaveScope.Coop)
+            {
+                string sl2 = Path.Combine(dir, SAVE_STEM + ".sl2");
+                if (!File.Exists(sl2)) return null;
+                a = HashOf(sl2, cache);
+                if (a == null) return null;
+            }
+            if (scope != SaveScope.Main)
+            {
+                string co2 = Path.Combine(dir, SAVE_STEM + ".co2");
+                if (!File.Exists(co2)) return null;
+                b = HashOf(co2, cache);
+                if (b == null) return null;
+            }
+            return ((int)scope).ToString(CultureInfo.InvariantCulture) + ":" + (a == null ? "-" : a) + "|" + (b == null ? "-" : b);
+        }
+
+        // 目录里实际存在哪些档就按哪种档型取指纹；一个都没有返回 null
+        public static string ContentKey(string dir, HashCache cache)
+        {
+            if (string.IsNullOrEmpty(dir)) return null;
+            string sl2 = Path.Combine(dir, SAVE_STEM + ".sl2");
+            string co2 = Path.Combine(dir, SAVE_STEM + ".co2");
+            bool hm = File.Exists(sl2), hc = File.Exists(co2);
+            if (!hm && !hc) return null;
+            return ContentKeyForScope(dir, ScopeFrom(hm, hc), cache);
+        }
+
+        // 读回前保护：按快照档型，看当前游戏目录里有哪些对应文件可备份
+        static bool AvailableScopeForRestore(string dir, SaveScope snapScope, out SaveScope actual)
+        {
+            bool hm = File.Exists(Path.Combine(dir, SAVE_STEM + ".sl2"));
+            bool hc = File.Exists(Path.Combine(dir, SAVE_STEM + ".co2"));
+            if (snapScope == SaveScope.Main) { actual = SaveScope.Main; return hm; }
+            if (snapScope == SaveScope.Coop) { actual = SaveScope.Coop; return hc; }
+            if (hm && hc) { actual = SaveScope.Both; return true; }
+            if (hm) { actual = SaveScope.Main; return true; }
+            if (hc) { actual = SaveScope.Coop; return true; }
+            actual = SaveScope.Main;
+            return false;
+        }
+
+        // 快照所含档型与当前存档是否一致（主线快照只比 sl2，联机快照只比 co2，双档两份都比）
+        static bool MatchesLive(Snap s, string liveSl2, string liveCo2, string hSl2, string hCo2, HashCache cache)
+        {
+            if (s.Scope == SaveScope.Main) return SameFile(s.Sl2, liveSl2, hSl2, cache);
+            if (s.Scope == SaveScope.Coop) return SameFile(s.Co2, liveCo2, hCo2, cache);
+            return SameFile(s.Sl2, liveSl2, hSl2, cache) && SameFile(s.Co2, liveCo2, hCo2, cache);
         }
 
         // 存在性 + 大小 + 哈希三重一致才算同一个文件；hashOfB 传 null（读不到）判不一致
@@ -185,8 +261,10 @@ namespace SekiroModOrganizer
             List<Snap> items = new List<Snap>();
             if (string.IsNullOrEmpty(liveAccountDir)) return items;
             string liveSl2 = Path.Combine(liveAccountDir, SAVE_STEM + ".sl2");
-            if (!File.Exists(liveSl2)) return items;
             string liveCo2 = Path.Combine(liveAccountDir, SAVE_STEM + ".co2");
+            bool liveHasMain = File.Exists(liveSl2);
+            bool liveHasCoop = File.Exists(liveCo2);
+            if (!liveHasMain && !liveHasCoop) return items;
             string hSl2 = HashOf(liveSl2, cache);
             string hCo2 = HashOf(liveCo2, cache);
 
@@ -197,11 +275,15 @@ namespace SekiroModOrganizer
             live.Note = "游戏里的当前存档";
             live.Kind = "当前";
             live.Auto = false;
-            live.Sl2 = liveSl2;
+            live.HasMain = liveHasMain;
+            live.HasCoop = liveHasCoop;
+            live.Scope = ScopeFrom(liveHasMain, liveHasCoop);
+            live.Sl2 = liveHasMain ? liveSl2 : null;
+            live.Co2 = liveHasCoop ? liveCo2 : null;
             live.SavedAt = LatestWrite(liveAccountDir);
             live.Time = live.SavedAt;
-            try { live.Size = new FileInfo(liveSl2).Length; } catch { }
-            if (File.Exists(liveCo2)) { try { live.Size += new FileInfo(liveCo2).Length; } catch { } }
+            try { live.Size = SumSaveFiles(liveAccountDir); } catch { }
+            live.Pair = ContentKey(liveAccountDir, cache);
             items.Add(live);
 
             string accName = live.Name;
@@ -216,18 +298,25 @@ namespace SekiroModOrganizer
             {
                 string name = Path.GetFileName(d);
                 string sl2 = Path.Combine(d, SAVE_STEM + ".sl2");
-                if (!File.Exists(sl2)) continue;
+                string co2 = Path.Combine(d, SAVE_STEM + ".co2");
+                bool hasMain = File.Exists(sl2);
+                bool hasCoop = File.Exists(co2);
+                if (!hasMain && !hasCoop) continue;
                 Snap s = new Snap();
                 s.Dir = d;
                 s.Name = name;
-                s.Sl2 = sl2;
-                try { s.Size = new FileInfo(sl2).Length + SizeOfOthers(d); } catch { }
+                s.HasMain = hasMain;
+                s.HasCoop = hasCoop;
+                s.Scope = ScopeFrom(hasMain, hasCoop);
+                s.Sl2 = hasMain ? sl2 : null;
+                s.Co2 = hasCoop ? co2 : null;
+                try { s.Size = SumSaveFiles(d); } catch { }
                 s.SavedAt = LatestWrite(d);
                 try { s.Time = Directory.GetCreationTime(d); } catch { s.Time = s.SavedAt; }
                 s.Kind = KindOf(name);
                 s.Auto = (s.Kind == "自动");
                 s.Note = ExtractNote(name);
-                s.Pair = PairOf(sl2, Path.Combine(d, SAVE_STEM + ".co2"), cache);
+                s.Pair = ContentKey(d, cache);
                 snaps.Add(s);
             }
             snaps.Sort(delegate(Snap a, Snap b) { return b.Time.CompareTo(a.Time); });
@@ -263,18 +352,14 @@ namespace SekiroModOrganizer
             }
             SaveOrder(settingsDir, legacyDir, accName, snaps);
 
-            // 定唯一 ✔ 目标：内容成对一致 + 名字等于上次读取记录
+            // 定唯一 ✔ 目标：名字等于上次读取记录，且按快照自身档型与当前存档一致
             Snap curSnap = null;
             foreach (Snap s0 in snaps)
             {
-                string c0 = Path.Combine(s0.Dir, SAVE_STEM + ".co2");
-                if (!SameFile(s0.Sl2, liveSl2, hSl2, cache)) continue;
-                if (!SameFile(c0, liveCo2, hCo2, cache)) continue;
-                if (lastRead != null && string.Equals(s0.Name, lastRead, StringComparison.OrdinalIgnoreCase))
-                {
-                    curSnap = s0;
-                    break;
-                }
+                if (lastRead == null || !string.Equals(s0.Name, lastRead, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!MatchesLive(s0, liveSl2, liveCo2, hSl2, hCo2, cache)) continue;
+                curSnap = s0;
+                break;
             }
 
             bool anyMatch = false;
@@ -378,12 +463,21 @@ namespace SekiroModOrganizer
         // ---------- 备份 / 回收 ----------
 
         // 备份当前存档到 存档库\<账户>\<yyyy-MM-dd_HHmm>_<类型>_<备注>
+        // 只复制 scope 指定的档；scope=Both 时若只存在一种文件，就按实际存在的那种备份。
         // 存档库里已有逐字节相同的文件 → 建硬链接，不吃第二份空间
         public static Snap BackupCurrent(string liveAccountDir, string libRoot, string kind, string note, bool silent, HashCache cache)
         {
+            return BackupCurrent(liveAccountDir, libRoot, kind, note, silent, cache, SaveScope.Both);
+        }
+
+        public static Snap BackupCurrent(string liveAccountDir, string libRoot, string kind, string note, bool silent, HashCache cache, SaveScope scope)
+        {
             if (string.IsNullOrEmpty(liveAccountDir)) return null;
-            string cur = Path.Combine(liveAccountDir, SAVE_STEM + ".sl2");
-            if (!File.Exists(cur)) return null;
+            string curMain = Path.Combine(liveAccountDir, SAVE_STEM + ".sl2");
+            string curCoop = Path.Combine(liveAccountDir, SAVE_STEM + ".co2");
+            bool canMain = scope != SaveScope.Coop && File.Exists(curMain);
+            bool canCoop = scope != SaveScope.Main && File.Exists(curCoop);
+            if (!canMain && !canCoop) return null;
             if (note == null) note = "";
             string stamp = DateTime.Now.ToString("yyyy-MM-dd_HHmm");
             string folder = stamp + "_" + kind + "_" + (note.Length == 0 ? "无备注" : SafeName(note));
@@ -394,20 +488,14 @@ namespace SekiroModOrganizer
             string baseDir = dir;
             while (Directory.Exists(dir)) { dir = baseDir + "(" + dup + ")"; dup++; }
 
+            bool created = false;
             try
             {
                 Directory.CreateDirectory(dir);
-                foreach (string ext in SAVE_EXTS)
-                {
-                    string f = Path.Combine(liveAccountDir, SAVE_STEM + ext);
-                    if (!File.Exists(f)) continue;
-                    string dst = Path.Combine(dir, Path.GetFileName(f));
-                    string same = FindSameContentFile(root, f, cache);
-                    if (same != null && MakeHardLink(dst, same)) { }
-                    else File.Copy(f, dst, true);
-                }
-                string made = Path.Combine(dir, SAVE_STEM + ".sl2");
-                if (!File.Exists(made))
+                created = true;
+                bool copiedMain = canMain && CopyIntoSnapshot(liveAccountDir, dir, root, ".sl2", cache);
+                bool copiedCoop = canCoop && CopyIntoSnapshot(liveAccountDir, dir, root, ".co2", cache);
+                if (!copiedMain && !copiedCoop)
                 {
                     try { Directory.Delete(dir, true); } catch { }
                     return null;
@@ -415,30 +503,49 @@ namespace SekiroModOrganizer
                 Snap s = new Snap();
                 s.Dir = dir;
                 s.Name = Path.GetFileName(dir);
-                s.Sl2 = made;
-                s.Size = new FileInfo(made).Length + SizeOfOthers(dir);
+                s.HasMain = copiedMain;
+                s.HasCoop = copiedCoop;
+                s.Scope = ScopeFrom(copiedMain, copiedCoop);
+                s.Sl2 = copiedMain ? Path.Combine(dir, SAVE_STEM + ".sl2") : null;
+                s.Co2 = copiedCoop ? Path.Combine(dir, SAVE_STEM + ".co2") : null;
+                s.Size = SumSaveFiles(dir);
                 s.SavedAt = LatestWrite(dir);
                 s.Time = DateTime.Now;
                 s.Kind = kind;
                 s.Auto = (kind == "自动");
                 s.Note = note;
-                s.Pair = PairOf(made, Path.Combine(dir, SAVE_STEM + ".co2"), cache);
+                s.Pair = ContentKey(dir, cache);
                 return s;
             }
-            catch { return null; }
+            catch
+            {
+                if (created) { try { Directory.Delete(dir, true); } catch { } }
+                return null;
+            }
         }
 
-        // 存档库里有没有内容和 dir 完全相同的快照（自动备份去重）
-        public static string FindSamePairSnapshot(string libRoot, string liveAccountDir, string pair, HashCache cache)
+        static bool CopyIntoSnapshot(string srcDir, string dstDir, string accRoot, string ext, HashCache cache)
         {
-            if (pair == null || string.IsNullOrEmpty(liveAccountDir)) return null;
+            string f = Path.Combine(srcDir, SAVE_STEM + ext);
+            if (!File.Exists(f)) return false;
+            string dst = Path.Combine(dstDir, Path.GetFileName(f));
+            string same = FindSameContentFile(accRoot, f, cache);
+            if (same != null && MakeHardLink(dst, same)) return true;
+            File.Copy(f, dst, true);
+            return true;
+        }
+
+        // 存档库里有没有档型与内容都完全相同的快照（自动备份/读回前保护去重）
+        public static string FindSameContentSnapshot(string libRoot, string liveAccountDir, string key, HashCache cache)
+        {
+            if (key == null || string.IsNullOrEmpty(liveAccountDir)) return null;
             string root = Path.Combine(libRoot, Path.GetFileName(liveAccountDir.TrimEnd('\\')));
             if (!Directory.Exists(root)) return null;
             try
             {
                 foreach (string d in Directory.GetDirectories(root))
                 {
-                    if (File.Exists(Path.Combine(d, SAVE_STEM + ".sl2")) && PairHash(d, cache) == pair) return d;
+                    if (ContentKey(d, cache) == key) return d;
                 }
             }
             catch { }
@@ -537,7 +644,8 @@ namespace SekiroModOrganizer
 
         // ---------- 读回 / 改备注 ----------
 
-        // 把快照读回游戏存档目录：备份并读取 / 直接读取 两种模式
+        // 把快照读回游戏存档目录：备份并读取 / 直接读取 两种模式。
+        // 快照里有什么文件就只覆盖什么文件；不删除快照未包含的那一份（例如旧的主线快照不会碰现场联机档）。
         // 返回给用户看的一句话（失败返回 "读取失败：..."）
         public static string RestoreSnapshot(string accountDir, string libRoot, Snap s, bool backup,
             int autoKeep, bool customLib, string exeDir, string settingsDir, HashCache cache)
@@ -545,24 +653,52 @@ namespace SekiroModOrganizer
             try
             {
                 if (string.IsNullOrEmpty(accountDir)) return "读取失败：没有定位到游戏存档目录";
-                // 读取前保护：库里已有同样内容就不再复制一份（否则每次读档都白占 22.8 MB）
-                string livePair = backup ? PairHash(accountDir, cache) : null;
-                string sameSnap = (backup && livePair != null) ? FindSamePairSnapshot(libRoot, accountDir, livePair, cache) : null;
-                Snap guard = (backup && sameSnap == null) ? BackupCurrent(accountDir, libRoot, "自动", "读取前", true, cache) : null;
+                string snapMain = Path.Combine(s.Dir, SAVE_STEM + ".sl2");
+                string snapCoop = Path.Combine(s.Dir, SAVE_STEM + ".co2");
+                bool snapHasMain = File.Exists(snapMain);
+                bool snapHasCoop = File.Exists(snapCoop);
+                if (!snapHasMain && !snapHasCoop) return "读取失败：快照里没有存档文件";
+                SaveScope snapScope = ScopeFrom(snapHasMain, snapHasCoop);
+
+                // 读取前保护：按快照档型只备份要覆盖的那一种档，库里已有同档型同内容就不再复制一份
+                string sameSnap = null;
+                Snap guard = null;
+                bool canGuard = false;
+                if (backup)
+                {
+                    SaveScope liveScope;
+                    if (AvailableScopeForRestore(accountDir, snapScope, out liveScope))
+                    {
+                        string liveKey = ContentKeyForScope(accountDir, liveScope, cache);
+                        if (liveKey != null)
+                        {
+                            canGuard = true;
+                            sameSnap = FindSameContentSnapshot(libRoot, accountDir, liveKey, cache);
+                            if (sameSnap == null)
+                                guard = BackupCurrent(accountDir, libRoot, "自动", "读取前", true, cache, liveScope);
+                        }
+                    }
+                }
                 if (guard != null) RotateAuto(libRoot, accountDir, autoKeep, customLib, exeDir);
 
-                string[] files = Directory.GetFiles(s.Dir, SAVE_STEM + ".*");
-                foreach (string f in files)
-                {
-                    string dst = Path.Combine(accountDir, Path.GetFileName(f));
-                    CopyShared(f, dst);   // src 快照只读；dst 游戏存档唯一写入方
-                }
-                string tail = !backup ? "（按设置未备份原存档）"
-                    : guard != null ? "（原存档已备份）"
-                    : sameSnap != null ? "（原存档与「" + Path.GetFileName(sameSnap) + "」相同，未重复备份）"
-                    : "";
+                if (snapHasMain) CopyShared(snapMain, Path.Combine(accountDir, SAVE_STEM + ".sl2"));
+                if (snapHasCoop) CopyShared(snapCoop, Path.Combine(accountDir, SAVE_STEM + ".co2"));
+
+                string tail;
+                if (!backup) tail = "（按设置未备份原存档）";
+                else if (guard != null) tail = "（原存档已备份）";
+                else if (sameSnap != null) tail = "（原存档与「" + Path.GetFileName(sameSnap) + "」相同，未重复备份）";
+                else if (!canGuard) tail = "（原存档没有对应档，无需备份）";
+                else tail = "（原存档读取失败，未备份）";
+
+                if (snapScope == SaveScope.Main && File.Exists(Path.Combine(accountDir, SAVE_STEM + ".co2")))
+                    tail += "；联机档未包含在此快照中，保持不变";
+                if (snapScope == SaveScope.Coop && File.Exists(Path.Combine(accountDir, SAVE_STEM + ".sl2")))
+                    tail += "；主线档未包含在此快照中，保持不变";
+
                 SaveLastRead(settingsDir, s.Name);     // ✔ 移到这次读取的快照
-                return "已读取快照：" + (string.IsNullOrEmpty(s.Note) ? s.Name : s.Note) + tail;
+                return "已读取快照：" + (string.IsNullOrEmpty(s.Note) ? s.Name : s.Note)
+                    + "（" + ScopeLabel(snapScope) + "）" + tail;
             }
             catch (Exception ex)
             {
@@ -680,15 +816,15 @@ namespace SekiroModOrganizer
             return t == DateTime.MinValue ? DateTime.Now : t;
         }
 
-        static long SizeOfOthers(string dir)
+        static long SumSaveFiles(string dir)
         {
             long sum = 0;
             try
             {
-                foreach (string f in Directory.GetFiles(dir))
+                foreach (string ext in SAVE_EXTS)
                 {
-                    string n = Path.GetFileName(f).ToLowerInvariant();
-                    if (n == SAVE_STEM.ToLowerInvariant() + ".sl2") continue;
+                    string f = Path.Combine(dir, SAVE_STEM + ext);
+                    if (!File.Exists(f)) continue;
                     try { sum += new FileInfo(f).Length; } catch { }
                 }
             }
