@@ -2680,15 +2680,11 @@ impl BossRules {
                 self.vis_fix_logs += 1;
                 log::line(&format!("boss: cleared throttled update interval (+0x110 {interval} -> 0) for active boss {ent}"));
             }
-            if !bosses::is_invisible_gauge_or_monkey(ent)
-                && let Some(f) = game::read::<u8>(chr.0 + 0x1A15)
-                && (f & 0x81) != 0
-                && game::write(chr.0 + 0x1A15, f & !0x81)
-                && self.vis_fix_logs < 40
-            {
-                self.vis_fix_logs += 1;
-                log::line(&format!("boss: cleared target-hide bits (+0x1A15 {f:#x} -> {:#x}) for active boss {ent}", f & !0x81));
-            }
+            // v1.3.7.41: NEVER clear chr+0x1A15 & 0x81 here. Those bits (bit 0 / bit 7)
+            // are required by the enemy target-search filter (0x9F37C0: byte must have
+            // bit 0 and be >= 0x80) and drive ChrIns vtable slots 9 / 25. Raw-clearing
+            // them left active bosses untargetable and broke deathblows on both sides
+            // in v1.3.7.40.
         }
     }
 
