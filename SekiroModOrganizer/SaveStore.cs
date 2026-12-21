@@ -764,36 +764,28 @@ namespace SekiroModOrganizer
         }
 
         // 从系统回收站里找存档库的快照文件夹（「还原删除」用）
+        // 直接读当前用户 $Recycle.Bin\<SID>\$I 元数据，不全量走 Shell COM；只找存档库所在盘符
         public static List<string> ListRecycledSnapshots(string libRoot)
         {
             List<string> res = new List<string>();
             try
             {
-                Type shellType = Type.GetTypeFromProgID("Shell.Application");
-                if (shellType == null) return res;
-                object shell = Activator.CreateInstance(shellType);
-                object bin = shellType.InvokeMember("Namespace",
-                    System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { 10 });
-                if (bin == null) return res;
-                object items = bin.GetType().InvokeMember("Items",
-                    System.Reflection.BindingFlags.InvokeMethod, null, bin, null);
-                if (items == null) return res;
-                int count = (int)items.GetType().InvokeMember("Count",
-                    System.Reflection.BindingFlags.GetProperty, null, items, null);
-                for (int i = 0; i < count; i++)
+                if (string.IsNullOrEmpty(libRoot)) return res;
+                string fullRoot = Path.GetFullPath(libRoot);
+                string root = fullRoot.TrimEnd('\\');
+                if (root.Length == 0) return res;
+                string drive = Path.GetPathRoot(fullRoot);
+                HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (RecycleEntry e in RecycleStore.ListForDrive(drive))
                 {
-                    object item = items.GetType().InvokeMember("Item",
-                        System.Reflection.BindingFlags.InvokeMethod, null, items, new object[] { i });
-                    if (item == null) continue;
-                    string nm = (string)bin.GetType().InvokeMember("GetDetailsOf",
-                        System.Reflection.BindingFlags.InvokeMethod, null, bin, new object[] { item, 0 });
-                    string loc = (string)bin.GetType().InvokeMember("GetDetailsOf",
-                        System.Reflection.BindingFlags.InvokeMethod, null, bin, new object[] { item, 1 });
-                    if (nm == null || loc == null) continue;
-                    if (nm.Length < 16) continue;
+                    if (!e.HasData) continue;   // 元数据还在但数据已丢失的孤儿条目，不列出来
+                    string orig = e.OriginalPath.TrimEnd('\\');
+                    if (!orig.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                    string nm = Path.GetFileName(orig);
+                    if (string.IsNullOrEmpty(nm) || nm.Length < 16) continue;
                     if (!Regex.IsMatch(nm, @"^\d{4}-\d{2}-\d{2}_\d{4}_")) continue;
-                    if (libRoot != null && loc.IndexOf(libRoot, StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    res.Add(Path.Combine(loc.TrimEnd('\\'), nm));
+                    if (!seen.Add(orig)) continue;
+                    res.Add(orig);
                 }
             }
             catch { }
