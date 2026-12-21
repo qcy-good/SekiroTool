@@ -1807,12 +1807,12 @@ pub struct BossRules {
     mini_scan_at: Option<Instant>,
     /// The last `learn_copies` scan (a `双倍敌人` copy that never took the gauge).
     last_copy_scan: Option<Instant>,
-    /// Candidates `learn_copies` is watching before learning them: (entity, first position).
-    /// A real copy moves or loses HP; a dormant spare body sits at its spawn at full HP for
-    /// ever (live 2026-12-17 20:13: 1110890 HP 2397 and 1110891 HP 3834 never moved, were
-    /// learned at lives > 0, held 9303 on the client and the host missed both the native
-    /// defeat flow and the Bloodsmoke Ninjutsu unlock).
-    copy_watch: Vec<(i32, [f32; 3])>,
+    /// Candidates `learn_copies` is watching before learning them: (entity, first position,
+    /// encounter). A real copy moves or loses HP; a dormant spare body sits at its spawn at
+    /// full HP for ever (live 2026-12-17 20:13: 1110890 HP 2397 and 1110891 HP 3834 never
+    /// moved, were learned at lives > 0, held 9303 on the client and the host missed both the
+    /// native defeat flow and the Bloodsmoke Ninjutsu unlock).
+    copy_watch: Vec<(i32, [f32; 3], &'static Encounter)>,
     /// v1.3.7.8: stand-ins newly learned here, waiting to be sent to the friend (EV_STAND_IN):
     /// (copy entity, table boss entity). The host must know a copy is a shared boss body too:
     /// live 2026-12-18 17:27, the client learned 1400474 while the host never did and let it go.
@@ -1903,6 +1903,49 @@ fn copy_on_body(hp: i32, pos: [f32; 3], bodies: &[(i32, [f32; 3])]) -> bool {
 /// for ever and must not become stand-ins, or flaghold waits for them for ever.
 fn copy_takes_part(max_hp: i32, hp: i32, first_pos: [f32; 3], pos: [f32; 3]) -> bool {
     hp < max_hp || game::distance(first_pos, pos) > COPY_MOVE_M
+}
+
+/// Boss-sized bodies only; below this a same-HP coincidence is not a boss copy.
+const BOSS_HP_MIN: i32 = 1000;
+
+/// A table boss body that is actually in the fight right now: alive and has lives.
+/// A dormant future-phase table body sits at full HP with lives 0 (shared_boss_dormant),
+/// so this works on both machines even when the body is a NetAI mirror (update interval -1).
+pub(crate) fn boss_body_active(chr: Chr) -> bool {
+    chr.hp().is_some_and(|h| h > 0) && crate::posture::lives(chr).is_some_and(|l| l > 0)
+}
+
+/// Active table boss bodies as (max HP, position) for copy matching. Table bodies only:
+/// learned stand-ins can sit at full HP/lives while dormant (1110890/1110891), and using
+/// them as anchor bodies would make their spare twins look active.
+pub(crate) fn active_boss_bodies(chrs: &[Chr], only: Option<&'static Encounter>) -> Vec<(i32, [f32; 3])> {
+    chrs.iter()
+        .filter_map(|&c| {
+            let e = c.entity_id()?;
+            let enc = bosses::encounter_by_body(e)?;
+            if only.is_some_and(|o| !bosses::same_encounter(o, enc)) || !boss_body_active(c) {
+                return None;
+            }
+            let hp = c.max_hp()?;
+            let pos = c.position()?;
+            (hp >= BOSS_HP_MIN).then_some((hp, pos))
+        })
+        .collect()
+}
+
+/// An unlearned entity that sits on an active boss body exactly like a duplication mod's
+/// copy (same max HP, within `COPY_NEAR_M`, alive with lives). `stealth_claims` must not
+/// take it as an ordinary 1-life enemy before `learn_copies` learns it (live 2026-12-21:
+/// mixed-phase Genichiro 1110891/1400474, HP 3834/lives 1, claimed by the client).
+pub(crate) fn looks_like_boss_copy(entity: i32, chr: Chr, bodies: &[(i32, [f32; 3])]) -> bool {
+    if entity <= 0 || bosses::encounter_of(entity).is_some() {
+        return false;
+    }
+    let (Some(hp), Some(pos)) = (chr.max_hp(), chr.position()) else { return false };
+    hp >= BOSS_HP_MIN
+        && chr.hp().is_some_and(|h| h > 0)
+        && crate::posture::lives(chr).is_some_and(|l| l > 0)
+        && copy_on_body(hp, pos, bodies)
 }
 
 /// The gauge jumped from a table boss to an entity the table does not know: a
@@ -2192,28 +2235,38 @@ impl BossRules {
     /// `STAND_IN_M` and far tighter than a coincidental same-HP enemy.
     fn learn_copies(&mut self, now: Instant) {
         const SCAN_EVERY: Duration = Duration::from_secs(1);
-        const BOSS_HP_MIN: i32 = 1000;
         if self.last_copy_scan.is_some_and(|t| now.saturating_duration_since(t) < SCAN_EVERY) {
             return;
         }
         self.last_copy_scan = Some(now);
-        let Some(b) = game::boss_state() else { return };
-        let Some(enc) = bosses::encounter_of(b.entity) else { return };
-        let mut bodies: Vec<(i32, [f32; 3])> = Vec::new();
-        // Only the body whose fight is active right now (the gauge boss). Scanning every table
-        // entity also matched dormant future-phase bodies at the spawn point (live 2026-12-17:
-        // 1110801's spawn held dormant 1400474 and 1110891, and both were learned before phase 2).
-        if let Some(c) = game::chr_by_entity_id(b.entity) {
-            if let (Some(hp), Some(pos)) = (c.max_hp(), c.position()) {
-                if hp >= BOSS_HP_MIN {
-                    bodies.push((hp, pos));
-                }
+        let chrs = crate::nsession::enemy_chrs();
+        // v1.3.7.48: scan every active boss body of every encounter, not only the single
+        // gauge boss. Live 2026-12-21 mixed-phase Genichiro: gauge on 1110800 (HP 2397) while
+        // the other copy was already Way of Tomoe (1110801/1110891/1400474, HP 3834); the
+        // old gauge-only scan never saw the 3834 copies, the client claimed them as ordinary
+        // 1-life enemies and drove them on its own local AI (its perilous attack at the host
+        // popped 危 on the client). Dormant future-phase bodies stay excluded by
+        // `boss_body_active` (update interval -1), so flaghold is not held by spare bodies.
+        let mut groups: Vec<(&'static Encounter, Vec<(i32, [f32; 3])>)> = Vec::new();
+        for &chr in &chrs {
+            let Some(e) = chr.entity_id() else { continue };
+            let Some(enc) = bosses::encounter_by_body(e) else { continue };
+            if !boss_body_active(chr) {
+                continue;
+            }
+            let (Some(hp), Some(pos)) = (chr.max_hp(), chr.position()) else { continue };
+            if hp < BOSS_HP_MIN {
+                continue;
+            }
+            match groups.iter_mut().find(|(g, _)| bosses::same_encounter(g, enc)) {
+                Some((_, bodies)) => bodies.push((hp, pos)),
+                None => groups.push((enc, vec![(hp, pos)])),
             }
         }
-        if bodies.is_empty() {
+        if groups.is_empty() {
             return;
         }
-        for chr in crate::nsession::enemy_chrs() {
+        for chr in chrs {
             let Some(e) = chr.entity_id() else { continue };
             if e <= 0 || bosses::encounter_of(e).is_some() {
                 continue;
@@ -2222,9 +2275,13 @@ impl BossRules {
             if hp < BOSS_HP_MIN {
                 continue;
             }
-            if !copy_on_body(hp, pos, &bodies) {
-                continue;
-            }
+            let watched = self.copy_watch.iter().find(|&&(id, _, _)| id == e).copied();
+            let (enc, first_pos) = if let Some((_, p, enc)) = watched {
+                (enc, p)
+            } else {
+                let Some((enc, _)) = groups.iter().find(|(_, bodies)| copy_on_body(hp, pos, bodies)) else { continue };
+                (*enc, pos)
+            };
             // A dormant future-phase / spare body at the spawn point has lives 0 while the
             // real fight of its body runs. Learning it as a stand-in made flaghold wait for
             // it for ever (live 2026-12-17 00:59: 1110891 never moved or lost HP; 9303 held).
@@ -2232,32 +2289,29 @@ impl BossRules {
             if lives <= 0 {
                 continue;
             }
-            // A dormant spare body can also have lives > 0 (live 2026-12-17 20:13: 1110890
-            // lives 2 / 2397 HP and 1110891 lives 1 / 3834 HP, both never moved or lost HP).
-            // Watch a full-HP candidate first and only learn it once it moves or loses HP.
             let cur_hp = chr.hp().unwrap_or(hp);
-            let first_pos = match self.copy_watch.iter().find(|&&(id, _)| id == e).map(|&(_, p)| p) {
-                Some(p) => p,
-                None => {
-                    self.copy_watch.push((e, pos));
-                    if cur_hp < hp {
-                        pos
-                    } else {
-                        log::line(&format!(
-                            "boss: entity {e} sits on a {} body at full HP {hp} (lives {lives}): watching before learning it as a stand-in",
-                            enc.name
-                        ));
-                        continue;
-                    }
+            if watched.is_none() {
+                self.copy_watch.push((e, pos, enc));
+                if cur_hp >= hp {
+                    // A dormant spare body can also have lives > 0 and full HP (live
+                    // 2026-12-17 20:13: 1110890 lives 2 / 2397 HP and 1110891 lives 1 /
+                    // 3834 HP; live 2026-12-21 mixed-phase 1110891 stayed at its spawn at
+                    // 3834 HP to the end while 1400474 fought). Watch until it actually
+                    // moves or loses HP; the active partner 1400474 does so right away.
+                    log::line(&format!(
+                        "boss: entity {e} sits on a {} body at full HP {hp} (lives {lives}): watching before learning it as a stand-in",
+                        enc.name
+                    ));
+                    continue;
                 }
-            };
-            if !copy_takes_part(hp, cur_hp, first_pos, pos) {
+            } else if !copy_takes_part(hp, cur_hp, first_pos, pos) {
                 continue;
             }
             if bosses::learn_stand_in(e, enc) {
-                self.pending_stand_ins.push((e, enc.entities.first().copied().unwrap_or(b.entity)));
+                self.pending_stand_ins.push((e, enc.entities.first().copied().unwrap_or(0)));
+                self.copy_watch.retain(|&(id, _, _)| id != e);
                 log::line(&format!(
-                    "boss: entity {e} sits on a {} body (same max HP {hp}, lives {lives}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
+                    "boss: entity {e} sits on a {} body (same max HP {hp}, lives {lives}, took part): learned as a stand-in, it cannot end the fight",
                     enc.name
                 ));
             }

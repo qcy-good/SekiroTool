@@ -2450,6 +2450,8 @@ impl Enemies {
             .collect();
         let mut changed = false;
         let gauge = game::boss_state().map(|b| b.entity);
+        let known_chrs: Vec<Chr> = self.known.iter().map(|(_, c)| *c).collect();
+        let boss_bodies = crate::bossrules::active_boss_bodies(&known_chrs, None);
         for (id, chr) in near {
             if chr.hp().is_none_or(|hp| hp <= 0) {
                 continue;
@@ -2470,8 +2472,12 @@ impl Enemies {
             let posture_ready = game::distance(pp, ep) < 8.0 && posture_broken(chr);
             // v1.3.7.7: a learned shared-boss stand-in (e.g. Genichiro's copy 1400474)
             // must never stay on the client's stealth AI. Only the local posture-break
-            // deathblow window may claim a shared boss body.
-            let shared_boss = crate::livesync::is_local_boss_body(id);
+            // deathblow window may claim a shared boss body. v1.3.7.48: an unlearned copy
+            // sitting on an active boss body (mixed-phase 1110891/1400474, 1 life so the old
+            // boss test missed it) is protected the same way; `learn_copies` learns it on
+            // its next scan.
+            let boss_copy = crate::bossrules::looks_like_boss_copy(id, chr, &boss_bodies);
+            let shared_boss = crate::livesync::is_local_boss_body(id) || boss_copy;
             if shared_boss_claim_blocked(crate::nsession::dblock::boss_local(), shared_boss, posture_ready) {
                 continue;
             }
@@ -2516,9 +2522,11 @@ impl Enemies {
         }
         let mut dropped = Vec::new();
         for (&id, c) in self.claims.iter_mut() {
-            // A body that just became a learned shared-boss stand-in loses its old
-            // stealth claim at once; only the posture deathblow reason stays allowed.
-            let shared_boss = crate::livesync::is_local_boss_body(id);
+            // A body that just became a learned shared-boss stand-in (or an unlearned copy
+            // sitting on an active boss body) loses its old stealth claim at once; only the
+            // posture deathblow reason stays allowed.
+            let shared_boss = crate::livesync::is_local_boss_body(id)
+                || game::chr_by_entity_id(id).is_some_and(|chr| crate::bossrules::looks_like_boss_copy(id, chr, &boss_bodies));
             if shared_boss && !crate::nsession::dblock::boss_local() {
                 let posture_ready = player.position().zip(game::chr_by_entity_id(id).and_then(|chr| chr.position())).is_some_and(
                     |(pp, ep)| {

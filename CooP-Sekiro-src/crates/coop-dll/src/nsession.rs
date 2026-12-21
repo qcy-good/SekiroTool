@@ -1961,6 +1961,10 @@ fn serve(t: u32, buf: *mut u8, cap: u32) -> i32 {
 
 /// netIds we claim for a stealth / plunging deathblow (enemies.rs `stealth_claims`).
 static CLAIMS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+/// Lock-free copy of `CLAIMS` for `IsOwnedHere`: a posture-deathblow claim on a shared boss
+/// body must keep answering "owned here" on the client until the throw is over.
+static CLAIM_BITS: [AtomicU64; 1024] = [const { AtomicU64::new(0) }; 1024];
+static CLAIM_ANY: AtomicBool = AtomicBool::new(false);
 /// Claims a client gave up because the host owns the enemy too (`double_claim_drop`).
 static DROPPED_CLAIMS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 static CLAIM_PACKETS: AtomicU32 = AtomicU32::new(0);
@@ -1968,11 +1972,32 @@ static CLAIM_ENTRIES: AtomicU32 = AtomicU32::new(0);
 static STRIPPED: AtomicU32 = AtomicU32::new(0);
 pub const CLAIM_PRIO: u32 = 0xFFFF;
 
+fn claim_bit(n: u16) -> (usize, u64) {
+    ((n >> 6) as usize, 1u64 << (n & 63))
+}
+
+pub fn claim_active(n: u16) -> bool {
+    if !CLAIM_ANY.load(Ordering::Acquire) {
+        return false;
+    }
+    let (i, m) = claim_bit(n);
+    CLAIM_BITS[i].load(Ordering::Relaxed) & m != 0
+}
+
 pub fn set_stealth_claims(ids: Vec<u16>) {
     if let Ok(mut g) = CLAIMS.lock() {
         if ids.iter().any(|n| !g.contains(n)) {
             CLAIMS_GREW.store(true, Ordering::Relaxed);
         }
+        for &n in g.iter() {
+            let (i, m) = claim_bit(n);
+            CLAIM_BITS[i].fetch_and(!m, Ordering::Relaxed);
+        }
+        for &n in &ids {
+            let (i, m) = claim_bit(n);
+            CLAIM_BITS[i].fetch_or(m, Ordering::Relaxed);
+        }
+        CLAIM_ANY.store(!ids.is_empty(), Ordering::Release);
         *g = ids;
     }
 }
@@ -3371,6 +3396,37 @@ pub(crate) mod ownfill {
     static ANY: AtomicBool = AtomicBool::new(false);
     static SPECTATE_YIELD: AtomicBool = AtomicBool::new(false);
     static BITS: [AtomicU64; 1024] = [const { AtomicU64::new(0) }; 1024];
+    /// v1.3.7.48: shared boss bodies / unlearned boss copies the client must not own.
+    /// The client answers 0 from `IsOwnedHere` for these so the game puts them on the host's
+    /// NetAI mirror instead of running a second local AI (and popping the host's 危 locally).
+    static CLIENT_YIELD_NETS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    static CLIENT_YIELD_ANY: AtomicBool = AtomicBool::new(false);
+    static CLIENT_YIELD_BITS: [AtomicU64; 1024] = [const { AtomicU64::new(0) }; 1024];
+
+    pub fn set_client_yield_boss(mut v: Vec<u16>) {
+        v.sort_unstable();
+        v.dedup();
+        if let Ok(mut g) = CLIENT_YIELD_NETS.lock() {
+            for &n in g.iter() {
+                let (i, m) = bit(n);
+                CLIENT_YIELD_BITS[i].fetch_and(!m, Ordering::Relaxed);
+            }
+            for &n in &v {
+                let (i, m) = bit(n);
+                CLIENT_YIELD_BITS[i].fetch_or(m, Ordering::Relaxed);
+            }
+            CLIENT_YIELD_ANY.store(!v.is_empty(), Ordering::Release);
+            *g = v;
+        }
+    }
+
+    pub fn client_yield_boss(n: u16) -> bool {
+        if !CLIENT_YIELD_ANY.load(Ordering::Acquire) {
+            return false;
+        }
+        let (i, m) = bit(n);
+        CLIENT_YIELD_BITS[i].load(Ordering::Relaxed) & m != 0
+    }
 
     pub fn set_spectate_yield(on: bool) {
         SPECTATE_YIELD.store(on, Ordering::Release);
@@ -3402,11 +3458,24 @@ pub(crate) mod ownfill {
     }
 
     /// IsOwnedHere answer override: a forced shared boss stays owned here even while the host
-    /// spectates; every other non-player enemy is yielded during the dead wait.
-    fn owned_override(yield_on: bool, mod_alive: bool, n: u16, is_player: bool, is_forced: bool) -> Option<u8> {
+    /// spectates; every other non-player enemy is yielded during the dead wait; on the client
+    /// a shared boss body / unlearned copy is yielded to the host's NetAI unless a posture
+    /// deathblow claim or our active deathblow lock needs it locally.
+    fn owned_override(
+        yield_on: bool,
+        mod_alive: bool,
+        n: u16,
+        is_player: bool,
+        is_forced: bool,
+        client_yield: bool,
+        claim_holds: bool,
+        our_lock: bool,
+    ) -> Option<u8> {
         if is_forced && mod_alive {
             Some(1)
-        } else if should_yield_owned_here(yield_on, mod_alive, n, is_player) {
+        } else if should_yield_owned_here(yield_on, mod_alive, n, is_player)
+            || (mod_alive && client_yield && !claim_holds && !our_lock)
+        {
             Some(0)
         } else {
             None
@@ -3442,6 +3511,7 @@ pub(crate) mod ownfill {
     }
 
     pub fn clear_all() {
+        set_client_yield_boss(Vec::new());
         ANY.store(false, Ordering::Release);
         for b in &BITS {
             b.store(0, Ordering::Relaxed);
@@ -3456,6 +3526,9 @@ pub(crate) mod ownfill {
             n,
             is_player_net(n),
             forced(n),
+            client_yield_boss(n),
+            claim_active(n),
+            dblock::our_lock_active(n),
         ) {
             return answer;
         }
@@ -3724,6 +3797,27 @@ pub(crate) mod ownfill {
                 let Some(p) = c.position() else { continue };
                 alive_ids.insert(n, (c, p));
             }
+            // v1.3.7.48: on the client, every shared boss body and unlearned boss copy
+            // (mixed-phase Genichiro 1110891/1400474) must answer "not owned here" from
+            // IsOwnedHere; otherwise a native distribution / expired stealth claim keeps a
+            // second local AI on it and its 危 pops on this screen when it faces the host.
+            let active_bodies =
+                crate::bossrules::active_boss_bodies(&alive_ids.values().map(|&(c, _)| c).collect::<Vec<_>>(), None);
+            let client_yield: Vec<u16> = if me != 0 && !dblock::boss_local() {
+                alive_ids
+                    .iter()
+                    .filter_map(|(&n, &(c, _))| {
+                        let e = c.entity_id().unwrap_or(-1);
+                        let shared = dblock::boss_body_net(n)
+                            || crate::livesync::is_local_boss_body(e)
+                            || crate::bossrules::looks_like_boss_copy(e, c, &active_bodies);
+                        shared.then_some(n)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            set_client_yield_boss(client_yield);
             // Ours first: still needed?
             let mut drop: Vec<(u16, &'static str)> = Vec::new();
             let mut diag: Vec<String> = Vec::new();
@@ -3775,6 +3869,15 @@ pub(crate) mod ownfill {
                     && (dblock::boss_body_net(n) || c.entity_id().is_some_and(crate::livesync::is_local_boss_body))
                 {
                     drop.push((n, "shared boss: the host owns the body"));
+                    continue;
+                }
+                // v1.3.7.48: an unlearned boss copy near an active table boss body is a
+                // shared-boss candidate too; the client must not hold it forced on its local AI.
+                if me != 0
+                    && !dblock::boss_local()
+                    && c.entity_id().is_some_and(|e| crate::bossrules::looks_like_boss_copy(e, c, &active_bodies))
+                {
+                    drop.push((n, "shared boss copy (client yields it to the host)"));
                     continue;
                 }
                 // 第 84 条: a boss body (encounter member or the doubled-enemy copy) is ours
@@ -3898,7 +4001,12 @@ pub(crate) mod ownfill {
                     let puppet = d_me <= 60.0 && crate::statelog::owner_team_state(c.0).is_some_and(|(_, on)| on);
                     let e = c.entity_id().unwrap_or(-1);
                     let shared_boss = is_shared_boss(n, e);
-                    let host_shared_boss = me == 0 && shared_boss;
+                    // v1.3.7.48: on the host an unlearned boss copy near an active table boss
+                    // body is host authority too, so it is driven here (and learned by
+                    // `learn_copies` once it takes part) while the client yields it.
+                    let boss_copy_candidate =
+                        me == 0 && !dblock::boss_local() && crate::bossrules::looks_like_boss_copy(e, c, &active_bodies);
+                    let host_shared_boss = me == 0 && (shared_boss || boss_copy_candidate);
                     // v1.3.7.26: never take a shared boss's dormant phase body (full HP
                     // with lives 0). It is preloaded for a later phase and takes no part
                     // in the current fight; the active body is a different netId.
@@ -3915,7 +4023,9 @@ pub(crate) mod ownfill {
                     // its own copy runs as the NetAI mirror.
                     if me != 0
                         && !dblock::boss_local()
-                        && (dblock::boss_body_net(n) || c.entity_id().is_some_and(crate::livesync::is_local_boss_body))
+                        && (dblock::boss_body_net(n)
+                            || c.entity_id().is_some_and(crate::livesync::is_local_boss_body)
+                            || c.entity_id().is_some_and(|e| crate::bossrules::looks_like_boss_copy(e, c, &active_bodies)))
                     {
                         continue;
                     }
@@ -4028,14 +4138,26 @@ pub(crate) mod ownfill {
         #[test]
         fn forced_shared_boss_beats_spectate_yield() {
             // Host waiting dead: its forced shared boss still answers owned here.
-            assert_eq!(owned_override(true, true, 0x1113, false, true), Some(1));
+            assert_eq!(owned_override(true, true, 0x1113, false, true, false, false, false), Some(1));
             // Ordinary enemies are still yielded while spectating.
-            assert_eq!(owned_override(true, true, 0x0812, false, false), Some(0));
+            assert_eq!(owned_override(true, true, 0x0812, false, false, false, false, false), Some(0));
             // The host's own player is never yielded; nothing is overridden otherwise.
-            assert_eq!(owned_override(true, true, 0xA000, true, false), None);
-            assert_eq!(owned_override(false, true, 0x1113, false, true), Some(1));
+            assert_eq!(owned_override(true, true, 0xA000, true, false, false, false, false), None);
+            assert_eq!(owned_override(false, true, 0x1113, false, true, false, false, false), Some(1));
             // Mod not alive: neither branch applies, fall through to the game's answer.
-            assert_eq!(owned_override(true, false, 0x1113, false, true), None);
+            assert_eq!(owned_override(true, false, 0x1113, false, true, false, false, false), None);
+        }
+
+        #[test]
+        fn client_yields_shared_boss_copy_except_claims_and_locks() {
+            // Client on a shared boss body / unlearned copy: answer not owned here.
+            assert_eq!(owned_override(false, true, 0x1114, false, false, true, false, false), Some(0));
+            // A posture deathblow claim or our active lock keeps it local.
+            assert_eq!(owned_override(false, true, 0x1114, false, false, true, true, false), None);
+            assert_eq!(owned_override(false, true, 0x1114, false, false, true, false, true), None);
+            // Host (client_yield false) is untouched; a forced body still wins.
+            assert_eq!(owned_override(false, true, 0x1114, false, false, false, false, false), None);
+            assert_eq!(owned_override(false, true, 0x1114, false, true, true, false, false), Some(1));
         }
 
         #[test]
