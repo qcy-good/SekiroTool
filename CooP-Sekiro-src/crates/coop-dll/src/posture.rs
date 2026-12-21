@@ -80,6 +80,16 @@ const RESEND_FOR: Duration = Duration::from_secs(3);
 const HOLD_FOR: Duration = Duration::from_millis(2500);
 /// Client: watch for the local game's own phase refill after our deathblow.
 const REFILL_WATCH: Duration = Duration::from_secs(10);
+/// Client: after a life was taken, protect / refill the next-life posture this long
+/// (extended up to REFILL_GRACE_MAX while the host posture is still below half).
+const REFILL_GRACE: Duration = Duration::from_secs(3);
+const REFILL_GRACE_MAX: Duration = Duration::from_secs(6);
+/// Client: a posture drop within this after our own refill is the game wiping our
+/// out-of-band write, not a player hit: refill again and do not stop protecting.
+const REFILL_VERIFY: Duration = Duration::from_millis(500);
+/// Host: the game's get-up frame can wipe the posture refill from `host_apply`; re-apply
+/// while it falls back to <= 0 within this window.
+const REFILL_HOLD: Duration = Duration::from_millis(800);
 const STATS_EVERY: Duration = Duration::from_secs(10);
 
 /// Posture sync is on: the setting, and the experimental native session does
@@ -153,26 +163,16 @@ pub fn mirror_posture(local: i32, host: i32, max: i32, holding: bool) -> bool {
     (local - host).abs() >= mirror_threshold(max)
 }
 
-/// Client: after a life was consumed on a shared boss (our deathblow or the host's), the
-/// host refills the next life with full HP and full posture (`host_apply`). A local copy can
-/// stay at posture 0 (stand-in copies from a duplication mod have no scripted refill of
-/// their own); `mirror_posture` refuses to overwrite a local break, which leaves the
-/// deathblow window of a life that was already taken open and lets the client deathblow
-/// the next phase immediately. This narrow override lets ONLY that host next-life refill
-/// (posture full, lives > 0, after a life was taken) through while local posture is 0.
-pub fn allow_refill_posture(
-    await_refill: bool,
-    host_took_life: bool,
-    host_lives: i32,
-    local_posture: i32,
-    host_posture: i32,
-    host_max: i32,
-) -> bool {
-    (await_refill || host_took_life)
-        && host_lives > 0
-        && host_max > 0
-        && host_posture >= host_max
-        && local_posture <= 0
+/// Client: when a life was consumed on a shared boss (our deathblow or the host's) and
+/// another life remains, the local copy needs its next-life posture refilled. Do NOT
+/// wait for the host state to show a full posture: live 2026-12-21 v1.3.7.46, host
+/// `gets up for its next life: hp 2397, posture full` was followed the same millisecond
+/// by host posture 0 (`boss hit check ... posture Some((0,990))`), so waiting for
+/// `host_posture >= host_max` never fired and the client still deathblowed immediately.
+/// Refill locally while the local bar is broken (<= 0) and this frame's drop was not
+/// our own hit (a real hit breaking the next life must stay broken).
+fn refill_posture_due(host_ok: bool, host_lives: i32, local_posture: i32, own_hit: i32) -> bool {
+    host_ok && host_lives > 0 && local_posture <= 0 && own_hit == 0
 }
 
 /// Client: the host has fewer lives (its own deathblow): copy them. Never
@@ -304,9 +304,13 @@ struct ClientEnemy {
     last_change: Option<Instant>,
     /// After our deathblow: (when, local HP then), to log a local refill once.
     refill_watch: Option<(Instant, i32)>,
-    /// After our deathblow: the host's next-life posture refill may overwrite a local
-    /// posture 0 (see `allow_refill_posture`).
+    /// After a life was taken: the host's next-life posture refill may leave local 0
+    /// (stand-ins have no scripted refill). Timestamp of the life drop.
     await_refill: Option<Instant>,
+    /// When we last refilled local posture for the next life in this window.
+    refilled_at: Option<Instant>,
+    /// The player already hit the refilled next-life posture: never refill again.
+    next_life_hit: bool,
 }
 
 struct HostSeen {
@@ -341,6 +345,9 @@ pub struct Posture {
     // Host: per (reporting peer, enemy); each client counts its own totals from 0.
     applied: HashMap<(PeerId, i32), Applied>,
     host_seen: HashMap<i32, HostSeen>,
+    /// Host: after a life was taken with a life left, the body's posture is re-checked
+    /// until this deadline (the game's get-up frame wiped the refill live 2026-12-21).
+    host_refill_hold: HashMap<i32, Instant>,
     last_send: Option<Instant>,
     stats: Stats,
     stats_at: Option<Instant>,
@@ -356,9 +363,12 @@ impl Posture {
             c.prev = None;
             c.refill_watch = None;
             c.await_refill = None;
+            c.refilled_at = None;
+            c.next_life_hit = false;
         }
         self.host_states.clear();
         self.host_seen.clear();
+        self.host_refill_hold.clear();
         self
     }
 
@@ -368,6 +378,7 @@ impl Posture {
         self.applied.clear();
         self.host_states.clear();
         self.host_seen.clear();
+        self.host_refill_hold.clear();
     }
 
     /// Host: a peer on a new link (another client stays): only its totals restart.
@@ -445,11 +456,8 @@ impl Posture {
         let mut msgs = Vec::new();
         let st = self.client.entry(id).or_default();
         let prev_lives = st.prev.map(|p| p.lives);
-        if cur.posture > 0 {
-            st.await_refill = None;
-        }
         // Do not count persisted boss restores, wipe settles, or immediate death reloads as our own hit/deathblow.
-        let own = if crate::persist::wipe_active()
+        let mut own = if crate::persist::wipe_active()
             || crate::persist::after_death_guard(Duration::from_secs(10))
             || crate::persist::boss_restored_recently(Duration::from_secs(3))
         {
@@ -457,6 +465,15 @@ impl Posture {
         } else {
             own_change(st.prev, cur, counting)
         };
+        // A full drop right after our own next-life refill (within REFILL_VERIFY) is the
+        // local game wiping our out-of-band write, not our hit: never report it as damage
+        // or let it re-open the deathblow window (it is re-applied below).
+        if st.refilled_at.is_some_and(|t| now.duration_since(t) < REFILL_VERIFY)
+            && cur.posture <= 0
+            && st.prev.is_some_and(|p| p.posture > cur.max / 2)
+        {
+            own.posture = 0;
+        }
         let mut changed = false;
         if own.posture > 0 {
             let d = host.map_or(own.posture, |h| convert(own.posture, cur.max, h.max));
@@ -472,7 +489,6 @@ impl Posture {
             st.last_change = Some(now);
             changed = true;
             st.refill_watch = game::read::<i32>(data + DATA_HP).map(|hp| (now, hp));
-            st.await_refill = Some(now);
             self.stats.own_deathblows += own.deathblows as u32;
             // Always logged (rare, and the live check for item 4).
             log::line(&format!(
@@ -481,6 +497,28 @@ impl Posture {
                 cur.lives,
                 st.deathblows
             ));
+            if cur.lives > 0 {
+                // Another life left: protect / refill its posture in client_step below.
+                st.await_refill = Some(now);
+                st.refilled_at = None;
+                st.next_life_hit = false;
+            } else {
+                // Final life taken here: the local deathblow can leave HP 1 (live 2026-12-21
+                // 1110800 hp 2397 -> 1, host stayed at HP 1 / lives 0 and the fight stuck).
+                // The game's HP setter clamps to 1 only while lives > 0, so with lives 0
+                // set HP 0 here; the shared-boss client then reports the last point too.
+                st.await_refill = None;
+                st.refilled_at = None;
+                st.next_life_hit = false;
+                let hp = game::read::<i32>(data + DATA_HP).unwrap_or(0);
+                if hp > 0 {
+                    set_hp(chr, 0);
+                    let after_hp = game::read::<i32>(data + DATA_HP).unwrap_or(0);
+                    log::line(&format!(
+                        "posture: {id} last life taken here but HP was {hp}: HP set to 0 (now {after_hp})"
+                    ));
+                }
+            }
         }
         // The local game's phase refill after our deathblow (live check: does
         // the client copy refill by itself? the host refills in host_apply).
@@ -503,13 +541,12 @@ impl Posture {
             // Nor right after a death reload of ours (a wipe: the host may still be in the
             // old world, persist.rs `after_death_guard`); after a plain death persist's
             // boss restore brings the host's lives instead.
-            if !(REST_GUARD.load(std::sync::atomic::Ordering::Relaxed) && crate::restsync::hold_kills())
+            let host_ok = !(REST_GUARD.load(std::sync::atomic::Ordering::Relaxed) && crate::restsync::hold_kills())
                 && !crate::persist::wipe_active()
-                && !crate::persist::after_death_guard(Duration::from_secs(15))
-                && mirror_lives(cur.lives, h.lives as i32)
-                && game::write(data + DATA_LIVES, h.lives as i32)
-            {
-                after.lives = h.lives as i32;
+                && !crate::persist::after_death_guard(Duration::from_secs(15));
+            let host_lives = h.lives as i32;
+            if host_ok && mirror_lives(cur.lives, host_lives) && game::write(data + DATA_LIVES, host_lives) {
+                after.lives = host_lives;
                 self.stats.lives_writes += 1;
                 msgs.push(format!("posture: {id} lives {} -> {} (host)", cur.lives, h.lives));
             }
@@ -519,21 +556,49 @@ impl Posture {
             }
             let target = convert(h.posture, h.max, cur.max);
             let holding = own_combat || st.last_change.is_some_and(|t| now.duration_since(t) < HOLD_FOR);
-            let host_lives = h.lives as i32;
-            let host_took_life = host_lives > 0 && prev_lives.is_some_and(|l| l > host_lives);
-            let await_refill = st.await_refill.is_some_and(|t| now.duration_since(t) < REFILL_WATCH);
-            if allow_refill_posture(await_refill, host_took_life, host_lives, cur.posture, h.posture, h.max) {
-                let delta = cur.max - cur.posture;
-                if delta > 0 {
-                    add_posture(data, delta, false);
-                    after.posture = game::read::<i32>(data + DATA_POSTURE).unwrap_or(cur.max);
-                    self.stats.mirror_writes += 1;
+            if host_ok {
+                // Host's own deathblow: its lives state is below our previous local lives
+                // (mirror_lives above wrote it). Our own deathblow's late host confirmation
+                // has prev_lives == host_lives and must not reset the refill protection.
+                let host_took_life = host_lives > 0 && prev_lives.is_some_and(|l| l > host_lives);
+                if host_lives <= 0 {
                     st.await_refill = None;
-                    msgs.push(format!(
-                        "posture: {id} refilled posture for the next life (host lives {host_lives}): {} -> {}",
-                        cur.posture, after.posture
-                    ));
+                    st.refilled_at = None;
+                    st.next_life_hit = false;
+                } else if host_took_life {
+                    st.await_refill = Some(now);
+                    st.refilled_at = None;
+                    st.next_life_hit = false;
                 }
+            }
+            let refill_age = st.await_refill.map(|t| now.duration_since(t));
+            let refill_active = refill_age.is_some_and(|age| {
+                age < REFILL_GRACE || (age < REFILL_GRACE_MAX && h.posture < h.max / 2)
+            });
+            if refill_active && host_lives > 0 {
+                // A drop after our own refill, outside the short verify window, is the player
+                // fighting the next life: stop refilling (a real break must stay broken).
+                if st.refilled_at.is_some_and(|t| now.duration_since(t) >= REFILL_VERIFY) && own.posture > 0 {
+                    st.next_life_hit = true;
+                }
+                if !st.next_life_hit
+                    && refill_posture_due(host_ok, host_lives, cur.posture, own.posture)
+                {
+                    let delta = cur.max - cur.posture;
+                    if delta > 0 {
+                        add_posture(data, delta, false);
+                        after.posture = game::read::<i32>(data + DATA_POSTURE).unwrap_or(cur.max);
+                        self.stats.mirror_writes += 1;
+                        st.refilled_at = Some(now);
+                        msgs.push(format!(
+                            "posture: {id} refilled posture for the next life (host lives {host_lives}, host posture {}/{}): {} -> {}",
+                            h.posture, h.max, cur.posture, after.posture
+                        ));
+                    }
+                }
+                // Skip mirror_posture while the next life's refill is protected: live
+                // 2026-12-21 the host posture stayed 0 right after its own refill, and
+                // mirroring that value back would drop the client's bar to 0 again.
             } else if mirror_posture(cur.posture, target, cur.max, holding) {
                 add_posture(data, target - cur.posture, false);
                 after.posture = game::read::<i32>(data + DATA_POSTURE).unwrap_or(cur.posture);
@@ -541,8 +606,12 @@ impl Posture {
             } else if holding && target > cur.posture + mirror_threshold(cur.max) {
                 self.stats.holds += 1;
             }
-            if host_lives <= 0 {
+            if st.await_refill.is_some_and(|t| now.duration_since(t) >= REFILL_GRACE)
+                && !refill_active
+            {
                 st.await_refill = None;
+                st.refilled_at = None;
+                st.next_life_hit = false;
             }
         }
         st.prev = Some(after);
@@ -615,7 +684,10 @@ impl Posture {
             if max_hp > 0 {
                 set_hp(chr, max_hp);
             }
-            add_posture(data, s.max.max(0), false);
+            add_posture(data, (s.max - s.posture).max(0), false);
+            // The game's own get-up frame may wipe this write (live 2026-12-21 host stayed
+            // at posture 0 right after this line); host_send re-applies it while <= 0.
+            self.host_refill_hold.insert(id, Instant::now() + REFILL_HOLD);
             self.stats.refills += 1;
             log::line(&format!("posture: {id} gets up for its next life: hp {max_hp}, posture full"));
         }
@@ -633,6 +705,36 @@ impl Posture {
     /// those not at full posture, short of lives, or just changed.
     pub fn host_send(&mut self, net: &mut Net, enemies: &[(i32, Chr)], now: Instant) {
         self.stats_tick(now, true);
+        if !self.host_refill_hold.is_empty() {
+            let mut expired = Vec::new();
+            let mut redo = Vec::new();
+            for (&id, &until) in self.host_refill_hold.iter() {
+                if now >= until {
+                    expired.push(id);
+                    continue;
+                }
+                let Some(&(_, chr)) = enemies.iter().find(|(eid, _)| *eid == id) else { continue };
+                let Some(data) = data_of(chr) else { continue };
+                let Some(s) = read_seen(chr, data) else { continue };
+                let hp = game::read::<i32>(data + DATA_HP).unwrap_or(0);
+                if s.lives > 0 && hp > 1 && s.posture <= 0 {
+                    add_posture(data, s.max - s.posture, false);
+                    let after = game::read::<i32>(data + DATA_POSTURE).unwrap_or(s.posture);
+                    if after > s.posture {
+                        redo.push(format!(
+                            "posture: {id} next-life posture refill did not stick on host: {} -> {} (re-applied)",
+                            s.posture, after
+                        ));
+                    }
+                }
+            }
+            for id in expired {
+                self.host_refill_hold.remove(&id);
+            }
+            for m in redo {
+                self.log_n(m);
+            }
+        }
         if self.last_send.is_some_and(|t| now.duration_since(t) < HOST_SEND_EVERY) {
             return;
         }
@@ -819,18 +921,18 @@ mod tests {
 
     #[test]
     fn refill_posture_override_only_after_a_life_was_taken() {
-        // Our deathblow on a 2-life shared boss: the host's next-life refill overrides local 0.
-        assert!(allow_refill_posture(true, false, 1, 0, 1000, 1000));
-        // The host's deathblow took the life: its next-life refill overrides local 0 too.
-        assert!(allow_refill_posture(false, true, 1, 0, 1000, 1000));
-        // No life taken (ordinary local stagger / deathblow window): never override.
-        assert!(!allow_refill_posture(false, false, 2, 0, 1000, 1000));
-        // Final life (host lives 0): the death stays, never refill.
-        assert!(!allow_refill_posture(true, false, 0, 0, 1000, 1000));
-        // Host posture not full yet: wait for the refill state.
-        assert!(!allow_refill_posture(true, false, 1, 0, 0, 1000));
-        // Local posture is not 0: ordinary mirror rules apply.
-        assert!(!allow_refill_posture(true, false, 1, 300, 1000, 1000));
+        // Our deathblow / the host's deathblow left another life: refill local 0.
+        assert!(refill_posture_due(true, 1, 0, 0));
+        assert!(refill_posture_due(true, 1, -22, 0));
+        // Final life (host lives 0) or a guarded frame: never refill.
+        assert!(!refill_posture_due(true, 0, 0, 0));
+        assert!(!refill_posture_due(false, 1, 0, 0));
+        // This frame's drop was our own hit: a real break must stay broken.
+        assert!(!refill_posture_due(true, 1, 0, 36));
+        // Local posture is already above 0: no refill.
+        assert!(!refill_posture_due(true, 1, 300, 0));
+        // Host posture is deliberately NOT part of the decision: live 2026-12-21 the
+        // host refill was wiped to 0, so a full host state never arrived.
     }
 
     #[test]

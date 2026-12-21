@@ -192,6 +192,11 @@ struct BossShared {
     /// Client: last deathblow total sent, attempts, and when, so a lost report is repeated
     /// even when the body took no HP damage (`dealt_hp == 0`).
     deathblow_sent: HashMap<i32, (u16, u8, Instant)>,
+    /// Host: a body whose last life is gone (lives 0) but the game left it standing at
+    /// HP 1; after BOSS_FINAL_HP_GRACE host sets HP 0 so it can die (live 2026-12-21:
+    /// 1110801 stuck at HP 1 / lives 0 after our own last deathblow, host flaghold held
+    /// the client's 9303 and the fight froze).
+    final_hp_at: HashMap<i32, Instant>,
     /// Throttles.
     last_send: Option<Instant>,
     /// The body list was logged once (its entity ids identify the shared set).
@@ -210,6 +215,8 @@ const BOSS_HP_HOLD: Duration = Duration::from_millis(800);
 const BOSS_RESEND_EVERY: Duration = Duration::from_secs(2);
 /// Host: a friend deathblow report this soon after our own deathblow is the same life.
 const BOSS_OWN_DB_GRACE: Duration = Duration::from_millis(700);
+/// Host: a last-life body left standing at HP 1 for this long gets HP set to 0.
+const BOSS_FINAL_HP_GRACE: Duration = Duration::from_millis(600);
 
 #[derive(Default)]
 pub struct Enemies {
@@ -555,13 +562,57 @@ impl Enemies {
                     }
                 }
             }
+            // Last life taken by the friend: the client's own deathblow can report one HP
+            // short (local HP 1 / lives 0), leaving the host body at HP 1 with lives 0 so
+            // the boss never dies (live 2026-12-21 1400474). With lives 0 the game's HP
+            // setter allows 0, so finish it here.
+            if lives_before > 0 && lives_after == 0 {
+                let cur = chr.hp().unwrap_or(0);
+                if cur > 0 {
+                    if !crate::posture::set_hp(chr, 0) {
+                        chr.set_hp(0);
+                    }
+                    if self.boss_shared.logs < 40 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!(
+                            "boss-share: {id} last life taken by friend {}: HP still {cur} -> set 0 to finish it",
+                            from.slot()
+                        ));
+                    }
+                }
+            }
         }
 
         let mut states = Vec::with_capacity(list.len());
         for &(id, chr) in list {
             // A friend report above may have lowered the lives; record the final value
             // without treating it as our own deathblow.
-            self.boss_shared.last_lives.insert(id, crate::posture::lives(chr).unwrap_or(0));
+            let lives_now = crate::posture::lives(chr).unwrap_or(0);
+            self.boss_shared.last_lives.insert(id, lives_now);
+            let hp_now = chr.hp();
+            if lives_now <= 0 && hp_now.is_some_and(|h| h > 0 && h <= 1) {
+                // Our own last deathblow (or a report) left lives 0 but the game's deathblow
+                // hit left HP 1 (live 2026-12-21 1110801: own deathblow lives 1 -> 0, HP
+                // stayed 1; the boss then revived with lives 1 and the fight stuck). If the
+                // body is still at HP 1 after the grace, finish it with the HP setter.
+                let since = *self.boss_shared.final_hp_at.entry(id).or_insert(now);
+                if now.duration_since(since) >= BOSS_FINAL_HP_GRACE {
+                    self.boss_shared.final_hp_at.remove(&id);
+                    let before = hp_now.unwrap_or(1);
+                    if !crate::posture::set_hp(chr, 0) {
+                        chr.set_hp(0);
+                    }
+                    if self.boss_shared.logs < 40 {
+                        self.boss_shared.logs += 1;
+                        log::line(&format!(
+                            "boss-share: {id} last life gone (lives {lives_now}) but body stayed at HP {before} for {} ms: HP set to 0 on host",
+                            now.duration_since(since).as_millis()
+                        ));
+                    }
+                }
+            } else {
+                self.boss_shared.final_hp_at.remove(&id);
+            }
             if let Some(hp) = chr.hp() {
                 states.push(EnemyState {
                     id,
