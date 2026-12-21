@@ -2384,7 +2384,13 @@ impl BossRules {
             if hp < BOSS_HP_MIN {
                 continue;
             }
-            if !copy_on_body(hp, pos, &bodies) {
+            let watched_pos = self.copy_watch.iter().find(|&&(id, _)| id == e).map(|&(_, p)| p);
+            // Once a candidate was seen sitting on the active gauge body, keep watching it
+            // even after the two bodies walk apart: in the double-boss Butterfly phase 2 the
+            // copies fight different players and stay >5 m apart for the whole fight. A new
+            // candidate still has to start on the gauge body so dormant spare bodies at
+            // another spawn are ignored.
+            if watched_pos.is_none() && !copy_on_body(hp, pos, &bodies) {
                 continue;
             }
             // A dormant future-phase / spare body at the spawn point has lives 0 while the
@@ -2394,32 +2400,36 @@ impl BossRules {
             if lives <= 0 {
                 continue;
             }
+            let cur_hp = chr.hp().unwrap_or(hp);
             // A dormant spare body can also have lives > 0 (live 2026-12-17 20:13: 1110890
             // lives 2 / 2397 HP and 1110891 lives 1 / 3834 HP, both never moved or lost HP).
-            // Watch a full-HP candidate first and only learn it once it moves or loses HP.
-            let cur_hp = chr.hp().unwrap_or(hp);
-            let first_pos = match self.copy_watch.iter().find(|&&(id, _)| id == e).map(|&(_, p)| p) {
+            // Watch a dormant full-HP candidate first; an awake full-HP copy on the active
+            // body is the live double-boss partner and must be learned at once, so ownfill
+            // claims the host's copy before a client starts driving it (live 2026-12-21:
+            // Butterfly phase 2 1400132 stayed unwatched until the two copies met again
+            // 117 s later; host's forced takeover then froze both copies).
+            let first_pos = match watched_pos {
                 Some(p) => p,
                 None => {
+                    let dormant = self.p0_inactive_body(e, chr);
                     self.copy_watch.push((e, pos));
-                    if cur_hp < hp {
-                        pos
-                    } else {
+                    if cur_hp >= hp && dormant {
                         log::line(&format!(
                             "boss: entity {e} sits on a {} body at full HP {hp} (lives {lives}): watching before learning it as a stand-in",
                             enc.name
                         ));
                         continue;
                     }
+                    pos
                 }
             };
-            if !copy_takes_part(hp, cur_hp, first_pos, pos) {
+            if watched_pos.is_some() && !copy_takes_part(hp, cur_hp, first_pos, pos) {
                 continue;
             }
             if bosses::learn_stand_in(e, enc) {
                 self.pending_stand_ins.push((e, enc.entities.first().copied().unwrap_or(b.entity)));
                 log::line(&format!(
-                    "boss: entity {e} sits on a {} body (same max HP {hp}, lives {lives}, within {COPY_NEAR_M:.0} m): learned as a stand-in, it cannot end the fight",
+                    "boss: entity {e} sits on a {} body (same max HP {hp}, lives {lives}): learned as a stand-in, it cannot end the fight",
                     enc.name
                 ));
             }
@@ -2663,14 +2673,11 @@ impl BossRules {
                 self.vis_fix_logs += 1;
                 log::line(&format!("boss: restored Draw bit (+0x1A11|=0x08) for visible boss {ent}"));
             }
-            if let Some(u) = game::read::<u8>(chr.0 + 0x1F41)
-                && (u & 0x10) != 0
-                && game::write(chr.0 + 0x1F41, u & !0x10)
-                && self.vis_fix_logs < 40
-            {
-                self.vis_fix_logs += 1;
-                log::line(&format!("boss: cleared NoUpdate bit (+0x1F41&=!0x10) for boss {ent}"));
-            }
+            // NEVER clear `chr+0x1F41 & 0x10` (upstream's "NoUpdate") here: our own throw
+            // hold sets FreezeAi (`bossrules::throw` logs "frozen ... (FreezeAi)") to keep a
+            // shared boss body still during a client deathblow. Clearing it every 250 ms
+            // (v1.3.7.40/41, live 2026-12-21: 20 repeated clears on 1400473/1400474 during
+            // client throws) cancels our own freeze and can pull the body out of the throw.
             if game::read::<u8>(chr.0 + 0x1A10).is_some_and(|f| (f & 1) == 0)
                 && let Some(interval) = game::read::<i32>(chr.0 + 0x110)
                 && interval != 0
