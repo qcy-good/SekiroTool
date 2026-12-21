@@ -63,14 +63,13 @@ pub const EV_OBJACT: u8 = 45;
 /// Full party wipe (`a = 0`) or boss-fight wipe (`a = boss entity`): clear persisted boss HP
 /// and guard against pre-wipe state until everyone finishes reloading.
 pub const EV_WIPE: u8 = 46;
-/// Boss gauge name/entity sync: a = entity id, b = boss param id (npc_name_id).
+/// 48 is reserved: it was P0's EV_ENEMY_TARGET (removed in v1.3.7.43; the type-70 behavior
+/// packet slot translation in nsession already maps player targets atomically).
 pub const EV_BOSS_GAUGE: u8 = 47;
-/// Enemy player-target slot sync: a = enemy netId, b = session slot (0xFF = none).
-pub const EV_ENEMY_TARGET: u8 = 48;
 /// Stand-in learned on one machine (v1.3.7.8): `a` = copy entity, `b` = table boss entity.
 /// Both machines must know a `双倍敌人` copy is a shared boss body: live 2026-12-18 17:27,
 /// only the client learned 1400474; the host kept treating it as an ordinary enemy.
-/// Moved from 47 to 49 in P0 (upstream reserves 47 = EV_BOSS_GAUGE, 48 = EV_ENEMY_TARGET).
+/// Moved from 47 to 49 in P0 (upstream reserves 47 = EV_BOSS_GAUGE, 48 = reserved).
 pub const EV_STAND_IN: u8 = 49;
 /// Bulk from the killer of a boss: the item lots the fight gave it (bossrules.rs).
 pub const BULK_BOSS_REWARD: u8 = 6;
@@ -1005,14 +1004,6 @@ impl World {
                     if is_host {
                         for p in peers.iter().map(|p| p.id).filter(|&p| p != from) {
                             net.send_event_to(Dest::Peer(p), EV_BOSS_GAUGE, a, b);
-                        }
-                    }
-                }
-                EV_ENEMY_TARGET => {
-                    crate::nsession::on_enemy_target_event(a as u16, b as u8);
-                    if is_host {
-                        for p in peers.iter().map(|p| p.id).filter(|&p| p != from) {
-                            net.send_event_to(Dest::Peer(p), EV_ENEMY_TARGET, a, b);
                         }
                     }
                 }
