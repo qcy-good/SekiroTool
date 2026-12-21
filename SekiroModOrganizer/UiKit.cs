@@ -1,7 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace SekiroModOrganizer
@@ -704,6 +709,161 @@ namespace SekiroModOrganizer
         public override Color SeparatorLight { get { return Color.White; } }
     }
 
+    // 直接读当前用户回收站里的 $I 元数据 / $R 数据文件：
+    //   - 不走 Shell.Application 的 Verbs().DoIt()：它依赖 UI/消息泵，放后台线程会卡住，逐项 COM 调用也慢
+    //   - $I 格式：版本(8) + 原始大小(8) + 删除时间(8) + 原始路径（v1 固定 520 字节 UTF-16；v2 长度4字节 + UTF-16 字符）
+    public class RecycleEntry
+    {
+        public string InfoPath;
+        public string DataPath;
+        public string OriginalPath;
+        public DateTime DeletedAt;
+
+        public bool HasData
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(DataPath)) return false;
+                return File.Exists(DataPath) || Directory.Exists(DataPath);
+            }
+        }
+    }
+
+    static class RecycleStore
+    {
+        static string OwnRecycleDir(string driveRoot)
+        {
+            try
+            {
+                string root = Path.GetPathRoot(Path.GetFullPath(driveRoot));
+                if (string.IsNullOrEmpty(root)) return null;
+                string sid = WindowsIdentity.GetCurrent().User.Value;
+                return Path.Combine(Path.Combine(root, "$Recycle.Bin"), sid);
+            }
+            catch { return null; }
+        }
+
+        static bool ReadOriginalPath(string infoPath, out string originalPath)
+        {
+            originalPath = null;
+            try
+            {
+                byte[] b = File.ReadAllBytes(infoPath);
+                if (b.Length < 28) return false;
+                long ver = BitConverter.ToInt64(b, 0);
+                string p;
+                if (ver == 2)
+                {
+                    int chars = BitConverter.ToInt32(b, 24);
+                    int maxChars = (b.Length - 28) / 2;
+                    if (chars <= 0 || maxChars <= 0) return false;
+                    if (chars > maxChars) chars = maxChars;
+                    p = Encoding.Unicode.GetString(b, 28, chars * 2);
+                }
+                else if (ver == 1)
+                {
+                    int maxBytes = Math.Min(520, b.Length - 24);
+                    if (maxBytes <= 0) return false;
+                    p = Encoding.Unicode.GetString(b, 24, maxBytes);
+                    int z = p.IndexOf('\0');
+                    if (z >= 0) p = p.Substring(0, z);
+                }
+                else return false;
+                p = p.TrimEnd('\0');
+                if (p.Length == 0) return false;
+                originalPath = p.TrimEnd('\\');
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // 列出某个盘符下当前用户回收站里的条目（按删除/写入时间倒序；读不了的条目跳过）
+        public static List<RecycleEntry> ListForDrive(string driveRoot)
+        {
+            List<RecycleEntry> res = new List<RecycleEntry>();
+            try
+            {
+                string dir = OwnRecycleDir(driveRoot);
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return res;
+                foreach (string info in Directory.GetFiles(dir, "$I*"))
+                {
+                    string name = Path.GetFileName(info);
+                    if (name.Length < 3) continue;
+                    string orig;
+                    if (!ReadOriginalPath(info, out orig)) continue;
+                    RecycleEntry e = new RecycleEntry();
+                    e.InfoPath = info;
+                    e.DataPath = Path.Combine(dir, "$R" + name.Substring(2));
+                    e.OriginalPath = orig;
+                    try { e.DeletedAt = File.GetLastWriteTimeUtc(info); }
+                    catch { e.DeletedAt = DateTime.MinValue; }
+                    res.Add(e);
+                }
+            }
+            catch { }
+            res.Sort(delegate(RecycleEntry a, RecycleEntry b) { return b.DeletedAt.CompareTo(a.DeletedAt); });
+            return res;
+        }
+
+        public static bool Restore(string originalPath)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(originalPath)) return false;
+                string want = originalPath.TrimEnd('\\');
+                if (want.Length == 0) return false;
+                if (File.Exists(want) || Directory.Exists(want)) return false;
+                string drive = Path.GetPathRoot(want);
+                if (string.IsNullOrEmpty(drive)) return false;
+                foreach (RecycleEntry e in ListForDrive(drive))
+                {
+                    if (!string.Equals(e.OriginalPath.TrimEnd('\\'), want, StringComparison.OrdinalIgnoreCase)) continue;
+                    bool isDir = Directory.Exists(e.DataPath);
+                    bool isFile = File.Exists(e.DataPath);
+                    if (!isDir && !isFile) continue;
+                    string parent = Path.GetDirectoryName(want);
+                    if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+                        Directory.CreateDirectory(parent);
+                    if (isDir) Directory.Move(e.DataPath, want);
+                    else File.Move(e.DataPath, want);
+                    try { File.Delete(e.InfoPath); } catch { }
+                    return File.Exists(want) || Directory.Exists(want);
+                }
+            }
+            catch { }
+            return false;
+        }
+    }
+
+    // 后台线程跑可能耗时的文件/系统操作，完成后回 UI 线程执行回调；
+    // 每类操作在界面侧另加忙碌标记防重复触发。
+    static class UiTask
+    {
+        public static void Run(Action work)
+        {
+            if (work == null) return;
+            ThreadPool.QueueUserWorkItem(delegate(object state)
+            {
+                try { work(); }
+                catch { }
+            });
+        }
+
+        public static void Post(Control owner, Action work)
+        {
+            if (owner == null || owner.IsDisposed || work == null) return;
+            try
+            {
+                if (owner.IsHandleCreated)
+                    owner.BeginInvoke((MethodInvoker)delegate
+                    {
+                        if (!owner.IsDisposed) work();
+                    });
+            }
+            catch { }
+        }
+    }
+
     // 单实例唤醒 + 回收站 需要的 Win32 调用
     static class Native
     {
@@ -752,87 +912,10 @@ namespace SekiroModOrganizer
         }
 
         // ---------- 从回收站还原 ----------
-        // 回收站条目的还原动词在中文系统叫「还原(&E)」不是「还原」：把 Verbs() 列出来，
-        // 按名字里含"还原"/"Restore"挑一个执行；找不到再兜底 InvokeVerb("&Restore")。
+        // 直接按 $I 元数据找到原路径、把 $R 数据移回原位并删掉 $I，不调用 Shell 的还原动词（后台调用会卡住）
         public static bool RestoreFromRecycleBin(string originalPath)
         {
-            if (string.IsNullOrEmpty(originalPath)) return false;
-            try
-            {
-                Type shellType = Type.GetTypeFromProgID("Shell.Application");
-                if (shellType == null) return false;
-                object shell = Activator.CreateInstance(shellType);
-                object bin = shellType.InvokeMember("Namespace",
-                    System.Reflection.BindingFlags.InvokeMethod, null, shell, new object[] { 10 });
-                if (bin == null) return false;
-
-                object items = bin.GetType().InvokeMember("Items",
-                    System.Reflection.BindingFlags.InvokeMethod, null, bin, null);
-                if (items == null) return false;
-
-                int count = (int)items.GetType().InvokeMember("Count",
-                    System.Reflection.BindingFlags.GetProperty, null, items, null);
-
-                string want = originalPath.TrimEnd('\\');
-                string wantName = System.IO.Path.GetFileName(want);
-                string wantDir = System.IO.Path.GetDirectoryName(want);
-
-                for (int i = 0; i < count; i++)
-                {
-                    object item = items.GetType().InvokeMember("Item",
-                        System.Reflection.BindingFlags.InvokeMethod, null, items, new object[] { i });
-                    if (item == null) continue;
-
-                    // 0 = 名称, 1 = 原位置
-                    string name = (string)bin.GetType().InvokeMember("GetDetailsOf",
-                        System.Reflection.BindingFlags.InvokeMethod, null, bin, new object[] { item, 0 });
-                    string loc = (string)bin.GetType().InvokeMember("GetDetailsOf",
-                        System.Reflection.BindingFlags.InvokeMethod, null, bin, new object[] { item, 1 });
-                    if (name == null) continue;
-                    if (!string.Equals(name, wantName, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (loc != null && !string.Equals(loc.TrimEnd('\\'), wantDir, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    object verbs = item.GetType().InvokeMember("Verbs",
-                        System.Reflection.BindingFlags.InvokeMethod, null, item, null);
-                    bool done = false;
-                    if (verbs != null)
-                    {
-                        int vc = (int)verbs.GetType().InvokeMember("Count",
-                            System.Reflection.BindingFlags.GetProperty, null, verbs, null);
-                        for (int v = 0; v < vc; v++)
-                        {
-                            object verb = verbs.GetType().InvokeMember("Item",
-                                System.Reflection.BindingFlags.InvokeMethod, null, verbs, new object[] { v });
-                            if (verb == null) continue;
-                            string vn = (string)verb.GetType().InvokeMember("Name",
-                                System.Reflection.BindingFlags.GetProperty, null, verb, null);
-                            if (vn == null) continue;
-                            if (vn.IndexOf("还原", StringComparison.Ordinal) < 0 &&
-                                vn.IndexOf("Restore", StringComparison.OrdinalIgnoreCase) < 0) continue;
-
-                            verb.GetType().InvokeMember("DoIt",
-                                System.Reflection.BindingFlags.InvokeMethod, null, verb, null);
-                            done = true;
-                            break;
-                        }
-                    }
-                    if (!done)
-                    {
-                        item.GetType().InvokeMember("InvokeVerb",
-                            System.Reflection.BindingFlags.InvokeMethod, null, item, new object[] { "&Restore" });
-                    }
-
-                    // 等文件系统落盘（回收站还原是异步的）
-                    for (int wait = 0; wait < 40; wait++)
-                    {
-                        System.Threading.Thread.Sleep(100);
-                        if (System.IO.File.Exists(want) || System.IO.Directory.Exists(want)) return true;
-                    }
-                    return System.IO.File.Exists(want) || System.IO.Directory.Exists(want);
-                }
-            }
-            catch { }
-            return false;
+            return RecycleStore.Restore(originalPath);
         }
     }
 }

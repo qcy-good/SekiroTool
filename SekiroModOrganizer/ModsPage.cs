@@ -18,6 +18,7 @@ namespace SekiroModOrganizer
         private string _profilePath;
         private string[] _lines = new string[0];
         private List<ModEntry> _entries = new List<ModEntry>();
+        private bool _restoreBusy;   // 后台从回收站还原进行中
 
         private ModListView _list;
         private UiInput _search;
@@ -586,10 +587,11 @@ namespace SekiroModOrganizer
                 : "已从清单移除：" + title);
         }
 
-        // 从最近删除往回找一条还能还原的，还原文件 + 加回清单
+        // 从最近删除往回找一条还能还原的，后台从回收站还原文件，回到 UI 线程再补清单
         void RestoreLastDeleted()
         {
             if (_profilePath == null) return;
+            if (_restoreBusy) { Say("正在从回收站还原，请稍候…"); return; }
             string logPath = ModOps.DeletedLogPath();
             if (!File.Exists(logPath)) { Say("还没有删除记录"); return; }
 
@@ -609,45 +611,86 @@ namespace SekiroModOrganizer
                     "\n会从回收站还原并重新加入清单。", "还原", false))
                 { Say("已取消还原"); return; }
 
-                if (!Native.RestoreFromRecycleBin(full))
+                string capLog = logPath;
+                string capLine = all[i];
+                string capSection = section;
+                string capRel = rel;
+                string capFull = full;
+                string capTitle = title;
+                _restoreBusy = true;
+                Say("正在从回收站还原：" + capTitle + "…");
+                UiTask.Run(delegate
                 {
-                    UiDialog.Error(FindForm(), "还原失败", "可能回收站已清空或文件被占用。\n原路径：\n" + full);
-                    return;
-                }
-
-                // 文件回来了，补清单条目
-                NewEntry n = ModOps.NewEntryOf(section, rel, Path.GetFileNameWithoutExtension(rel), title, _entries);
-                try
-                {
-                    string baseDir = Path.GetDirectoryName(_profilePath);
-                    string restoredFile = Path.Combine(baseDir, rel.Replace('/', '\\').TrimStart('\\'));
-                    n.Initializer = ModOps.InitializerFor(restoredFile);
-                }
-                catch { }
-                List<NewEntry> one = new List<NewEntry>();
-                one.Add(n);
-                try
-                {
-                    _lines = ProfileStore.WriteNewBlocks(_profilePath, _lines, one, -1);
-                }
-                catch (Exception ex)
-                {
-                    UiDialog.Error(FindForm(), "还原失败", "文件已从回收站还原，但写入清单失败：" + ex.Message);
-                    Reload();
-                    return;
-                }
-
-                // 这条记录用掉了，从文件里删掉
-                List<string> keep = new List<string>();
-                for (int k = 0; k < all.Length; k++) if (k != i) keep.Add(all[k]);
-                try { File.WriteAllLines(logPath, keep.ToArray(), new UTF8Encoding(false)); } catch { }
-
-                Reload();
-                Say("已还原：" + title);
+                    bool ok = false;
+                    try { ok = Native.RestoreFromRecycleBin(capFull); } catch { }
+                    UiTask.Post(this, delegate
+                    {
+                        _restoreBusy = false;
+                        if (IsDisposed) return;
+                        if (!ok)
+                        {
+                            UiDialog.Error(FindForm(), "还原失败",
+                                "可能回收站已清空或文件被占用。\n原路径：\n" + capFull);
+                            return;
+                        }
+                        FinishRestoreLastDeleted(capLog, capLine, capSection, capRel, capTitle);
+                    });
+                });
                 return;
             }
 
             Say("删除记录里没有可还原的条目（都已还原或回收站已清空）");
+        }
+
+        void FinishRestoreLastDeleted(string logPath, string logLine,
+            string section, string rel, string title)
+        {
+            if (_profilePath == null) return;
+
+            // 文件回来了，补清单条目
+            NewEntry n = ModOps.NewEntryOf(section, rel, Path.GetFileNameWithoutExtension(rel), title, _entries);
+            try
+            {
+                string baseDir = Path.GetDirectoryName(_profilePath);
+                string restoredFile = Path.Combine(baseDir, rel.Replace('/', '\\').TrimStart('\\'));
+                n.Initializer = ModOps.InitializerFor(restoredFile);
+            }
+            catch { }
+            List<NewEntry> one = new List<NewEntry>();
+            one.Add(n);
+            try
+            {
+                _lines = ProfileStore.WriteNewBlocks(_profilePath, _lines, one, -1);
+            }
+            catch (Exception ex)
+            {
+                UiDialog.Error(FindForm(), "还原失败", "文件已从回收站还原，但写入清单失败：" + ex.Message);
+                Reload();
+                return;
+            }
+
+            // 这条记录用掉了，从文件里删掉（后台期间记录文件可能被别的删除追加过，重新读一遍再按原行匹配）
+            try
+            {
+                string[] all = File.ReadAllLines(logPath, Encoding.UTF8);
+                List<string> keep = new List<string>();
+                bool removed = false;
+                for (int k = 0; k < all.Length; k++)
+                {
+                    if (!removed && string.Equals(all[k], logLine, StringComparison.Ordinal))
+                    {
+                        removed = true;
+                        continue;
+                    }
+                    keep.Add(all[k]);
+                }
+                if (removed)
+                    File.WriteAllLines(logPath, keep.ToArray(), new UTF8Encoding(false));
+            }
+            catch { }
+
+            Reload();
+            Say("已还原：" + title);
         }
 
         // ---------- 启动游戏（逻辑与轮询在 ShellForm 共用的 GameLauncher 里，两页按钮状态自动同步） ----------

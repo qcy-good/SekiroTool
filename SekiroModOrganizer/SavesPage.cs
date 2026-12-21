@@ -37,6 +37,7 @@ namespace SekiroModOrganizer
         private string _wantSelectDir; // 下一次刷新后希望选中的快照目录
         private DateTime _lastLoad = DateTime.MinValue;
         private bool _firstScanApplied;
+        private bool _recycleBusy;    // 后台查找/还原回收站进行中（防重复触发）
 
         // 两页共用的「启动游戏」与游戏状态轮询（由 ShellForm 创建）
         private GameLauncher _game;
@@ -255,7 +256,7 @@ namespace SekiroModOrganizer
                 miNote.Enabled = has && !live;
                 miOpen.Enabled = has;
                 miDel.Enabled = has && !live;
-                miRevert.Enabled = true;   // 全局项：空白处右键也能还原
+                miRevert.Enabled = !_recycleBusy;   // 全局项：空白处右键也能还原；后台找回收站时先禁用
             };
             _list.ContextMenuStrip = menu;
         }
@@ -347,6 +348,7 @@ namespace SekiroModOrganizer
             {
                 _warn.ForeColor = Color.FromArgb(180, 40, 40);
                 _warn.Text = "⚠ 扫描存档失败：" + err;
+                if (SaveStore.GameRunning()) SetGameRunningHint(true);
                 _busy = false;
                 return;
             }
@@ -426,7 +428,7 @@ namespace SekiroModOrganizer
                 else who = "主线与联机档不是同一次备份的";
                 _warn.Text = "⚠ " + who + " · " + stat;
             }
-            if (SaveStore.GameRunning()) _warn.Text += "　⚠ 游戏运行中";
+            if (SaveStore.GameRunning()) SetGameRunningHint(true);
             _lastLoad = DateTime.Now;
 
             // 首次扫描完成：如果开了自动备份，打开工具时自动存一份
@@ -578,32 +580,64 @@ namespace SekiroModOrganizer
             }
         }
 
+        // 回收站只读当前用户 $I 元数据（不再走 Shell.Application 逐项 COM），且查找与还原都放后台线程，界面不卡
         void RestoreFromRecycleBinDialog()
         {
-            List<string> found = SaveStore.ListRecycledSnapshots(_libRoot);
-            if (found.Count == 0)
+            if (_recycleBusy) { Say("正在处理回收站，请稍候…"); return; }
+            string lib = string.IsNullOrEmpty(_libRoot) ? SaveStore.ResolveLibRoot(_settings) : _libRoot;
+            _recycleBusy = true;
+            Say("正在查找回收站…");
+            UiTask.Run(delegate
             {
-                Say("回收站里没有找到快照文件夹（可能已清空，或不在回收站里）");
-                return;
-            }
-            using (RecyclePickDialog dlg = new RecyclePickDialog(found))
+                List<string> found = new List<string>();
+                try { found = SaveStore.ListRecycledSnapshots(lib); } catch { }
+                UiTask.Post(this, delegate
+                {
+                    _recycleBusy = false;
+                    if (IsDisposed) return;
+                    if (found == null || found.Count == 0)
+                    {
+                        Say("回收站里没有找到快照文件夹（可能已清空，或不在回收站里）");
+                        return;
+                    }
+                    using (RecyclePickDialog dlg = new RecyclePickDialog(found))
+                    {
+                        Form owner = FindForm();
+                        UiDialog.PlaceCentered(dlg, owner);
+                        if (dlg.ShowDialog(owner) != DialogResult.OK) return;
+                        string orig = dlg.Picked;
+                        if (orig == null) return;
+                        RestoreChosenSnapshot(orig);
+                    }
+                });
+            });
+        }
+
+        void RestoreChosenSnapshot(string orig)
+        {
+            if (_recycleBusy) return;
+            _recycleBusy = true;
+            string name = Path.GetFileName(orig.TrimEnd('\\'));
+            Say("正在从回收站还原：" + name + "…");
+            UiTask.Run(delegate
             {
-                Form owner = FindForm();
-                UiDialog.PlaceCentered(dlg, owner);
-                if (dlg.ShowDialog(owner) != DialogResult.OK) return;
-                string orig = dlg.Picked;
-                if (orig == null) return;
-                string name = Path.GetFileName(orig.TrimEnd('\\'));
-                if (Native.RestoreFromRecycleBin(orig))
+                bool ok = false;
+                try { ok = Native.RestoreFromRecycleBin(orig); } catch { }
+                UiTask.Post(this, delegate
                 {
-                    Reload();
-                    Say("已从回收站还原：" + name + "（若不在列表里点「刷新」）");
-                }
-                else
-                {
-                    Say("还原失败：可能已清空回收站，或原位置不可写");
-                }
-            }
+                    _recycleBusy = false;
+                    if (IsDisposed) return;
+                    if (ok)
+                    {
+                        Reload();
+                        Say("已从回收站还原：" + name + "（若不在列表里点「刷新」）");
+                    }
+                    else
+                    {
+                        Say("还原失败：可能已清空回收站，或原位置不可写");
+                    }
+                });
+            });
         }
 
         // ---------- 改备注 / 排序 ----------
@@ -640,9 +674,21 @@ namespace SekiroModOrganizer
         {
             _game = launcher;
             launcher.StateChanged += delegate(bool locked) { GameLauncher.StyleLaunchButton(_launch, locked); };
-            launcher.GameStarted += delegate { Reload(); };        // 让"⚠ 游戏运行中"当场出现，不用等切窗口
-            launcher.GameExited += delegate { OnGameExited(); };  // 退出后收档（等 2 秒再读，别读到写了一半的档）
+            // 游戏启动瞬间只改「游戏运行中」提示，不再全量扫描存档库/算哈希，避免和游戏加载抢磁盘；
+            // 退出后仍由 OnGameExited 等 2 秒收档并刷新；切到存档页或切回窗口照常刷新。
+            launcher.GameStarted += delegate { SetGameRunningHint(true); };
+            launcher.GameExited += delegate { SetGameRunningHint(false); OnGameExited(); };
             GameLauncher.StyleLaunchButton(_launch, launcher.Locked);
+        }
+
+        // 只更新顶部提示里的「⚠ 游戏运行中」，不动列表和哈希
+        void SetGameRunningHint(bool on)
+        {
+            if (_warn == null || _warn.IsDisposed) return;
+            const string tag = "⚠ 游戏运行中";
+            string cur = _warn.Text ?? "";
+            string clean = cur.Replace("　" + tag, "").Replace(tag, "").TrimEnd('　', ' ');
+            _warn.Text = on ? (clean.Length == 0 ? tag : clean + "　" + tag) : clean;
         }
 
         // ---------- 退出游戏后的收档（延时 + 读不到哈希时重试） ----------
@@ -715,6 +761,7 @@ namespace SekiroModOrganizer
         void OnOwnerActivated(object sender, EventArgs e)
         {
             if (!Visible) return;
+            if (_collectTimer != null && _collectTimer.Enabled) return;  // 退出收档的 2 秒等待里不提前刷
             if ((DateTime.Now - _lastLoad).TotalSeconds < 2) return;
             Reload();
         }
