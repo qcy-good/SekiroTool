@@ -9,7 +9,7 @@ namespace SekiroModOrganizer
     // 位置：%LOCALAPPDATA%\SekiroTool\SekiroModOrganizer\设置.ini（UTF-8 无 BOM，LF 行尾）。
     public class AppSettings
     {
-        public const string Version = "1.2";
+        public const string Version = "1.3";
 
         // 统一窗口尺寸（默认 1000x640；最小 880x560 在 ShellForm 里管）
         public int Width = 1000;

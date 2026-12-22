@@ -16,6 +16,15 @@ namespace SekiroModOrganizer
         public string Initializer; // 非空时写进清单：initializer = { function = "..." }
     }
 
+    // 删除记录里的单个条目元数据（整文件夹删除时可能有多条，还原时一起写回清单）
+    public class DeletedItemInfo
+    {
+        public string Section;
+        public string Rel;
+        public string Title;
+        public string Id;
+    }
+
     // 模组页的纯逻辑操作（从原启动器迁过来，口径不变）。
     // 弹窗一律由调用方用回调注入，方便单独测试 / 以后复用。
     public static class ModOps
@@ -215,7 +224,8 @@ namespace SekiroModOrganizer
             return cand;
         }
 
-        // 同一次拖进来的多个 dll 会各发一个 id，这里统一去重（清单里已有 + 本次新加）
+        // 同一次拖进来的多个 dll 会各发一个 id，这里统一去重（清单里已有 + 本次新加）。
+        // natives 不用 id（me3 的 Native 没有这个字段），只给 packages 去重。
         public static void DedupeIds(List<NewEntry> adds, List<ModEntry> entries)
         {
             HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -223,6 +233,8 @@ namespace SekiroModOrganizer
             for (int i = 0; i < adds.Count; i++)
             {
                 NewEntry a = adds[i];
+                if (string.Equals(a.Section, "natives", StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrEmpty(a.Id)) continue;
                 string baseId = a.Id;
                 int n = 2;
                 while (used.Contains(a.Id)) { a.Id = baseId + "-" + n; n++; }
@@ -248,7 +260,8 @@ namespace SekiroModOrganizer
             NewEntry n = new NewEntry();
             n.Section = section;
             n.Path = relPath;
-            n.Id = UniqueId(nameForId, entries);
+            // natives 在 me3 里没有 id；packages 仍用 id 作为唯一键
+            n.Id = string.Equals(section, "natives", StringComparison.OrdinalIgnoreCase) ? "" : UniqueId(nameForId, entries);
             n.Title = title;
             return n;
         }
@@ -321,12 +334,12 @@ namespace SekiroModOrganizer
                             if (knownFull.Contains(relFile)) continue;   // 这个 dll 已经在清单里
 
                             NewEntry n = new NewEntry();
-                                n.Section = "natives";
-                                n.Title = name + " · " + fileName;
-                                n.Path = section + "/" + name + "/" + fileName;
-                                n.Id = UniqueId(name + "-" + Path.GetFileNameWithoutExtension(lib), entries);
-                                n.Initializer = InitializerFor(lib);
-                                found.Add(n);
+                            n.Section = "natives";
+                            // 新添加的 natives 标题统一用文件夹名；具体 DLL 文件名在副标题路径里
+                            n.Title = name;
+                            n.Path = section + "/" + name + "/" + fileName;
+                            n.Initializer = InitializerFor(lib);
+                            found.Add(n);
                         }
                     }
                 }
@@ -425,8 +438,8 @@ namespace SekiroModOrganizer
                         KindOf(destDir, out got);
                         foreach (string dll in got)
                         {
-                            string title = got.Count > 1 ? label + " · " + Path.GetFileNameWithoutExtension(dll) : label;
-                            NewEntry n = NewEntryOf("natives", "natives/" + label + "/" + Path.GetFileName(dll), label, title, new List<ModEntry>());
+                            // natives 标题统一用文件夹名，具体 DLL 文件名在副标题路径里
+                            NewEntry n = NewEntryOf("natives", "natives/" + label + "/" + Path.GetFileName(dll), label, label, new List<ModEntry>());
                             n.Initializer = InitializerFor(dll);
                             res.Adds.Add(n);
                         }
@@ -447,7 +460,8 @@ namespace SekiroModOrganizer
 
         // ---------- 改名 ----------
 
-        // 改名：只改清单显示（注释）、id、以及可选的磁盘文件夹名。
+        // 改名：只改清单显示（注释）、id（仅 packages）、以及可选的磁盘文件夹名。
+        // natives 没有 me3 id；旧清单里已有的 id 行保持原样不动。
         // 成功返回 null 并把写回结果交给调用方重新读取；失败返回给用户看的提示（此时清单未改动，
         // 除非写清单那一步才失败——那时文件夹已经改完，提示里会说明）。
         public static string Rename(string profilePath, string[] lines, ModEntry e, List<ModEntry> all,
@@ -459,8 +473,9 @@ namespace SekiroModOrganizer
             newFolder = (newFolder ?? "").Trim();
             string oldTitle = e.Title == null ? "" : e.Title;
             string oldId = e.Id == null ? "" : e.Id;
+            bool isNative = string.Equals(e.Section, "natives", StringComparison.OrdinalIgnoreCase);
             if (newTitle.Length == 0) return "标题不能为空，已取消";
-            if (newId.Length == 0) return "id 不能为空，已取消";
+            if (!isNative && newId.Length == 0) return "id 不能为空，已取消";
 
             string baseDir = Path.GetDirectoryName(profilePath);
             string rel = e.Path == null ? "" : e.Path.Replace('/', '\\');
@@ -469,7 +484,7 @@ namespace SekiroModOrganizer
             bool doFolder = renameFolder && newFolder.Length > 0 && newFolder != oldFolder;
 
             // id 重复会静默吞掉条目（me3 用 IndexMap 按 id 收集），必须先拦
-            if (!string.Equals(newId, oldId, StringComparison.Ordinal))
+            if (!isNative && !string.Equals(newId, oldId, StringComparison.Ordinal))
             {
                 foreach (ModEntry o in all)
                 {
@@ -502,7 +517,7 @@ namespace SekiroModOrganizer
                 }
             }
 
-            // 改清单：标题行、id 行、path 行
+            // 改清单：标题行、id 行（仅 packages；natives 旧 id 保持不动）、path 行
             List<string> copy = new List<string>(lines);
             int titleLine = -1;
             for (int i = e.BlockStart; i <= e.BlockEnd && i < copy.Count; i++)
@@ -519,7 +534,7 @@ namespace SekiroModOrganizer
             for (int i = e.BlockStart; i <= scanTo; i++)
             {
                 string t = copy[i].Trim();
-                if (t.StartsWith("id"))
+                if (!isNative && t.StartsWith("id"))
                     copy[i] = "id = \"" + EscapeDouble(newId) + "\"";
                 else if (t.StartsWith("path") && newRel != rel)
                     copy[i] = "path = '" + EscapeSingle(newRel.Replace('\\', '/')) + "'";
@@ -536,7 +551,7 @@ namespace SekiroModOrganizer
 
             List<string> done = new List<string>();
             if (newTitle != oldTitle) done.Add("标题");
-            if (newId != oldId) done.Add("id");
+            if (!isNative && newId != oldId) done.Add("id");
             if (doFolder) done.Add("文件夹");
             doneText = done.Count == 0 ? "无变化" : string.Join("、", done.ToArray());
             return null;
@@ -545,13 +560,26 @@ namespace SekiroModOrganizer
         // ---------- 删除记录（供「还原删除」用） ----------
 
         // 删除记录存在合并后的设置目录：%LOCALAPPDATA%\SekiroTool\SekiroModOrganizer\删除记录.txt
-        // 每行：时间|section|相对路径|绝对路径|标题。最多留 20 条。
+        // 每行：时间|section|相对路径|绝对路径|标题[|额外条目 Base64]（最多留 20 条）。
+        // 第 6 段记录被一起摘掉的所有条目元数据（整文件夹删除时可能有多条）；旧 5 段记录仍可读取。
         public static string DeletedLogPath()
         {
             return Path.Combine(AppSettings.SettingsDir(), "删除记录.txt");
         }
 
         public static void RememberDeleted(string title, string section, string rel, string full)
+        {
+            List<DeletedItemInfo> one = new List<DeletedItemInfo>();
+            DeletedItemInfo it = new DeletedItemInfo();
+            it.Section = section;
+            it.Rel = rel;
+            it.Title = title;
+            it.Id = "";
+            one.Add(it);
+            RememberDeleted(title, section, rel, full, one);
+        }
+
+        public static void RememberDeleted(string title, string section, string rel, string full, List<DeletedItemInfo> items)
         {
             try
             {
@@ -570,11 +598,51 @@ namespace SekiroModOrganizer
                     }
                     catch { }
                 }
-                keep.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "|" + section + "|" + rel + "|" + full + "|" + title);
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "|" + section + "|" + rel + "|" + full + "|" + title;
+                string extra = EncodeDeletedItems(items);
+                if (extra.Length > 0) line += "|" + extra;
+                keep.Add(line);
                 while (keep.Count > 20) keep.RemoveAt(0);
                 File.WriteAllLines(logPath, keep.ToArray(), new UTF8Encoding(false));
             }
             catch { }   // 记不上不影响删除本身
+        }
+
+        // 每条条目编码为 Base64(section \t rel \t title \t id)，再用逗号拼起来；
+        // Base64 不带 | 和逗号，塞进删除记录的追加字段不会破坏原有分列。
+        public static string EncodeDeletedItems(List<DeletedItemInfo> items)
+        {
+            if (items == null || items.Count == 0) return "";
+            List<string> parts = new List<string>();
+            foreach (DeletedItemInfo it in items)
+            {
+                string raw = (it.Section ?? "") + "\t" + (it.Rel ?? "") + "\t" + (it.Title ?? "") + "\t" + (it.Id ?? "");
+                parts.Add(Convert.ToBase64String(Encoding.UTF8.GetBytes(raw)));
+            }
+            return string.Join(",", parts.ToArray());
+        }
+
+        public static List<DeletedItemInfo> DecodeDeletedItems(string extra)
+        {
+            List<DeletedItemInfo> res = new List<DeletedItemInfo>();
+            if (string.IsNullOrEmpty(extra)) return res;
+            foreach (string p in extra.Split(new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    string raw = Encoding.UTF8.GetString(Convert.FromBase64String(p));
+                    string[] a = raw.Split(new char[] { '\t' });
+                    if (a.Length < 4) continue;
+                    DeletedItemInfo it = new DeletedItemInfo();
+                    it.Section = a[0];
+                    it.Rel = a[1];
+                    it.Title = a.Length > 4 ? string.Join("\t", a, 2, a.Length - 3) : a[2];
+                    it.Id = a[a.Length - 1];
+                    res.Add(it);
+                }
+                catch { }
+            }
+            return res;
         }
     }
 }

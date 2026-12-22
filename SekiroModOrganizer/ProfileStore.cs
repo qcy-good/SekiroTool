@@ -226,7 +226,8 @@ namespace SekiroModOrganizer
 
         // 往清单里补新块（原启动器 WriteNewBlocks 迁过来，口径不变）。
         // adds 里的条目按顺序插到 at 指向的条目之前（at = -1 表示追加到本区段末尾）。
-        // 与手写清单同款：enabled → id → path，路径统一用正斜杠（/）。
+        // 手写清单同款：enabled → id（仅 packages）→ path，路径统一用正斜杠（/）；
+        // natives 不写 id（me3 的 Native 没有 id 字段），旧 natives 条目已有的 id 行保持原样。
         public static string[] WriteNewBlocks(string path, string[] lines, List<NewEntry> adds, int at)
         {
             string baseDir = Path.GetDirectoryName(path);
@@ -241,7 +242,8 @@ namespace SekiroModOrganizer
                 blk.Add("# " + a.Title);
                 blk.Add(a.Section == "natives" ? "[[natives]]" : "[[packages]]");
                 blk.Add("enabled = true");
-                blk.Add("id = \"" + ModOps.EscapeDouble(a.Id) + "\"");
+                if (!string.IsNullOrEmpty(a.Id))
+                    blk.Add("id = \"" + ModOps.EscapeDouble(a.Id) + "\"");
                 blk.Add("path = '" + ModOps.EscapeSingle((a.Path ?? "").Replace('\\', '/')) + "'");
                 if (!string.IsNullOrEmpty(a.Initializer))
                     blk.Add("initializer = { function = \"" + ModOps.EscapeDouble(a.Initializer) + "\" }");
