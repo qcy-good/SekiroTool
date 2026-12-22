@@ -204,25 +204,35 @@ namespace SekiroModOrganizer
         }
     }
 
-    // 修改名称小窗：标题（清单注释）/ id（仅 packages，me3 唯一键）/ 文件夹名（可选）
+    // 修改名称小窗：标题（清单注释）/ id（仅 packages，me3 唯一键）/ 文件夹名（可选）/ DLL 文件名（仅 natives，可选）
     public class RenameDialog : Form
     {
         private UiInput _title;
         private UiInput _id;
         private UiInput _folder;
         private CheckBox _chkFolder;
+        private UiInput _dllFile;
+        private CheckBox _chkDllFile;
 
         public string TitleValue { get { return _title.Text; } }
         public string IdValue { get { return _id.Text; } }
         public string FolderValue { get { return _folder.Text; } }
         public bool RenameFolder { get { return _chkFolder.Checked; } }
+        public string DllFileValue { get { return _dllFile.Text; } }
+        public bool RenameDllFile { get { return _chkDllFile.Checked; } }
 
         public RenameDialog(string title, string id, string folder)
-            : this(title, id, folder, true)
+            : this(title, id, folder, true, false, "", true)
         {
         }
 
         public RenameDialog(string title, string id, string folder, bool showId)
+            : this(title, id, folder, showId, false, "", true)
+        {
+        }
+
+        public RenameDialog(string title, string id, string folder, bool showId, bool showDllFile,
+            string dllFile, bool allowFolderRename)
         {
             Text = "SekiroModOrganizer";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -230,7 +240,6 @@ namespace SekiroModOrganizer
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            ClientSize = new Size(440, showId ? 324 : 260);
             BackColor = Ui.Page;
             Font = new Font("Microsoft YaHei UI", 9f);
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
@@ -244,7 +253,7 @@ namespace SekiroModOrganizer
             Controls.Add(head);
 
             Label sub = new Label();
-            sub.Text = "只改清单显示；勾选后才会重命名文件夹";
+            sub.Text = "只改清单显示；磁盘改名需勾选下方选项";
             sub.ForeColor = Ui.TextSub;
             sub.AutoSize = true;
             sub.Location = new Point(20, 42);
@@ -276,20 +285,23 @@ namespace SekiroModOrganizer
             _id.Visible = showId;
             Controls.Add(_id);
 
-            int checkY = showId ? 202 : 138;
+            int nextY = 138;
+            if (showId) nextY = 202;
+
             _chkFolder = new CheckBox();
             _chkFolder.Text = "同时重命名磁盘文件夹";
             _chkFolder.AutoSize = true;
             _chkFolder.BackColor = Ui.Page;
             _chkFolder.ForeColor = Ui.TextMain;
-            _chkFolder.Location = new Point(20, checkY);
-            _chkFolder.Checked = false;          // 默认不勾：改文件夹风险更高
+            _chkFolder.Visible = allowFolderRename;
+            _chkFolder.Checked = false;          // 默认不勾：磁盘改名风险更高
             Controls.Add(_chkFolder);
 
             _folder = new UiInput();
             _folder.Text = folder == null ? "" : folder;
-            _folder.SetBounds(20, checkY + 26, 400, 30);
+            _folder.SetBounds(20, 0, 400, 30);
             _folder.InputEnabled = false;        // 勾了才启用
+            _folder.Visible = allowFolderRename;
             Controls.Add(_folder);
 
             _chkFolder.CheckedChanged += delegate
@@ -298,7 +310,43 @@ namespace SekiroModOrganizer
                 if (_chkFolder.Checked) _folder.FocusInput();
             };
 
-            int btnY = showId ? 274 : 210;
+            if (allowFolderRename)
+            {
+                _chkFolder.Location = new Point(20, nextY);
+                _folder.SetBounds(20, nextY + 26, 400, 30);
+                nextY += 64;
+            }
+
+            _chkDllFile = new CheckBox();
+            _chkDllFile.Text = "同时重命名 DLL 文件";
+            _chkDllFile.AutoSize = true;
+            _chkDllFile.BackColor = Ui.Page;
+            _chkDllFile.ForeColor = Ui.TextMain;
+            _chkDllFile.Visible = showDllFile;
+            _chkDllFile.Checked = false;
+            Controls.Add(_chkDllFile);
+
+            _dllFile = new UiInput();
+            _dllFile.Text = dllFile == null ? "" : dllFile;
+            _dllFile.SetBounds(20, 0, 400, 30);
+            _dllFile.InputEnabled = false;
+            _dllFile.Visible = showDllFile;
+            Controls.Add(_dllFile);
+
+            _chkDllFile.CheckedChanged += delegate
+            {
+                _dllFile.InputEnabled = _chkDllFile.Checked;
+                if (_chkDllFile.Checked) _dllFile.FocusInput();
+            };
+
+            if (showDllFile)
+            {
+                _chkDllFile.Location = new Point(20, nextY);
+                _dllFile.SetBounds(20, nextY + 26, 400, 30);
+                nextY += 64;
+            }
+
+            int btnY = nextY + 8;
             AccentButton ok = new AccentButton();
             ok.Text = "确定";
             ok.BaseColor = Ui.Accent;
@@ -312,6 +360,7 @@ namespace SekiroModOrganizer
             cancel.Click += delegate { DialogResult = DialogResult.Cancel; Close(); };
             Controls.Add(cancel);
 
+            ClientSize = new Size(440, btnY + 34 + 16);
             KeyPreview = true;
             KeyDown += delegate(object s, KeyEventArgs e)
             {

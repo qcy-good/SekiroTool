@@ -460,28 +460,79 @@ namespace SekiroModOrganizer
 
         // ---------- 改名 ----------
 
-        // 改名：只改清单显示（注释）、id（仅 packages）、以及可选的磁盘文件夹名。
+        // 改名：只改清单显示（注释）、id（仅 packages）、以及可选的磁盘文件夹名 / DLL 文件名。
         // natives 没有 me3 id；旧清单里已有的 id 行保持原样不动。
+        // natives 的磁盘文件夹指 natives/<文件夹> 顶层目录；改文件夹名会同步更新同目录所有条目的 path。
         // 成功返回 null 并把写回结果交给调用方重新读取；失败返回给用户看的提示（此时清单未改动，
-        // 除非写清单那一步才失败——那时文件夹已经改完，提示里会说明）。
+        // 磁盘改名失败或写清单失败时会尝试把已做的磁盘改名还原）。
         public static string Rename(string profilePath, string[] lines, ModEntry e, List<ModEntry> all,
             string newTitle, string newId, bool renameFolder, string newFolder, out string doneText)
+        {
+            return Rename(profilePath, lines, e, all, newTitle, newId, renameFolder, newFolder, false, "", out doneText);
+        }
+
+        public static string Rename(string profilePath, string[] lines, ModEntry e, List<ModEntry> all,
+            string newTitle, string newId, bool renameFolder, string newFolder,
+            bool renameFile, string newFile, out string doneText)
         {
             doneText = "";
             newTitle = (newTitle ?? "").Trim();
             newId = (newId ?? "").Trim();
             newFolder = (newFolder ?? "").Trim();
+            newFile = (newFile ?? "").Trim();
             string oldTitle = e.Title == null ? "" : e.Title;
             string oldId = e.Id == null ? "" : e.Id;
             bool isNative = string.Equals(e.Section, "natives", StringComparison.OrdinalIgnoreCase);
             if (newTitle.Length == 0) return "标题不能为空，已取消";
             if (!isNative && newId.Length == 0) return "id 不能为空，已取消";
+            if (renameFile && !isNative) renameFile = false;
 
             string baseDir = Path.GetDirectoryName(profilePath);
             string rel = e.Path == null ? "" : e.Path.Replace('/', '\\');
-            string full = rel.Length == 0 ? null : Path.GetFullPath(Path.Combine(baseDir, rel));
-            string oldFolder = full == null ? "" : Path.GetFileName(full);
-            bool doFolder = renameFolder && newFolder.Length > 0 && newFolder != oldFolder;
+            string full = null;
+            try
+            {
+                if (rel.Length > 0) full = Path.GetFullPath(Path.Combine(baseDir, rel));
+            }
+            catch (Exception ex)
+            {
+                return "路径无效：" + ex.Message;
+            }
+            if (full == null) return "路径无效，已取消";
+
+            string topFolder = null;
+            string oldFolder = "";
+            string oldFileName = "";
+            if (isNative)
+            {
+                topFolder = NativeTopFolder(baseDir, rel);
+                oldFolder = topFolder == null ? "" : Path.GetFileName(topFolder);
+                oldFileName = Path.GetFileName(full);
+                if (renameFolder && topFolder == null)
+                    return "这个条目不在 natives\\<文件夹>\\<文件> 结构里，不能重命名文件夹，已取消";
+            }
+            else
+            {
+                oldFolder = Path.GetFileName(full);
+            }
+
+            if (renameFolder && newFolder.Length == 0) return "文件夹名不能为空，已取消";
+            if (renameFolder && !ValidChildName(newFolder)) return "文件夹名包含非法字符（\\ / : * ? \" < > |），已取消";
+            bool doFolder = renameFolder && !string.Equals(newFolder, oldFolder, StringComparison.OrdinalIgnoreCase);
+
+            if (renameFile)
+            {
+                if (newFile.Length == 0) return "DLL 文件名不能为空，已取消";
+                if (!ValidChildName(newFile)) return "DLL 文件名包含非法字符（\\ / : * ? \" < > |），已取消";
+                string oldExt = Path.GetExtension(oldFileName);
+                string newExt = Path.GetExtension(newFile);
+                if (!string.Equals(oldExt, ".dll", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(oldExt, ".asi", StringComparison.OrdinalIgnoreCase))
+                    return "只支持重命名 .dll / .asi 文件，已取消";
+                if (!string.Equals(oldExt, newExt, StringComparison.OrdinalIgnoreCase))
+                    return "文件后缀要保持为 " + oldExt + "，已取消";
+            }
+            bool doFile = renameFile && !string.Equals(newFile, oldFileName, StringComparison.OrdinalIgnoreCase);
 
             // id 重复会静默吞掉条目（me3 用 IndexMap 按 id 收集），必须先拦
             if (!isNative && !string.Equals(newId, oldId, StringComparison.Ordinal))
@@ -494,31 +545,131 @@ namespace SekiroModOrganizer
                 }
             }
 
-            // 改文件夹名：先重命名目录，成功才改清单（失败就什么都不改）
-            string newRel = rel;
-            if (doFolder)
+            // 先把磁盘上的校验全做完，再动文件/文件夹和清单
+            string folderFull = null;
+            string newFolderFull = null;
+            string fileDest = null;
+            string fileSource = null;
+            if (isNative)
             {
-                if (full == null || !Directory.Exists(full))
-                    return "找不到文件夹：" + rel;
-                try
+                if (doFolder)
                 {
-                    string parent = Path.GetDirectoryName(full);
-                    string dst = Path.Combine(parent, newFolder);
-                    if (Directory.Exists(dst) || File.Exists(dst))
-                        return "目标文件夹已存在：" + dst + "\n换个名字。";
-                    Directory.Move(full, dst);
-                    // path 里只替换最后一段，保留原来的分隔符风格
-                    int cut = rel.LastIndexOf('\\');
-                    newRel = cut >= 0 ? rel.Substring(0, cut + 1) + newFolder : newFolder;
+                    folderFull = topFolder;
+                    if (!Directory.Exists(folderFull)) return "找不到文件夹：natives\\" + oldFolder;
+                    newFolderFull = Path.Combine(Path.GetDirectoryName(folderFull), newFolder);
+                    if (Directory.Exists(newFolderFull) || File.Exists(newFolderFull))
+                        return "目标文件夹已存在：" + newFolderFull + "\n换个名字。";
                 }
-                catch (Exception ex)
+                if (doFile)
                 {
-                    return "重命名失败，清单未改动：" + ex.Message;
+                    if (!File.Exists(full)) return "找不到文件：" + rel;
+                    string workingFolder = doFolder ? newFolderFull
+                        : (topFolder != null ? topFolder : Path.GetDirectoryName(full));
+                    fileDest = Path.Combine(workingFolder, newFile);
+                    if (File.Exists(fileDest) || Directory.Exists(fileDest))
+                        return "目标文件已存在：" + fileDest + "\n换个名字。";
+                    fileSource = full;
+                }
+            }
+            else if (doFolder)
+            {
+                folderFull = full;
+                if (!Directory.Exists(folderFull)) return "找不到文件夹：" + rel;
+                newFolderFull = Path.Combine(Path.GetDirectoryName(folderFull), newFolder);
+                if (Directory.Exists(newFolderFull) || File.Exists(newFolderFull))
+                    return "目标文件夹已存在：" + newFolderFull + "\n换个名字。";
+            }
+
+            // 真正改磁盘：文件夹先改，再改里面的 DLL 文件名；后面写清单失败就按相反顺序还原
+            bool folderMoved = false;
+            bool fileMoved = false;
+            string movedFileSource = null;
+            string movedFileDest = fileDest;
+            try
+            {
+                if (doFolder)
+                {
+                    Directory.Move(folderFull, newFolderFull);
+                    folderMoved = true;
+                }
+                if (doFile)
+                {
+                    movedFileSource = doFolder ? Path.Combine(newFolderFull, oldFileName) : fileSource;
+                    File.Move(movedFileSource, movedFileDest);
+                    fileMoved = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                RollbackDiskRename(folderMoved, folderFull, newFolderFull, fileMoved, movedFileSource, movedFileDest);
+                return "重命名失败，清单未改动：" + ex.Message;
+            }
+
+            // 组装要改 path 的条目（natives 整文件夹改名时，同目录其他条目也要一起更新）
+            List<ModEntry> pathTargets = new List<ModEntry>();
+            if (isNative)
+            {
+                if (doFolder)
+                {
+                    foreach (ModEntry o in all)
+                    {
+                        if (o.Section != "natives") continue;
+                        string orel = o.Path == null ? "" : o.Path.Replace('/', '\\');
+                        string otop = NativeTopFolder(baseDir, orel);
+                        if (otop != null && string.Equals(otop, topFolder, StringComparison.OrdinalIgnoreCase))
+                            pathTargets.Add(o);
+                    }
+                    if (!pathTargets.Contains(e)) pathTargets.Add(e);
+                }
+                else if (doFile)
+                {
+                    pathTargets.Add(e);
+                }
+            }
+            else if (doFolder)
+            {
+                pathTargets.Add(e);
+            }
+
+            // 改清单：先更新所有受影响条目的 path 行和 packages 的 id 行（此时还没插入标题行，行号稳定）
+            List<string> copy = new List<string>(lines);
+            foreach (ModEntry o in pathTargets)
+            {
+                string updated = null;
+                if (isNative)
+                    updated = RenameNativePath(o.Path, oldFolder, doFolder ? newFolder : null,
+                        (o == e && doFile) ? newFile : null);
+                else if (doFolder && o == e)
+                    updated = RenamePackagePath(o.Path, newFolder);
+                if (updated == null) continue;
+                int to = Math.Min(copy.Count - 1, o.BlockEnd);
+                for (int i = o.StartLine + 1; i <= to; i++)
+                {
+                    string t = copy[i].Trim();
+                    if (t.StartsWith("[[")) break;
+                    if (t.StartsWith("path"))
+                    {
+                        copy[i] = "path = '" + EscapeSingle(updated.Replace('\\', '/')) + "'";
+                        break;
+                    }
+                }
+            }
+            if (!isNative && !string.Equals(newId, oldId, StringComparison.Ordinal))
+            {
+                int to = Math.Min(copy.Count - 1, e.BlockEnd);
+                for (int i = e.StartLine + 1; i <= to; i++)
+                {
+                    string t = copy[i].Trim();
+                    if (t.StartsWith("[[")) break;
+                    if (t.StartsWith("id"))
+                    {
+                        copy[i] = "id = \"" + EscapeDouble(newId) + "\"";
+                        break;
+                    }
                 }
             }
 
-            // 改清单：标题行、id 行（仅 packages；natives 旧 id 保持不动）、path 行
-            List<string> copy = new List<string>(lines);
+            // 再改标题行（没有注释就在条目前面插一行）
             int titleLine = -1;
             for (int i = e.BlockStart; i <= e.BlockEnd && i < copy.Count; i++)
             {
@@ -529,32 +680,81 @@ namespace SekiroModOrganizer
             if (titleLine >= 0) copy[titleLine] = "# " + newTitle;
             else copy.Insert(e.BlockStart, "# " + newTitle);
 
-            // 上一步可能插了一行，块尾跟着挪一位
-            int scanTo = Math.Min(copy.Count - 1, e.BlockEnd + (copy.Count - lines.Length));
-            for (int i = e.BlockStart; i <= scanTo; i++)
-            {
-                string t = copy[i].Trim();
-                if (!isNative && t.StartsWith("id"))
-                    copy[i] = "id = \"" + EscapeDouble(newId) + "\"";
-                else if (t.StartsWith("path") && newRel != rel)
-                    copy[i] = "path = '" + EscapeSingle(newRel.Replace('\\', '/')) + "'";
-            }
-
             try
             {
                 File.WriteAllText(profilePath, string.Join("\r\n", copy.ToArray()) + "\r\n", new UTF8Encoding(false));
             }
             catch (Exception ex)
             {
-                return "写清单失败：" + ex.Message + (doFolder ? "\n（文件夹已改名，清单未改动）" : "");
+                bool restored = RollbackDiskRename(folderMoved, folderFull, newFolderFull, fileMoved, movedFileSource, movedFileDest);
+                string extra = (doFolder || doFile)
+                    ? (restored ? "\n（磁盘改名已还原）" : "\n（磁盘改名未能完全还原，请手动检查）")
+                    : "";
+                return "写清单失败：" + ex.Message + extra;
             }
 
             List<string> done = new List<string>();
             if (newTitle != oldTitle) done.Add("标题");
             if (!isNative && newId != oldId) done.Add("id");
             if (doFolder) done.Add("文件夹");
+            if (doFile) done.Add("DLL 文件名");
             doneText = done.Count == 0 ? "无变化" : string.Join("、", done.ToArray());
             return null;
+        }
+
+        static bool ValidChildName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            if (name == "." || name == "..") return false;
+            if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
+            if (name.EndsWith(" ") || name.EndsWith(".")) return false;
+            return true;
+        }
+
+        static string RenameNativePath(string rawPath, string oldFolder, string newFolder, string newFile)
+        {
+            string p = (rawPath ?? "").Replace('\\', '/').Trim();
+            if (p.Length == 0) return rawPath;
+            string[] parts = p.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) return rawPath;
+            if (!string.Equals(parts[0], "natives", StringComparison.OrdinalIgnoreCase)) return rawPath;
+            bool changed = false;
+            if (!string.IsNullOrEmpty(newFolder) && !string.IsNullOrEmpty(oldFolder)
+                && parts.Length >= 3 && string.Equals(parts[1], oldFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                parts[1] = newFolder;
+                changed = true;
+            }
+            if (!string.IsNullOrEmpty(newFile))
+            {
+                parts[parts.Length - 1] = newFile;
+                changed = true;
+            }
+            return changed ? string.Join("/", parts) : rawPath;
+        }
+
+        static string RenamePackagePath(string rawPath, string newFolder)
+        {
+            string p = (rawPath ?? "").Replace('\\', '/').TrimEnd('/');
+            int cut = p.LastIndexOf('/');
+            return cut >= 0 ? p.Substring(0, cut + 1) + newFolder : newFolder;
+        }
+
+        static bool RollbackDiskRename(bool folderMoved, string folderFull, string newFolderFull,
+            bool fileMoved, string fileSource, string fileDest)
+        {
+            bool ok = true;
+            if (fileMoved && !string.IsNullOrEmpty(fileSource) && !string.IsNullOrEmpty(fileDest))
+            {
+                try { File.Move(fileDest, fileSource); }
+                catch { ok = false; }
+            }
+            if (folderMoved && !string.IsNullOrEmpty(folderFull) && !string.IsNullOrEmpty(newFolderFull))
+            {
+                try { Directory.Move(newFolderFull, folderFull); }
+                catch { ok = false; }
+            }
+            return ok;
         }
 
         // ---------- 删除记录（供「还原删除」用） ----------

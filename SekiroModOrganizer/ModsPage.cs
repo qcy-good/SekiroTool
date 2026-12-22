@@ -124,6 +124,13 @@ namespace SekiroModOrganizer
             };
             bottom.Controls.Add(cfg);
 
+            FlatLink me3 = new FlatLink();
+            me3.Text = "打开.me3";
+            me3.Size = new Size(78, 26);
+            me3.Location = new Point(660, 12);
+            me3.Click += delegate { OpenProfile(); };
+            bottom.Controls.Add(me3);
+
             _list = new ModListView();
             _list.Dock = DockStyle.Fill;
             _list.ToggleRequested += delegate(int idx) { ToggleEntry(idx); };
@@ -242,6 +249,25 @@ namespace SekiroModOrganizer
             if (_profilePath == null) return;
             try { Process.Start("explorer.exe", "/select,\"" + _profilePath + "\""); }
             catch (Exception ex) { Say("打开目录失败：" + ex.Message); }
+        }
+
+        // 用记事本打开当前正在用的 .me3 清单编辑（文件名不固定，按自动查找 / 设置里的清单路径来）
+        void OpenProfile()
+        {
+            string path = ProfileStore.FindProfile(_settings.ProfilePath);
+            if (string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(_profilePath) && File.Exists(_profilePath))
+                path = _profilePath;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                Say("没找到 .me3 清单");
+                return;
+            }
+            try
+            {
+                Process.Start("notepad.exe", "\"" + path + "\"");
+                Say("已用记事本打开 " + Path.GetFileName(path));
+            }
+            catch (Exception ex) { Say("打开 .me3 失败：" + ex.Message); }
         }
 
         // ---------- 拖拽排序：松手后把新顺序写回清单 ----------
@@ -451,21 +477,41 @@ namespace SekiroModOrganizer
             }
         }
 
-        // 改名：可以只改标题（清单注释），也可以同时改 id（仅 packages）、改文件夹名。
+        // 改名：可以只改标题（清单注释），也可以同时改 id（仅 packages）、改文件夹名、改 DLL 文件名（仅 natives）。
         // natives 没有 me3 id：改名窗不显示 id 栏，旧清单里已有的 id 行保持原样；
-        // path 指向文件/文件夹，改文件夹名必须同步改 path，否则 me3 找不到文件。
+        // natives 的文件夹名要取 natives/<文件夹> 的顶层文件夹（不是 DLL 文件名）。
         void RenameEntry(int idx)
         {
             if (_profilePath == null || idx < 0 || idx >= _entries.Count) return;
             ModEntry e = _entries[idx];
+            bool isNative = e.Section == "natives";
             string oldTitle = e.Title == null ? "" : e.Title;
             string oldId = e.Id == null ? "" : e.Id;
             string baseDir = Path.GetDirectoryName(_profilePath);
             string rel = e.Path == null ? "" : e.Path.Replace('/', '\\');
             string full = rel.Length == 0 ? null : Path.GetFullPath(Path.Combine(baseDir, rel));
-            string oldFolder = full == null ? "" : Path.GetFileName(full);
 
-            using (RenameDialog dlg = new RenameDialog(oldTitle, oldId, oldFolder, e.Section != "natives"))
+            string oldFolder = "";
+            string oldDllFile = "";
+            bool allowFolder = false;
+            if (isNative)
+            {
+                string top = ModOps.NativeTopFolder(baseDir, rel);
+                if (top != null)
+                {
+                    oldFolder = Path.GetFileName(top);
+                    allowFolder = true;
+                }
+                oldDllFile = full == null ? "" : Path.GetFileName(full);
+            }
+            else
+            {
+                oldFolder = full == null ? "" : Path.GetFileName(full);
+                allowFolder = true;
+            }
+
+            using (RenameDialog dlg = new RenameDialog(oldTitle, oldId, oldFolder,
+                !isNative, isNative, oldDllFile, allowFolder))
             {
                 UiDialog.PlaceCentered(dlg, FindForm());
                 if (dlg.ShowDialog(FindForm()) != DialogResult.OK) return;
@@ -473,10 +519,12 @@ namespace SekiroModOrganizer
                 string newTitle = dlg.TitleValue.Trim();
                 string newId = dlg.IdValue.Trim();
                 string newFolder = dlg.FolderValue.Trim();
+                string newDllFile = dlg.DllFileValue.Trim();
 
                 string done;
                 string err = ModOps.Rename(_profilePath, _lines, e, _entries,
-                    newTitle, newId, dlg.RenameFolder, newFolder, out done);
+                    newTitle, newId, dlg.RenameFolder, newFolder,
+                    dlg.RenameDllFile, newDllFile, out done);
                 if (err != null)
                 {
                     UiDialog.Info(FindForm(), "修改名称", err);
