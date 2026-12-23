@@ -162,9 +162,27 @@ namespace SekiroModOrganizer
 
         public static string ScopeLabel(SaveScope scope)
         {
-            if (scope == SaveScope.Main) return "主线";
+            if (scope == SaveScope.Main) return "单人";
             if (scope == SaveScope.Coop) return "联机";
             return "双档";
+        }
+
+        // 手动备份备注的档位前缀：单人 → 单人档-，联机 → 联机档-，双档暂不加
+        public static string AutoNotePrefix(SaveScope scope)
+        {
+            if (scope == SaveScope.Main) return "单人档-";
+            if (scope == SaveScope.Coop) return "联机档-";
+            return "";
+        }
+
+        // 备份时给备注自动加/换成当前档位前缀（已手打过前缀不会叠加；备注留空保持留空）
+        public static string ApplyNotePrefix(string note, SaveScope scope)
+        {
+            string t = (note ?? "").Trim();
+            if (scope == SaveScope.Both || t.Length == 0) return t;
+            if (t.StartsWith("单人档-")) t = t.Substring(4);
+            else if (t.StartsWith("联机档-")) t = t.Substring(4);
+            return AutoNotePrefix(scope) + t;
         }
 
         public static SaveScope ScopeFrom(bool hasMain, bool hasCoop)
@@ -321,7 +339,8 @@ namespace SekiroModOrganizer
             }
             snaps.Sort(delegate(Snap a, Snap b) { return b.Time.CompareTo(a.Time); });
 
-            // 自定义顺序：已有项按记录顺序，新快照插在最后一个自动档后面
+            // 自定义顺序：已有项按记录顺序；新自动档接在最后一个自动档后面（从上往下），
+// 新手动备份固定追加到列表最底部
             List<string> savedOrder = LoadOrder(settingsDir, legacyDir, accName);
             if (savedOrder.Count > 0)
             {
@@ -343,10 +362,31 @@ namespace SekiroModOrganizer
                 if (ordered.Count == 0) ordered.AddRange(rest);
                 else if (rest.Count > 0)
                 {
-                    int autoEnd = -1;
-                    for (int i = 0; i < ordered.Count; i++)
-                        if (ordered[i].Kind == "自动") autoEnd = i;
-                    ordered.InsertRange(autoEnd >= 0 ? autoEnd + 1 : 0, rest);
+                    List<Snap> restAuto = new List<Snap>();
+                    List<Snap> restManual = new List<Snap>();
+                    foreach (Snap s0 in rest)
+                    {
+                        if (s0.Kind == "自动") restAuto.Add(s0);
+                        else restManual.Add(s0);
+                    }
+                    restAuto.Sort(delegate(Snap a, Snap b)
+                    {
+                        int c = a.Time.CompareTo(b.Time);
+                        return c != 0 ? c : string.CompareOrdinal(a.Name, b.Name);
+                    });
+                    restManual.Sort(delegate(Snap a, Snap b)
+                    {
+                        int c = a.Time.CompareTo(b.Time);
+                        return c != 0 ? c : string.CompareOrdinal(a.Name, b.Name);
+                    });
+                    if (restAuto.Count > 0)
+                    {
+                        int autoEnd = -1;
+                        for (int i = 0; i < ordered.Count; i++)
+                            if (ordered[i].Kind == "自动") autoEnd = i;
+                        ordered.InsertRange(autoEnd + 1, restAuto);
+                    }
+                    if (restManual.Count > 0) ordered.AddRange(restManual);
                 }
                 snaps = ordered;
             }
@@ -694,7 +734,7 @@ namespace SekiroModOrganizer
                 if (snapScope == SaveScope.Main && File.Exists(Path.Combine(accountDir, SAVE_STEM + ".co2")))
                     tail += "；联机档未包含在此快照中，保持不变";
                 if (snapScope == SaveScope.Coop && File.Exists(Path.Combine(accountDir, SAVE_STEM + ".sl2")))
-                    tail += "；主线档未包含在此快照中，保持不变";
+                    tail += "；单人档未包含在此快照中，保持不变";
 
                 SaveLastRead(settingsDir, s.Name);     // ✔ 移到这次读取的快照
                 return "已读取快照：" + (string.IsNullOrEmpty(s.Note) ? s.Name : s.Note)

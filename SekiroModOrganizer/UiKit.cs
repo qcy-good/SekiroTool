@@ -162,7 +162,7 @@ namespace SekiroModOrganizer
         }
     }
 
-    // 三段式存档档型开关（双档 / 主线 / 联机），当前选中项持续高亮，缺文件的档位置灰
+    // 三段式存档档型开关（双档 / 单人 / 联机），当前选中项持续高亮，缺文件的档位置灰
     public class ScopeSwitch : Control
     {
         private SaveScope _selected = SaveScope.Both;
@@ -279,7 +279,7 @@ namespace SekiroModOrganizer
                 g.DrawPath(pen, p);
 
             int innerW = Math.Max(0, Width - 4);
-            string[] labels = new string[] { "双档", "主线", "联机" };
+            string[] labels = new string[] { "双档", "单人", "联机" };
             for (int i = 0; i < 3; i++)
             {
                 int x0 = 2 + innerW * i / 3;

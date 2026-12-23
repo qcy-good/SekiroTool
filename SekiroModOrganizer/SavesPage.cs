@@ -111,8 +111,10 @@ namespace SekiroModOrganizer
                     _settings.BackupScope = _scopeSwitch.Selected;
                     _settings.Save();
                 }
+                UpdateNoteCue();
             };
             _top.Controls.Add(_scopeSwitch);
+            UpdateNoteCue();
 
             _backup = new AccentButton();
             _backup.Text = "备份当前存档";
@@ -368,7 +370,7 @@ namespace SekiroModOrganizer
             string rootLive = SaveStore.LiveRoot();
             string liveSl2 = accountDir == null ? null : Path.Combine(accountDir, SaveStore.SAVE_STEM + ".sl2");
             string liveCo2 = accountDir == null ? null : Path.Combine(accountDir, SaveStore.SAVE_STEM + ".co2");
-            _info.Text = "当前存档　主线 " + LiveText(liveSl2) + "　｜　联机 " + LiveText(liveCo2);
+            _info.Text = "当前存档　单人 " + LiveText(liveSl2) + "　｜　联机 " + LiveText(liveCo2);
 
             // ---- 统计 + 提示（口径同原存档管理器）----
             string hSl2 = SaveStore.HashOf(liveSl2, _hashCache);
@@ -422,10 +424,10 @@ namespace SekiroModOrganizer
             {
                 _warn.ForeColor = Color.FromArgb(180, 40, 40);
                 string who;
-                if (!sl2Any && !co2Any) who = "主线档、联机档都有未备份的新进度";
-                else if (!sl2Any) who = "主线档有未备份的新进度";
+                if (!sl2Any && !co2Any) who = "单人档、联机档都有未备份的新进度";
+                else if (!sl2Any) who = "单人档有未备份的新进度";
                 else if (!co2Any) who = "联机档有未备份的新进度";
-                else who = "主线与联机档不是同一次备份的";
+                else who = "单人与联机档不是同一次备份的";
                 _warn.Text = "⚠ " + who + " · " + stat;
             }
             if (SaveStore.GameRunning()) SetGameRunningHint(true);
@@ -481,6 +483,14 @@ namespace SekiroModOrganizer
             return preferred;
         }
 
+        void UpdateNoteCue()
+        {
+            SaveScope sc = _scopeSwitch.Selected;
+            if (sc == SaveScope.Main) _note.Cue = "备注自动加「单人档-」前缀，可留空";
+            else if (sc == SaveScope.Coop) _note.Cue = "备注自动加「联机档-」前缀，可留空";
+            else _note.Cue = "给这次备份起个名，可留空";
+        }
+
         void UpdateBackupScopeState()
         {
             bool hm = _accountDir != null && File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2"));
@@ -489,6 +499,7 @@ namespace SekiroModOrganizer
             _scopeSwitch.HasCoop = hc;
             // 界面按当前可用文件临时切到可用的档型；设置里仍保留用户上次主动选的偏好
             _scopeSwitch.Selected = PickAvailableScope(_settings.BackupScope, hm, hc);
+            UpdateNoteCue();
         }
 
         void Backup()
@@ -502,12 +513,13 @@ namespace SekiroModOrganizer
             bool hc = File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".co2"));
             SaveScope scope = PickAvailableScope(_scopeSwitch.Selected, hm, hc);
             _scopeSwitch.Selected = scope;
+            UpdateNoteCue();
             if (!ScopeSwitch.IsAvailable(scope, hm, hc))
             {
                 UiDialog.Error(FindForm(), "SekiroModOrganizer", "没有可备份的存档文件（S0000.sl2 / S0000.co2 都不存在）。");
                 return;
             }
-            string note = (_note.Text ?? "").Trim();
+            string note = SaveStore.ApplyNotePrefix(_note.Text, scope);
             Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "手动", note, false, _hashCache, scope);
             if (s == null)
             {
