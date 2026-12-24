@@ -20,7 +20,9 @@ namespace SekiroModOrganizer
         private Panel _top, _bottom;
         private Label _info, _warn, _lblNote, _lblScope;
         private UiInput _note;
+        private CheckBox _chkPrefix;
         private ScopeSwitch _scopeSwitch;
+        private List<Snap> _allSnaps = new List<Snap>();   // 全部快照（不随档位页过滤），用于切换页面/保存完整排序
         private AccentButton _backup;
         private AccentButton _launch;
         private string _accountDir;
@@ -94,16 +96,34 @@ namespace SekiroModOrganizer
             _note.SetBounds(76, 50, 300, 30);
             _top.Controls.Add(_note);
 
+            _chkPrefix = new CheckBox();
+            _chkPrefix.Text = "备注自动加前缀";
+            _chkPrefix.AutoSize = true;
+            _chkPrefix.BackColor = Ui.Page;
+            _chkPrefix.ForeColor = Ui.TextSub;
+            _chkPrefix.Font = new Font("Microsoft YaHei UI", 8.5f);
+            _chkPrefix.Checked = _settings.NotePrefix;
+            _chkPrefix.CheckedChanged += delegate
+            {
+                if (_settings.NotePrefix != _chkPrefix.Checked)
+                {
+                    _settings.NotePrefix = _chkPrefix.Checked;
+                    _settings.Save();
+                }
+                UpdateNoteCue();
+            };
+            _top.Controls.Add(_chkPrefix);
+
             _lblScope = new Label();
-            _lblScope.Text = "备份内容";
+            _lblScope.Text = "档位页";
             _lblScope.AutoSize = true;
             _lblScope.ForeColor = Ui.TextSub;
             _top.Controls.Add(_lblScope);
 
             _scopeSwitch = new ScopeSwitch();
             _scopeSwitch.Selected = _settings.BackupScope;
-            _scopeSwitch.HasMain = false;
-            _scopeSwitch.HasCoop = false;
+            _scopeSwitch.HasMain = true;
+            _scopeSwitch.HasCoop = true;
             _scopeSwitch.ScopeChanged += delegate
             {
                 if (_settings.BackupScope != _scopeSwitch.Selected)
@@ -112,6 +132,7 @@ namespace SekiroModOrganizer
                     _settings.Save();
                 }
                 UpdateNoteCue();
+                ShowScopePage(null);
             };
             _top.Controls.Add(_scopeSwitch);
             UpdateNoteCue();
@@ -199,7 +220,11 @@ namespace SekiroModOrganizer
             _lblScope.Location = new Point(swX - 8 - _lblScope.Width, 58);
             int noteW = _lblScope.Left - 12 - 76;
             if (noteW < 120) noteW = 120;
-            _note.SetBounds(76, 50, noteW, 30);
+            int prefW = 116;
+            int inputW = noteW - prefW - 8;
+            if (inputW < 120) inputW = 120;
+            _note.SetBounds(76, 50, inputW, 30);
+            _chkPrefix.Location = new Point(76 + inputW + 8, 56);
             int infoW = Math.Max(120, w - 24);
             _info.SetBounds(12, 9, infoW, 18);
             _warn.SetBounds(12, 28, infoW, 17);
@@ -355,6 +380,7 @@ namespace SekiroModOrganizer
                 return;
             }
             if (snaps == null) snaps = new List<Snap>();
+            _allSnaps = snaps;
 
             // 还原刷新前的选中项；没有就选当前快照，再退到第一份库内快照，别静默落到只读 live 卡
             string pickDir = _list.Selected != null ? _list.Selected.Dir : null;
@@ -364,8 +390,7 @@ namespace SekiroModOrganizer
                 foreach (Snap s in snaps)
                     if (s.IsCurrent && !s.IsLive) { pickDir = s.Dir; break; }
             }
-            _list.SetEmptyText("还没有存档快照");
-            _list.SetItems(snaps, pickDir);
+            ShowScopePage(pickDir);
 
             string rootLive = SaveStore.LiveRoot();
             string liveSl2 = accountDir == null ? null : Path.Combine(accountDir, SaveStore.SAVE_STEM + ".sl2");
@@ -483,22 +508,36 @@ namespace SekiroModOrganizer
             return preferred;
         }
 
+        // 档位页：按当前选中的档位过滤快照，并保留完整排序 _allSnaps
+        void ShowScopePage(string pickDir)
+        {
+            SaveScope scope = _scopeSwitch.Selected;
+            List<Snap> view = new List<Snap>();
+            foreach (Snap s in _allSnaps)
+                if (s.IsLive || s.Scope == scope) view.Add(s);
+            string empty;
+            if (_allSnaps.Count == 0 && _busy) empty = "正在读取存档…";
+            else if (scope == SaveScope.Both) empty = "还没有双档快照";
+            else if (scope == SaveScope.Main) empty = "还没有单人快照";
+            else empty = "还没有联机快照";
+            _list.SetEmptyText(empty);
+            _list.SetItems(view, pickDir);
+        }
+
         void UpdateNoteCue()
         {
             SaveScope sc = _scopeSwitch.Selected;
-            if (sc == SaveScope.Main) _note.Cue = "备注自动加「单人档-」前缀，可留空";
+            if (!_settings.NotePrefix) _note.Cue = "给这次备份起个名，可留空";
+            else if (sc == SaveScope.Main) _note.Cue = "备注自动加「单人档-」前缀，可留空";
             else if (sc == SaveScope.Coop) _note.Cue = "备注自动加「联机档-」前缀，可留空";
-            else _note.Cue = "给这次备份起个名，可留空";
+            else _note.Cue = "给这次备份起个名，可留空（双档不加前缀）";
         }
 
         void UpdateBackupScopeState()
         {
-            bool hm = _accountDir != null && File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2"));
-            bool hc = _accountDir != null && File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".co2"));
-            _scopeSwitch.HasMain = hm;
-            _scopeSwitch.HasCoop = hc;
-            // 界面按当前可用文件临时切到可用的档型；设置里仍保留用户上次主动选的偏好
-            _scopeSwitch.Selected = PickAvailableScope(_settings.BackupScope, hm, hc);
+            // 三个档位都是独立页面，缺当前游戏文件也能点进去看历史快照
+            _scopeSwitch.HasMain = true;
+            _scopeSwitch.HasCoop = true;
             UpdateNoteCue();
         }
 
@@ -512,14 +551,24 @@ namespace SekiroModOrganizer
             bool hm = File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".sl2"));
             bool hc = File.Exists(Path.Combine(_accountDir, SaveStore.SAVE_STEM + ".co2"));
             SaveScope scope = PickAvailableScope(_scopeSwitch.Selected, hm, hc);
-            _scopeSwitch.Selected = scope;
+            if (_scopeSwitch.Selected != scope)
+            {
+                _scopeSwitch.Selected = scope;
+                ShowScopePage(null);
+            }
+            if (_settings.BackupScope != scope)
+            {
+                _settings.BackupScope = scope;
+                _settings.Save();
+            }
             UpdateNoteCue();
             if (!ScopeSwitch.IsAvailable(scope, hm, hc))
             {
                 UiDialog.Error(FindForm(), "SekiroModOrganizer", "没有可备份的存档文件（S0000.sl2 / S0000.co2 都不存在）。");
                 return;
             }
-            string note = SaveStore.ApplyNotePrefix(_note.Text, scope);
+            string rawNote = (_note.Text ?? "").Trim();
+            string note = _settings.NotePrefix ? SaveStore.ApplyNotePrefix(rawNote, scope) : rawNote;
             Snap s = SaveStore.BackupCurrent(_accountDir, _libRoot, "手动", note, false, _hashCache, scope);
             if (s == null)
             {
@@ -677,7 +726,26 @@ namespace SekiroModOrganizer
         void OnOrderChanged()
         {
             string acc = _accountDir == null ? "_未知账户" : Path.GetFileName(_accountDir.TrimEnd('\\'));
-            SaveStore.SaveOrder(AppSettings.SettingsDir(), SaveStore.LegacyStateDir(), acc, _list.Items);
+            SaveScope scope = _scopeSwitch.Selected;
+            // 只把当前档位页里的新顺序填回完整排序对应档位的位置，不丢其它档位页的顺序
+            Snap live = null;
+            List<Snap> full = new List<Snap>();
+            foreach (Snap s in _allSnaps)
+            {
+                if (s.IsLive) live = s;
+                else full.Add(s);
+            }
+            Queue<Snap> moved = new Queue<Snap>();
+            foreach (Snap s in _list.Items)
+                if (!s.IsLive && s.Scope == scope) moved.Enqueue(s);
+            for (int i = 0; i < full.Count && moved.Count > 0; i++)
+            {
+                if (full[i].Scope == scope) full[i] = moved.Dequeue();
+            }
+            SaveStore.SaveOrder(AppSettings.SettingsDir(), SaveStore.LegacyStateDir(), acc, full);
+            _allSnaps = new List<Snap>();
+            if (live != null) _allSnaps.Add(live);
+            _allSnaps.AddRange(full);
         }
 
         // ---------- 启动游戏（逻辑与轮询在 ShellForm 共用的 GameLauncher 里，两页按钮状态自动同步） ----------
@@ -1116,26 +1184,31 @@ namespace SekiroModOrganizer
             if (_selected != idx) { _selected = idx; Invalidate(); }
         }
 
-        // 拖拽落点：鼠标客户区 Y 对应的插入缝（1..Items.Count），live 卡（0）固定第一不可越过。
-        // 返回 i 表示插到 Items[i] 前面；Items.Count 表示插到最后一份快照之后。
-        // 跟模组页一致：同一落点（原位置前后）不画线；松手弹回逻辑由 dropAt 对齐保证。
+        // 有 live 卡时它固定在第 0 行不参与拖动；没有 live 卡的分页从第 0 行起都可以拖
+        private int FirstDraggableIndex()
+        {
+            return (Items.Count > 0 && Items[0].IsLive) ? 1 : 0;
+        }
+
+        // 拖拽落点：鼠标客户区 Y 对应的插入缝。返回 i 表示插到 Items[i] 前面；
+        // Items.Count 表示插到最后一份快照之后。跟模组页一致：同一落点（原位置前后）不画线。
         private int DropIndexAt(int clientY)
         {
             int cy = clientY + _scrollY;
-            for (int i = 1; i < Items.Count; i++)
+            int start = FirstDraggableIndex();
+            for (int i = start; i < Items.Count; i++)
             {
                 Rectangle r = CardRectContent(i);
                 if (cy < r.Top + r.Height / 2) return i;
             }
-            int at = Items.Count;
-            if (at < 1) at = 1;
-            return at;
+            return Items.Count;
         }
 
         void UpdateDrop(Point p)
         {
+            int start = FirstDraggableIndex();
             int at = DropIndexAt(p.Y);
-            if (at < 1) at = 1;
+            if (at < start) at = start;
             if (at > Items.Count) at = Items.Count;
             _dropAt = at;
             Invalidate();
@@ -1162,7 +1235,7 @@ namespace SekiroModOrganizer
                 UpdateDrop(e.Location);
                 return;
             }
-            if (_pressed && _pressedIdx >= 1)
+            if (_pressed && _pressedIdx >= FirstDraggableIndex())
             {
                 if (Math.Abs(e.Y - _pressY) > 4)
                 {
@@ -1196,7 +1269,7 @@ namespace SekiroModOrganizer
             int idx = HitIndex(e.Y);
             if (idx < 0) return;
             SelectIndex(idx);
-            if (idx > 0)   // live 卡固定第一，不参与拖动
+            if (idx >= FirstDraggableIndex())   // live 卡固定第一，不参与拖动
             {
                 Rectangle content = CardRectContent(idx);
                 int cy = e.Y + _scrollY;
@@ -1235,10 +1308,11 @@ namespace SekiroModOrganizer
             if (wasDrag)
             {
                 Invalidate();
-                if (from >= 1 && to >= 1 && to <= Items.Count && from < Items.Count)
+                int start = FirstDraggableIndex();
+                if (from >= start && to >= start && to <= Items.Count && from < Items.Count)
                 {
                     if (to > from) to--;
-                    if (to != from && to >= 1)
+                    if (to != from && to >= start)
                     {
                         Snap moved = Items[from];
                         Items.RemoveAt(from);
@@ -1414,8 +1488,9 @@ namespace SekiroModOrganizer
         // 算出插入线的 Y（客户区坐标 + oy）。原位置前后不画线；返回 int.MinValue 表示不画。
         int InsertLineY(int oy)
         {
-            if (_dragFrom >= 1 && (_dropAt == _dragFrom || _dropAt == _dragFrom + 1)) return int.MinValue;
-            if (_dropAt < 1 || Items.Count <= 1) return int.MinValue;
+            int start = FirstDraggableIndex();
+            if (_dragFrom >= start && (_dropAt == _dragFrom || _dropAt == _dragFrom + 1)) return int.MinValue;
+            if (_dropAt < start || Items.Count <= 1) return int.MinValue;
             if (_dropAt >= Items.Count)
             {
                 Rectangle last = CardRectContent(Items.Count - 1);
@@ -1457,7 +1532,7 @@ namespace SekiroModOrganizer
         // 文字层按 GhostTextAlpha 贴（默认 1.0，保证可读），绝不切线。
         void DrawGhost(Graphics g)
         {
-            if (_dragFrom < 1 || _dragFrom >= Items.Count) return;
+            if (_dragFrom < FirstDraggableIndex() || _dragFrom >= Items.Count) return;
             Rectangle src = CardRectContent(_dragFrom);
             Point cp = PointToClient(Cursor.Position);
             int top = cp.Y - _dragDy;

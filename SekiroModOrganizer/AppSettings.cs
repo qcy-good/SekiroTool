@@ -9,7 +9,7 @@ namespace SekiroModOrganizer
     // 位置：%LOCALAPPDATA%\SekiroTool\SekiroModOrganizer\设置.ini（UTF-8 无 BOM，LF 行尾）。
     public class AppSettings
     {
-        public const string Version = "1.5";
+        public const string Version = "1.6";
 
         // 统一窗口尺寸（默认 1000x640；最小 880x560 在 ShellForm 里管）
         public int Width = 1000;
@@ -24,6 +24,7 @@ namespace SekiroModOrganizer
         public int AutoKeep = 10;         // 自动快照上限=
         public bool AutoBackup = false;   // 自动备份= 1 = 启动/退出游戏时各自动存一份
         public SaveScope BackupScope = SaveScope.Both; // 备份范围= 手动备份档型（双档/单人/联机）
+        public bool NotePrefix = false;   // 备注前缀= 1 = 手动备份备注自动加档位前缀（默认关）
         public string AhkPath = "";       // ahk路径=（空 = exe 同目录 垫步Alt冲刺Shift分离_优化版A2.ahk）
 
         public static string SettingsDir()
@@ -74,6 +75,7 @@ namespace SekiroModOrganizer
                             else if (v == "联机" || v == "coop" || v == "co2") s.BackupScope = SaveScope.Coop;
                             else s.BackupScope = SaveScope.Both;
                         }
+                        else if (k == "备注前缀") s.NotePrefix = (v == "1");
                         else if (k == "ahk路径") { s.AhkPath = v; sawAhk = true; }
                     }
                 }
@@ -121,6 +123,8 @@ namespace SekiroModOrganizer
                 sb.Append("自动备份=" + (AutoBackup ? "1" : "0") + "\n");
                 sb.Append("; 备份范围= 手动备份默认档型：双档 / 单人 / 联机（默认 双档）\n");
                 sb.Append("备份范围=" + (BackupScope == SaveScope.Main ? "单人" : (BackupScope == SaveScope.Coop ? "联机" : "双档")) + "\n");
+                sb.Append("; 备注前缀= 1 = 手动备份时备注自动加档位前缀（单人档- / 联机档-），默认 0 关闭\n");
+                sb.Append("备注前缀=" + (NotePrefix ? "1" : "0") + "\n");
                 sb.Append("; ahk路径= 垫步/冲刺分离脚本；留空=exe 同目录 垫步Alt冲刺Shift分离_优化版A2.ahk\n");
                 sb.Append("ahk路径=" + (string.IsNullOrEmpty(AhkPath) ? DodgeHelper.DefaultAhkPath() : AhkPath) + "\n");
                 File.WriteAllText(IniPath(), sb.ToString(), new UTF8Encoding(false));
